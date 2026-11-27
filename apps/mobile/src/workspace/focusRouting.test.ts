@@ -40,6 +40,34 @@ describe('workspace focus routing', () => {
     expect(applyPaneShortcut(projects, control('j')).state.target).toBe('prompt');
   });
 
+  it('enters a visible update notice only by moving down from a Normal-mode prompt', () => {
+    const prompt = createFocusRouting('prompt');
+    const enterable = { filesOpen: false, filesFocused: false, noticeEnterable: true };
+    expect(applyPaneShortcut(prompt, control('j'), enterable)).toEqual({ state: prompt, handled: true, fileFocus: 'preserve', noticeFocus: 'acquire' });
+    expect(applyPaneShortcut(prompt, control('down'), enterable).noticeFocus).toBe('acquire');
+    // Insert/Visual prompt, hidden notice and the transcript keep their existing motion.
+    expect(applyPaneShortcut(prompt, control('j'), { ...enterable, noticeEnterable: false })).toEqual({ state: prompt, handled: true, fileFocus: 'preserve' });
+    for (const target of [prompt, createFocusRouting('transcript')]) {
+      expect(applyPaneShortcut(target, control('j'), { ...enterable, filesOpen: true, filesFocused: true })).toEqual({ state: target, handled: true, fileFocus: 'release', noticeFocus: 'acquire' });
+      for (const modifier of ['option', 'command']) expect(applyPaneShortcut(target, { ...control('j'), [modifier]: true }, { ...enterable, filesOpen: true, filesFocused: true }).handled).toBe(false);
+      expect(applyPaneShortcut(target, control('j'), { filesOpen: true, filesFocused: true, noticeEnterable: false })).toEqual({ state: target, handled: false, fileFocus: 'preserve' });
+    }
+    const transcript = createFocusRouting('transcript');
+    expect(applyPaneShortcut(transcript, control('j'), enterable)).toEqual({ state: prompt, handled: true, fileFocus: 'preserve' });
+    expect(applyPaneShortcut(prompt, control('k'), enterable)).toEqual({ state: transcript, handled: true, fileFocus: 'preserve' });
+  });
+
+  it('leaves a focused update notice through every pane motion and stays at the bottom edge', () => {
+    const fromTranscript = createFocusRouting('transcript');
+    const focused = { filesOpen: true, filesFocused: false, noticeFocused: true };
+    expect(applyPaneShortcut(fromTranscript, control('j'), focused)).toEqual({ state: fromTranscript, handled: true, fileFocus: 'preserve', noticeFocus: 'preserve' });
+    expect(applyPaneShortcut(fromTranscript, control('k'), focused)).toEqual({ state: createFocusRouting('prompt'), handled: true, fileFocus: 'preserve', noticeFocus: 'release' });
+    expect(applyPaneShortcut(fromTranscript, control('k'), { ...focused, noticeFromFiles: true })).toEqual({ state: fromTranscript, handled: true, fileFocus: 'acquire', noticeFocus: 'release' });
+    expect(applyPaneShortcut(fromTranscript, control('h'), focused)).toMatchObject({ state: { target: 'projects', rememberedTerminal: 'transcript' }, noticeFocus: 'release' });
+    expect(applyPaneShortcut(fromTranscript, control('l'), focused)).toMatchObject({ state: fromTranscript, fileFocus: 'acquire', noticeFocus: 'release' });
+    expect(applyPaneShortcut(fromTranscript, control('u'), focused)).toEqual({ state: fromTranscript, handled: false, fileFocus: 'preserve' });
+  });
+
   it('transfers both touch and keyboard project activation to the prompt', () => {
     const projects = focusWorkspaceTarget(createFocusRouting('transcript'), 'projects');
     expect(focusAfterProjectActivation(projects)).toEqual({ target: 'prompt', rememberedTerminal: 'prompt' });

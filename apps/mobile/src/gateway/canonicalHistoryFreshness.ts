@@ -1,6 +1,7 @@
 import { BoundedSessionCache } from '../workspace/boundedSessionCache';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
 import { gatewaySessionGeneration } from './registrySessionIdentity';
+import { runPhaseWitness } from '../workspace/runProjectPresentation';
 
 const MAX_REUSE_AGE_MS = 10 * 60_000;
 
@@ -27,5 +28,5 @@ export class CanonicalHistoryFreshness {
 /** Event revision covers live changes; census activity covers changes missed while disconnected. */
 export function canonicalHistoryToken(eventRevision: string, project: WorkspaceProject | undefined, registry: Record<string, unknown> | null) {
   if (!project || typeof project.updatedAt !== 'number') return undefined;
-  return JSON.stringify([eventRevision, project.sessionId ?? '', project.updatedAt, project.state, project.runPhase ?? '', gatewaySessionGeneration(project, registry)]);
+  return JSON.stringify([eventRevision, project.sessionId ?? '', project.updatedAt, project.state, runPhaseWitness(project.runPhase), gatewaySessionGeneration(project, registry)]);
 }

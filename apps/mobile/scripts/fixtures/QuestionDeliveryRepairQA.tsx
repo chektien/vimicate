@@ -68,7 +68,7 @@ export function QuestionDeliveryRepairQA({ kind }: { kind: 'async' | 'broker' })
   const reset = () => { fixture.records.splice(0); setMessages([]); async.clear(); broker.clear(); };
   return <View style={{ flex: 1 }}>
     <Text style={qaStyle}>QA {kind} loaded {String(async.loaded)} state {state} attempts {attempts.current.length}</Text>
-    <Text style={qaStyle}>QA counts rootOwn {root.pendingQuestions?.own ?? 0} childOwn {child.pendingQuestions?.own ?? 0} total {root.pendingQuestions?.total ?? 0} failed {root.questionDelivery?.failed ?? 0} sending {root.questionDelivery?.sending ?? 0}</Text>
+    <Text style={qaStyle}>QA counts rootOwn {root.pendingQuestions?.own ?? 0} childOwn {child.pendingQuestions?.own ?? 0} total {root.pendingQuestions?.total ?? 0} failed {root.questionDelivery?.total.failed ?? 0} sending {root.questionDelivery?.total.sending ?? 0}</Text>
     <View style={{ height: 185 }}><ProjectRail projects={projects} emptyLabel="No synthetic projects" activeKey={selected} focusedKey={selected} focused={false} fontScale={1} reflowSuppressed={false} sortMode="activity" collapsedRootKeys={new Set()} onToggleSort={qaNoop} onSelect={setSelected} onToggleFold={qaNoop} onToggleStar={qaNoop} onRefresh={qaNoop} /></View>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{qaButton('QA fail delivery', () => gate.current?.fail())}{qaButton('QA accept delivery', () => gate.current?.accept())}{kind === 'async' ? qaButton('QA canonical reply', confirm) : null}{qaButton('QA check questions', check)}{qaButton('QA reset owners', reset)}</View>
     <Text style={qaStyle}>{error}</Text>

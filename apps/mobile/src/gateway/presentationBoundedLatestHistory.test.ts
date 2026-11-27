@@ -17,7 +17,7 @@ describe('latest-page sizing before optional prompt lookback', () => {
     const prompt = page([{ id: 'prompt', role: 'user', runId: 'run-one', content: 'Review the details.' }], 120);
     const history = vi.fn(async (_key: string, _limit: number, offset: number) => offset === 0 ? smaller : prompt);
     const result = await presentationBoundedLatestHistory(clientFor(history), sessionKey, oversized, '', () => true, []);
-    expect(history.mock.calls.map(call => call.slice(1))).toEqual([[40, 0], [80, 40]]);
+    expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([[40, 0], [80, 40]]);
     expect(result?.cursor.nextOffset).toBe(40);
     expect(result?.messages.map(row => row.id)).toEqual(['prompt', 'answer']);
   });
@@ -28,7 +28,7 @@ describe('latest-page sizing before optional prompt lookback', () => {
     const prompt = page([{ id: 'prompt', role: 'user', runId: 'run-one', content: lines(100) }], 160);
     const history = vi.fn(async (_key: string, _limit: number, offset: number) => offset === 0 ? smaller : prompt);
     const result = await presentationBoundedLatestHistory(clientFor(history), sessionKey, first, '', () => true, []);
-    expect(history.mock.calls.map(call => call.slice(1))).toEqual([[80, 80], [40, 0], [80, 40]]);
+    expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([[80, 80], [40, 0], [80, 40]]);
     expect(result?.cursor.nextOffset).toBe(40);
     expect(latestHistoryWindow(result!.messages, [], sessionKey).map(row => row.id)).toEqual(['prompt', 'newest-answer']);
   });
@@ -42,10 +42,12 @@ describe('latest-page sizing before optional prompt lookback', () => {
     for (let refresh = 0; refresh < 2; refresh += 1) {
       history.mockClear();
       const result = await presentationBoundedLatestHistory(client, sessionKey, first, '', () => true, []);
-      expect(history.mock.calls.map(call => call.slice(1))).toEqual([
-        [40, 0], [20, 0], [10, 0], [5, 0], [2, 0], [80, 2], [80, 82], [1, 0], [80, 1], [80, 81],
+      expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([
+        [40, 0], [20, 0], [10, 0], [5, 0], [2, 0], [80, 2], [80, 82],
       ]);
-      expect(result?.cursor.nextOffset).toBe(1);
+      // Context that never reaches the prompt gives its room back to both fitting records.
+      expect(result?.cursor.nextOffset).toBe(2);
+      expect(result?.messages.map(row => row.id)).toEqual(['answer-298', 'answer-299']);
       expect(latestHistoryWindow(result!.messages, [], sessionKey).at(-1)?.id).toBe('answer-299');
     }
   });
@@ -62,7 +64,7 @@ describe('latest-page sizing before optional prompt lookback', () => {
     const prompt = page([{ id: 'prompt', role: 'user', runId: 'run-one', content: 'Review.' }], 120);
     const history = vi.fn(async (_key: string, _limit: number, offset: number) => offset === 0 ? smaller : prompt);
     const result = await presentationBoundedLatestHistory(clientFor(history), sessionKey, page(rows, 80), '', () => true, narration);
-    expect(history.mock.calls.map(call => call.slice(1))).toEqual([[40, 0], [80, 40]]);
+    expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([[40, 0], [80, 40]]);
     expect(result?.cursor.nextOffset).toBe(40);
   });
 
@@ -71,7 +73,7 @@ describe('latest-page sizing before optional prompt lookback', () => {
     const first = page([{ id: 'shared', role: 'narration', content: lines(300) }, answer('answer', 100)], 80);
     const history = vi.fn(async () => page([{ id: 'prompt', role: 'user', runId: 'run-one', content: 'Review.' }], 160));
     const result = await presentationBoundedLatestHistory(clientFor(history), sessionKey, first, '', () => true, [narration]);
-    expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 80, 80);
+    expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 80, 80, 'latest');
     expect(result?.messages.filter(row => row.id === 'shared')).toHaveLength(1);
   });
 
@@ -92,6 +94,15 @@ describe('latest-page sizing before optional prompt lookback', () => {
     const history = vi.fn(async () => { current = false; return page([answer('answer', 100)], 40); });
     const first = page(Array.from({ length: 8 }, (_, i) => answer(`large-${i}`, 100)), 80);
     expect(await presentationBoundedLatestHistory(clientFor(history), sessionKey, first, '', () => current, [])).toBeNull();
-    expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 40, 0);
+    expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 40, 0, 'latest');
+  });
+
+  it('attributes the smaller re-read and prompt lookback to the originating owner', async () => {
+    const oversized = page(Array.from({ length: 8 }, (_, i) => answer(`dense-${i}`, 100)), 80);
+    const smaller = page([answer('answer', 100)], 40);
+    const prompt = page([{ id: 'prompt', role: 'user', runId: 'run-one', content: 'Review the details.' }], 120);
+    const history = vi.fn(async (_key: string, _limit: number, offset: number) => offset === 0 ? smaller : prompt);
+    await presentationBoundedLatestHistory(clientFor(history), sessionKey, oversized, '', () => true, [], [], 'runCompletion');
+    expect(history.mock.calls).toEqual([[sessionKey, 40, 0, 'runCompletion'], [sessionKey, 80, 40, 'runCompletion']]);
   });
 });

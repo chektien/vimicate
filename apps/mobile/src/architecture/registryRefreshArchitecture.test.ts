@@ -84,6 +84,6 @@ describe('deterministic project registry refresh architecture', () => {
     // Concurrent owners join one request set; they may not each issue their own.
     const latestEntry = history.slice(history.indexOf('function loadHistory('), history.indexOf('async function loadLatestHistory('));
     expect(latestEntry).toContain('inFlightLatest.get(sessionKey)');
-    expect(latestEntry.indexOf('inFlightLatest.get(sessionKey)')).toBeLessThan(latestEntry.indexOf('loadLatestHistory(sessionKey, presentation)'));
+    expect(latestEntry.indexOf('inFlightLatest.get(sessionKey)')).toBeLessThan(latestEntry.indexOf('loadLatestHistory(sessionKey, presentation, origin)'));
   });
 });

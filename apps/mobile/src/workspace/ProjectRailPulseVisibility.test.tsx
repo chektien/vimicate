@@ -10,7 +10,7 @@ vi.mock('./ProjectRunDot', () => ({ ProjectRunDot: () => null }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   const Element = ({ children }: { children?: React.ReactNode }) => createElement('div', {}, children);
-  return { View: Element, Text: Element, Pressable: Element, StyleSheet: { create: (s: unknown) => s },
+  return { View: Element, Text: Element, Pressable: Element, StyleSheet: { create: (s: unknown) => s }, useWindowDimensions: () => ({ width: 1024, height: 1366, scale: 2, fontScale: 1 }),
     FlatList: ({ onViewableItemsChanged }: { onViewableItemsChanged: (args: unknown) => void }) => { probe.viewable = onViewableItemsChanged; return null; } };
 });
 import { ProjectRail } from './ProjectRail';

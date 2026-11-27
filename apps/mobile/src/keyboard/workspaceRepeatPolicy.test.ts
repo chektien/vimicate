@@ -19,6 +19,13 @@ describe('workspace repeat policy', () => {
     expect(shouldAcceptSynthesizedRepeat(repeat('v'), 'transcript', '', true)).toBe(true);
   });
 
+  it('repeats update-notice list motions independently of a parked prompt operator, never activation', () => {
+    expect(shouldAcceptSynthesizedRepeat(repeat('j'), 'notice', 'd', false)).toBe(true);
+    expect(shouldAcceptSynthesizedRepeat(repeat('l'), 'notice', '', false)).toBe(true);
+    expect(shouldAcceptSynthesizedRepeat(repeat('enter'), 'notice', '', false)).toBe(false);
+    expect(shouldAcceptSynthesizedRepeat(repeat(' '), 'notice', '', false)).toBe(false);
+  });
+
   it('admits held Normal-mode undo without widening pending operators or shortcuts', () => {
     expect(shouldAcceptSynthesizedRepeat(repeat('u'), 'prompt', '', false)).toBe(true);
     expect(shouldAcceptSynthesizedRepeat({ ...repeat('u'), command: true }, 'prompt', '', false)).toBe(false);

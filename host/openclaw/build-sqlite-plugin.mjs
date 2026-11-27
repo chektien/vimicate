@@ -10,6 +10,8 @@ export const sqlitePluginManifest = {
   id: 'vimicate-history-family', name: 'Vimicate integration',
   description: 'Native history, project files, thread registry and shared narration for Vimicate',
   activation: { onStartup: true },
+  // 11.5+ run truth composes sessions.describe as the current client (#175837).
+  contracts: { gatewayMethodDispatch: ['authenticated-request'] },
   configSchema: { type: 'object', additionalProperties: false,
     required: ['packageRoot', 'stateDir', 'vimicateDir', 'manifestPath', 'secretPath'],
     properties: Object.fromEntries(['packageRoot', 'stateDir', 'vimicateDir', 'manifestPath', 'secretPath']

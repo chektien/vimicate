@@ -6,6 +6,7 @@ import { gatewayRequestFailure, gatewayResponseFailure } from './gatewayRequestD
 import type { QueuedPromptTracking } from './queuedPromptSubmission';
 import { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import { SessionRunRegistry } from './sessionRunRegistry';
+import { recordHistoryRead, resetHistoryReads } from '../diagnostics/historyReadLedger';
 
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1.1', nativeBuildVersion: '7' }));
 vi.mock('expo-updates', () => ({ updateId: '01a18d31-6bc9-719b-9906-27a090f3e6b5' }));
@@ -28,6 +29,7 @@ function harness(options: { status?: 'connected' | 'idle'; send?: () => Promise<
   const scenePublicationAuthority = { current: new HistoryPublicationAuthority() };
   const setDetail = vi.fn();
   const runRegistry = { current: new SessionRunRegistry() };
+  const loadHistory = vi.fn(async () => []);
   const client = {
     status: 'connected',
     send: vi.fn(options.send ?? (async () => ({ runId: 'run-one' }))),
@@ -44,7 +46,7 @@ function harness(options: { status?: 'connected' | 'idle'; send?: () => Promise<
       rows.splice(0, rows.length, ...latestPresentationWindow(next.filter((message) => message.sessionKey === sessionKey || !message.sessionKey)));
     },
     preparePromptSubmission: vi.fn(), publishSelectedRun: vi.fn(), persistRuns: vi.fn(),
-    loadHistory: vi.fn(async () => []), loadPendingApprovals: vi.fn(async () => {}), decideApproval: vi.fn(async () => false),
+    loadHistory, loadPendingApprovals: vi.fn(async () => {}), decideApproval: vi.fn(async () => false),
     loadSessions: vi.fn(async () => {}), acceptThreadRegistryMutation: vi.fn(), startRunMonitor: vi.fn(),
     reconnect: vi.fn(async () => {}), repair: vi.fn(async () => {}), recordLocalInteraction: vi.fn(),
     scenePublicationAuthority,
@@ -52,7 +54,7 @@ function harness(options: { status?: 'connected' | 'idle'; send?: () => Promise<
     rejectPromptSubmission: (_key, id) => { const index = rows.findIndex(row => row.id === id && row.source === 'local'); if (index >= 0) rows.splice(index, 1); },
   });
   const replaceRows = (next: WorkspaceMessage[]) => rows.splice(0, rows.length, ...next);
-  return { submit, rows, replaceRows, client, selectedRef, scenePublicationAuthority, setDetail, runRegistry };
+  return { submit, rows, replaceRows, client, selectedRef, scenePublicationAuthority, setDetail, runRegistry, loadHistory };
 }
 
 function pendingCall<T>() {
@@ -117,16 +119,48 @@ describe('submission prompt retention', () => {
     expect(test.client.send).toHaveBeenCalledOnce();
     expect(test.client.send).toHaveBeenCalledWith('notes', expect.stringContaining(`User prompt:\n${report}`), [], 'submission-one', ...(mode === 'active' ? [{ queueMode: 'steer', steerPolicy: 'require-active', expectedActiveRunId: 'active-run' }] : []));
     expect(test.rows.filter(row => row.role === 'user').map(row => row.text)).toEqual([report]);
-    expect(test.setDetail).not.toHaveBeenCalledWith(':diagnostics takes no arguments.');
+    expect(test.setDetail).not.toHaveBeenCalledWith(':diagnostics takes no arguments except reset-reads, lag and lag reset.');
   });
 
   it('retains explicit single-line diagnostics command validation', async () => {
     const test = harness();
     await expect(test.submit(':diagnostics unexpected')).resolves.toBe(false);
-    expect(test.setDetail).toHaveBeenCalledWith(':diagnostics takes no arguments.');
+    expect(test.setDetail).toHaveBeenCalledWith(':diagnostics takes no arguments except reset-reads, lag and lag reset.');
     await expect(test.submit(':diagnostics')).resolves.toBe(true);
     expect(test.client.send).not.toHaveBeenCalled();
     expect(test.rows.some((row) => row.role === 'command' && row.text.startsWith(':diagnostics — no retained fatal breadcrumb\nlast recorded JS fatal only; native crashes and OS terminations are not captured\nrunning build 0.1.1(7), update 01a18d31\nrecent viewport since this launch (UTC, oldest to newest)\n12:00:00.000 viewport.dataset ds=abcd\nruntime events (persisted across launches, SGT, oldest to newest)\n(none)\ntranscript rows (oldest to newest)\n'))).toBe(true);
+  });
+
+  it('captures history read counts in :diagnostics and closes the window only on reset-reads', async () => {
+    resetHistoryReads();
+    recordHistoryRead('chat.history', 'queue', 'sent'); recordHistoryRead('chat.history', 'queue', 'ok', 321);
+    const test = harness({ status: 'idle' });
+    await expect(test.submit(':diagnostics')).resolves.toBe(true);
+    const queueLine = 'queue chat.history sent=1 ok=1 error=0 timeout=0 dropped=0 chars=321 max=321 late=0 lateChars=0';
+    expect(test.rows.at(-1)!.text).toContain(`\n${queueLine}\ntotal sent=1 `);
+    await expect(test.submit(':diagnostics reset-reads')).resolves.toBe(true);
+    expect(test.rows.at(-1)!.text).toMatch(/^:diagnostics reset-reads closed this history read window and started a new one\nhistory reads from .+ SGT to .+ SGT \(0h 00m 0\ds, 0 Gateway connections, this launch only\)\n/);
+    expect(test.rows.at(-1)!.text).toContain(queueLine);
+    await expect(test.submit(':diagnostics')).resolves.toBe(true);
+    expect(test.rows.at(-1)!.text.endsWith('\n(no history reads in this window)')).toBe(true);
+  });
+
+  it('shows and resets recorded stalls locally, and refuses any other lag argument', async () => {
+    const test = harness({ status: 'idle' });
+    await expect(test.submit(':diagnostics lag')).resolves.toBe(true);
+    expect(test.rows.at(-1)!.text).toMatch(/^:diagnostics lag\nlag from .+ SGT to .+ SGT \(this launch only, not recording\)\n/);
+    expect(test.rows.at(-1)!.text.endsWith('\n(no stalls in this window)')).toBe(true);
+    await expect(test.submit(':diagnostics lag reset')).resolves.toBe(true);
+    expect(test.rows.at(-1)!.text.startsWith(':diagnostics lag reset closed this lag window and started a new one\nlag from ')).toBe(true);
+    await expect(test.submit(':diagnostics lag everything')).resolves.toBe(false);
+    expect(test.client.send).not.toHaveBeenCalled();
+  });
+
+  it('captures and resets history read counts without issuing a history read itself', async () => {
+    const test = harness();
+    await expect(test.submit(':diagnostics')).resolves.toBe(true);
+    await expect(test.submit(':diagnostics reset-reads')).resolves.toBe(true);
+    expect(test.loadHistory).not.toHaveBeenCalled();
   });
 
   it('explicitly steers active ordinary input without replacing or aborting its run', async () => {

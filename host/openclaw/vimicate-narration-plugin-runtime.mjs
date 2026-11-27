@@ -3,6 +3,7 @@ import fsNative from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createVimicateNarrationWorker, VIMICATE_NARRATION_BUSY } from "./vimicate-narration-worker.mjs";
 
 import {
   VIMICATE_SHARED_NARRATION_CONTRACT,
@@ -104,10 +105,9 @@ export function registerVimicateNarrationPlugin(api, dependencies) {
     vimicateDir,
     VIMICATE_NARRATION_HEALTH_FILENAME
   );
-  const store = dependencies.store ?? createVimicateNarrationStateStore({
-    vimicateDir
-  });
-  requireStore(store);
+  const store = dependencies.store;
+  if (store) requireStore(store);
+  let worker;
 
   let handler;
   let activation;
@@ -132,6 +132,7 @@ export function registerVimicateNarrationPlugin(api, dependencies) {
       ? error
       : new Error(String(error));
     handler = undefined;
+    await worker?.stop();
     await removeHealth().catch(() => {});
     api.logger?.error?.(
       `vimicate shared narration disabled: ${errorMessage(stickyFailure)}`
@@ -145,14 +146,15 @@ export function registerVimicateNarrationPlugin(api, dependencies) {
     if (!activation) {
       const activationGeneration = generation;
       activation = (async () => {
-        const storeProbe = await store.probe();
+        const owner = store ?? (worker ??= createVimicateNarrationWorker({ vimicateDir, onFailure: markUnhealthy }));
+        const storeProbe = store ? await store.probe() : await owner.storeProbe();
         if (storeProbe?.contract !== VIMICATE_NARRATION_STATE_STORE_CONTRACT) {
           fail("state store probe is unhealthy");
         }
-        const candidate = createVimicateNarrationRecordContract({
+        const candidate = store ? createVimicateNarrationRecordContract({
           readState: store.readState,
           commitState: store.commitState
-        });
+        }) : owner;
         const contractProbe = await candidate.probe();
         if (contractProbe?.contract !== VIMICATE_SHARED_NARRATION_CONTRACT) {
           fail("record contract probe is unhealthy");
@@ -243,11 +245,11 @@ export function registerVimicateNarrationPlugin(api, dependencies) {
         if (signal.aborted) fail("request was cancelled");
         respond(true, response, undefined);
       } catch (error) {
-        if (!signal.aborted && active && !stickyFailure) {
+        if (!signal.aborted && active && !stickyFailure && error?.code !== VIMICATE_NARRATION_BUSY) {
           try {
             await active.probe();
           } catch (probeError) {
-            await markUnhealthy(probeError);
+            if (probeError?.code !== VIMICATE_NARRATION_BUSY) await markUnhealthy(probeError);
           }
         }
         respond(
@@ -278,6 +280,7 @@ export function registerVimicateNarrationPlugin(api, dependencies) {
       handler = undefined;
       await activation?.catch(() => {});
       await eventQueue.catch(() => {});
+      await worker?.stop();
       await removeHealth().catch(() => {});
     }
   });
@@ -285,7 +288,7 @@ export function registerVimicateNarrationPlugin(api, dependencies) {
   return {
     activate,
     healthFile,
-    stateFile: store.file,
+    stateFile: store?.file ?? path.join(vimicateDir, "openclaw-shared-narration-v1.json"),
     isReady: () => handler != null && stickyFailure == null,
     failure: () => stickyFailure
   };

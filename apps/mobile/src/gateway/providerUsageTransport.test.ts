@@ -19,25 +19,24 @@ describe('production quota transport composition', () => {
     const request = vi.spyOn(client, 'request').mockImplementation(async method => method === 'usage.status'
       ? { providers: [{ provider: policy.provider, windows: [{ label: '5h', usedPercent: 99 }, { label: 'Week', usedPercent: 2 }] }] }
       : { ts: Date.now(), providers: [{ provider: policy.provider, profileOrder: [selected], profiles: [{ profileId: selected, type: 'token', status: 'static' }] }] });
-    const read = async () => providerQuotaForProject({ phase: 'ready', snapshot: { payload: await client.providerUsage(), receivedAt: Date.now() } }, { modelProvider: policy.provider } as never);
+    const read = async () => providerQuotaForProject({ phase: 'ready', snapshot: { payload: (await client.providerUsage()).payload, receivedAt: Date.now() } }, { modelProvider: policy.provider } as never);
     expect(await read()).toMatchObject({ text: 'Week 98%', tone: 'normal' });
     selected = 'another-account';
     expect(await read()).toMatchObject({ text: '5h 1% · Week 98%', tone: 'warning' });
-    expect(request.mock.calls.filter(call => call[0] === 'models.authStatus')).toHaveLength(3);
+    // Each read takes fresh selection once, before usage.
+    expect(request.mock.calls.filter(call => call[0] === 'models.authStatus')).toHaveLength(2);
     Object.assign(client, { profile: { endpoint: 'wss://other.example' } });
     request.mockClear();
     expect(await read()).toMatchObject({ text: '5h 1% · Week 98%' });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]?.[0]).toBe('usage.status');
+    expect(request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status']);
   });
   it('does not import shipping policy when the effective contributor extra omits it', async () => {
     config.extra = {};
     const client = new OpenClawClient(); Object.assign(client, { profile: { endpoint: policy.gatewayOrigin } });
     const payload = { providers: [{ provider: policy.provider, windows: [{ label: '5h', usedPercent: 40 }] }] };
     const request = vi.spyOn(client, 'request').mockResolvedValue(payload);
-    expect(await client.providerUsage()).toEqual(payload);
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]?.[0]).toBe('usage.status');
+    expect((await client.providerUsage()).payload).toEqual(payload);
+    expect(request.mock.calls.filter(call => call[0] === 'usage.status')).toHaveLength(1);
   });
 
 });

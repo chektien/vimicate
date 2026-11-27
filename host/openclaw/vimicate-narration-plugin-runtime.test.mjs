@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { Worker } from "node:worker_threads";
 
 import {
   VIMICATE_NARRATION_HEALTH_FILENAME,
@@ -13,6 +14,79 @@ import {
 
 const stableSessionKey = "agent:main:direct:vimicate-runtime";
 const sessionId = "11111111-1111-4111-8111-111111111111";
+
+test("an idle worker failure immediately retires plugin readiness", async (t) => {
+  const files = await fixture();
+  const fake = fakeAPI();
+  let actualWorker;
+  const on = Worker.prototype.on;
+  Worker.prototype.on = function (...args) { actualWorker = this; return on.apply(this, args); };
+  const runtime = registerVimicateNarrationPlugin(fake.api, {
+    vimicateDir: files.vimicateDir, formatError: message => ({ code: "UNAVAILABLE", message })
+  });
+  const service = fake.services.get("vimicate-shared-narration");
+  t.after(async () => { Worker.prototype.on = on; await service.stop(); await fs.rm(files.root, { recursive: true, force: true }); });
+  try { await service.start(); } finally { Worker.prototype.on = on; }
+  assert.equal(runtime.isReady(), true);
+  actualWorker.emit('error', new Error('synthetic idle worker failure'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runtime.isReady(), false);
+  await service.stop();
+  assert.match(runtime.failure().message, /idle worker failure/);
+  await assert.rejects(fs.stat(path.join(files.vimicateDir, VIMICATE_NARRATION_HEALTH_FILENAME)), /ENOENT/);
+});
+
+for (const oversized of [false, true]) test(`a ${oversized ? 'rejected oversized' : 'page'} burst preserves writer admission and readiness`, async (t) => {
+  const files = await fixture();
+  const fake = fakeAPI();
+  const runtime = registerVimicateNarrationPlugin(fake.api, {
+    vimicateDir: files.vimicateDir, formatError: message => ({ code: "UNAVAILABLE", message })
+  });
+  const service = fake.services.get("vimicate-shared-narration");
+  t.after(async () => { await service.stop(); await fs.rm(files.root, { recursive: true, force: true }); });
+  await service.start();
+  const method = fake.methods.get("vimicate.narration.page");
+  const pages = Array.from({ length: 40 }, () => request(method,
+    oversized ? { ...pageParams(), ignored: 'x'.repeat(1024 * 1024) } : pageParams()));
+  const write = fake.subscriptions.get("vimicate-shared-narration").handle(preamble());
+  const responses = await Promise.all(pages);
+  await write;
+  assert.ok(responses.some(response => !response.ok && /capacity|byte bound/.test(response.error.message)));
+  assert.equal(runtime.isReady(), true);
+  assert.equal(runtime.failure(), undefined);
+  assert.equal((await request(method)).payload.records[0].text, "Checking the shared transcript.");
+});
+
+test("production narration parses persisted state outside the gateway thread", async (t) => {
+  const files = await fixture();
+  const fake = fakeAPI();
+  const sentinel = "narration-worker-isolation-proof";
+  await fs.writeFile(path.join(files.vimicateDir, VIMICATE_NARRATION_STATE_FILENAME),
+    JSON.stringify({ schemaVersion: 1, contract: "shared-narration-v1", segments: [{
+      stableSessionKey, sessionId, lastTimestampMs: 1000, records: [{
+        runId: "run-a", itemId: "item-a", text: sentinel, firstSequence: 1,
+        lastSequence: 1, firstTimestampMs: 1000, lastTimestampMs: 1000, revision: 1
+      }]
+    }] }), { mode: 0o600 });
+  registerVimicateNarrationPlugin(fake.api, {
+    vimicateDir: files.vimicateDir, formatError: message => ({ code: "UNAVAILABLE", message })
+  });
+  const service = fake.services.get("vimicate-shared-narration");
+  t.after(async () => { await service.stop(); await fs.rm(files.root, { recursive: true, force: true }); });
+  const parse = JSON.parse;
+  let mainThreadParses = 0;
+  JSON.parse = function (value, ...rest) {
+    if (typeof value === "string" && value.includes(sentinel) && value.includes('"segments"')) mainThreadParses++;
+    return parse.call(this, value, ...rest);
+  };
+  try {
+    await service.start();
+    const response = await request(fake.methods.get("vimicate.narration.page"));
+    assert.equal(response.ok, true);
+    assert.equal(response.payload.records[0].text, sentinel);
+    assert.equal(mainThreadParses, 0);
+  } finally { JSON.parse = parse; }
+});
 
 async function fixture() {
   const temporaryRoot = await fs.mkdtemp(

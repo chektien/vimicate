@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { sessionEntriesFromPayload } from '../workspace/workspaceTypes';
 import { archivedStateForProject } from './archivedHistory';
 import { gatewaySessionGeneration } from './registrySessionIdentity';
-const key = 'agent:main:direct:vimicate-ios:project:r3cap';
+const key = 'agent:main:direct:vimicate-ios:project:sample-project';
 const id = '00000000-0000-4000-a000-000000000127';
 const project = sessionEntriesFromPayload({ sessions: [{ key, sessionId: id }] })[0];
 const registry = { capabilities: { sessionHistory: 'sqlite-display-v1', archivedSessionFamily: 'sqlite-family-v1' },

@@ -41,7 +41,7 @@ vi.mock('./OpenClawClient', () => ({ OpenClawClient: class {
     row.unread = false; delete row.markedUnreadAt; return { applied: true };
   }
   async listCommands() { return { commands: [] }; } async listModels() { return { models: [] }; }
-  async listApprovals() { return { approvals: [] }; } async providerUsage() { return {}; }
+  async listApprovals() { return { approvals: [] }; } async providerUsage() { return { payload: {}, billing: null }; }
   sessionEventRevision() { return '0:0'; } async followSession() {} history(key: string) { return probe.history(key); }
   decorateMessages(messages: WorkspaceMessage[]) { return messages; }
 } }));

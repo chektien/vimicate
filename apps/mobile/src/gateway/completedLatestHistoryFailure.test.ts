@@ -27,7 +27,7 @@ describe('latest history survives optional prompt-context failure', () => {
     expect(completed?.messages.map(message => message.id)).toEqual(['answer']);
     expect(completed?.cursor.nextOffset).toBe(80);
     expect(completed?.lookbackProblem).toBe('earlier prompt context: Network unavailable');
-    expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 80, 80);
+    expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 80, 80, 'latest');
     const published = latestHistoryRefreshAction(completed!.messages, sessionKey, () => [])([]);
     expect(published.some(message => message.id === 'answer')).toBe(true);
   });

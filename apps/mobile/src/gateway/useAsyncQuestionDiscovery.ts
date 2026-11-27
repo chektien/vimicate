@@ -8,7 +8,7 @@ export function useAsyncQuestionDiscovery(client: OpenClawClient | undefined, st
   projects: WorkspaceProject[] | undefined, selectedSessionKey: string | undefined, authority: MutableRefObject<HistoryPublicationAuthority>, observe: (rows: WorkspaceMessage[]) => void, catchupSessions: ReadonlySet<string> = new Set()) {
   const catchupKey = JSON.stringify([...catchupSessions].sort());
   const latest = useRef({ projects, observe, status, selectedSessionKey, catchupSessions }); latest.current = { projects, observe, status, selectedSessionKey, catchupSessions };
-  const discovery = useMemo(() => new AsyncQuestionDiscovery((key, offset) => client!.history(key, 80, offset), rows => latest.current.observe(rows)), [client, endpoint]);
+  const discovery = useMemo(() => new AsyncQuestionDiscovery((key, offset) => client!.history(key, 80, offset, 'discovery'), rows => latest.current.observe(rows)), [client, endpoint]);
   const reconcile = useCallback(() => {
     if (!client || latest.current.status !== 'connected' || !authority.current.isActive) { discovery.retire(); return; }
     const scene = authority.current.capture(); const connection = client.connectionRevision;

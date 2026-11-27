@@ -11,6 +11,8 @@ const probe = vi.hoisted(() => ({
   gateway: {} as Record<string, unknown>,
   questionScope: false, questionRecords: [] as import('../questions/questionTypes').QuestionRecord[],
   showUpdateNotes: vi.fn(() => 'update notes opened'),
+  checkUpdate: vi.fn<() => Promise<string>>(),
+  refreshProjects: null as null | (() => Promise<void>),
   commandBar: {} as Parameters<typeof import('../ui/WorkspaceCommandBar').WorkspaceCommandBar>[0],
   restores: 0, promptSending: false,
   prompt: {} as Parameters<typeof import('../prompt/PromptPane').PromptPane>[0],
@@ -76,7 +78,7 @@ vi.mock('../gateway/useGatewayWorkspace', async (importOriginal) => {
   return { useGatewayWorkspace: (...args: Parameters<typeof actual.useGatewayWorkspace>) => {
     const gateway = actual.useGatewayWorkspace(...args);
     probe.gateway = gateway;
-    return gateway;
+    return probe.refreshProjects ? { ...gateway, refresh: probe.refreshProjects } : gateway;
   } };
 });
 vi.mock('../gateway/useGatewayHistory', async (importOriginal) => {
@@ -107,6 +109,8 @@ vi.mock('../gateway/OpenClawClient', () => ({ OpenClawClient: class {
   hasOperatorScope(scope: string) { return scope === 'operator.questions' && probe.questionScope; }
   async listSessions() { return { sessions: probe.sessions.map(row => ({ ...row })) }; }
   async request(method: string, params: Record<string, unknown>) {
+    // This fixture Gateway predates host health, as an older plugin would.
+    if (method === 'vimicate.host.health') throw Object.assign(new Error('unknown method: vimicate.host.health'), { gatewayCode: 'INVALID_REQUEST' });
     probe.requests.push({ method, ...params });
     if (method === 'question.list') return { questions: probe.questionRecords };
     if (method === 'question.resolve') { probe.questionRecords = probe.questionRecords.filter(q => q.id !== params.id); return { status: params.cancel ? 'cancelled' : 'answered', ...(params.answers ? { answers: params.answers } : {}) }; }
@@ -126,7 +130,7 @@ vi.mock('../gateway/OpenClawClient', () => ({ OpenClawClient: class {
   readSharedFile(projectId: string, path: string) { return probe.sharedRead(projectId, path); }
   async listModels() { return { models: [] }; }
   async listApprovals() { return { approvals: [] }; }
-  async providerUsage() { return {}; }
+  async providerUsage() { return { payload: {}, billing: null }; }
   sessionEventRevision() { return '0:0'; } async followSession() {}
   async send(sessionKey: string, body: string, attachments: import('../prompt/promptAttachments').GatewayPromptAttachment[] = []) { probe.transmittedAttachments.push(attachments); probe.sends.push({ sessionKey, body }); return { runId: `sent-${probe.sends.length}` }; }
   async history(key: string, limit: number, offset: number) { if (probe.historyReply) return probe.historyReply(key, limit, offset); return { sessionKey: 'agent:test:main', messages: [{ id: 'initial', role: 'assistant', content: 'Ready.' }] }; }
@@ -145,7 +149,7 @@ vi.mock('../storage/workspaceStore', () => ({
   saveHistoryReviewCache: async () => {}, loadHistoryReviewCache: async () => null,
 }));
 vi.mock('../prompt/usePromptAttachmentController', () => ({ usePromptAttachmentController: () => ({ attachments: probe.promptAttachments, snapshot: () => probe.promptAttachments, isImporting: () => false, payloads: probe.attachmentPayloads, clear: probe.attachmentClear }) }));
-vi.mock('../updates/useAppUpdateNotice', () => ({ useAppUpdateNotice: () => ({ showNotes: probe.showUpdateNotes }) }));
+vi.mock('../updates/useAppUpdateNotice', () => ({ useAppUpdateNotice: () => ({ showNotes: probe.showUpdateNotes, check: probe.checkUpdate, presentation: { visible: false }, expanded: false, updateKey: '' }) }));
 vi.mock('@shopify/flash-list', async () => {
   const { createElement, forwardRef, useImperativeHandle, useLayoutEffect, useRef } = await import('react');
   return { FlashList: forwardRef((props: Record<string, unknown>, ref) => {
@@ -219,6 +223,7 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
   vi.stubGlobal('cancelAnimationFrame', clearTimeout);
   probe.showUpdateNotes.mockClear(); probe.nativeLink.mockReset(); probe.transcriptLinkOpener = null;
+  probe.checkUpdate.mockReset().mockResolvedValue('update downloaded'); probe.refreshProjects = null;
   probe.sharedResolve.mockReset(); probe.sharedList.mockReset(); probe.sharedRead.mockReset(); probe.locatedRequest.mockReset();
   probe.gateway = {}; probe.rail = {}; probe.header = {}; probe.paneControls = {}; probe.projectFiles = null; probe.mediaViewer = null; probe.storage.clear(); probe.commandHistory = []; probe.paired = false; probe.registry = null; probe.appStateListeners.clear();
   probe.registryMutation = null; probe.client = null; probe.questionScope = false; probe.questionRecords = [];
@@ -414,6 +419,28 @@ describe('AppShell React commit convergence', () => {
     await act(async () => probe.hardwareKey!({ key: 'enter' }));
     expect(probe.requests.filter(row => row.method === 'question.resolve')).toEqual([{ method: 'question.resolve', id: question.id, answers: { answers: { route: ['Two'] } }, resolvedBy: 'Vimicate' }]);
     expect((probe.gateway.messages as WorkspaceMessage[]).find(row => row.question)?.text).toBe('Question answered · Two');
+    expect(probe.sends).toEqual([]);
+  });
+
+  it('lands a transcript search inside a pending question card on the matching option, and n returns to it', async () => {
+    probe.questionScope = true;
+    probe.registry = { projects: { markdown: '## Test\n- id: test\n- backend: openclaw\n- session: agent:test:main' } };
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    const question: import('../questions/questionTypes').QuestionRecord = { id: 'search-card', sessionKey: 'agent:test:main', runId: 'search-run', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60000, status: 'pending',
+      questions: [{ questionId: 'route', header: 'Review', question: 'Does the synthetic change look right?', options: [{ label: 'Looks good' }, { label: 'Needs changes' }, { label: 'Review later' }] }] };
+    probe.questionRecords = [question];
+    await act(async () => probe.client!.onEvent!({ event: 'question.requested', payload: question }));
+    const controls = () => probe.gateway.questions as import('../questions/QuestionContext').QuestionActions & { interaction: string | null };
+    await act(async () => probe.hardwareKey!({ key: 'k', control: true }));
+    for (const key of ['/', ...'review la', 'enter']) await act(async () => { probe.hardwareKey!({ key }); });
+    expect(probe.status.detail).toContain('/review la');
+    expect(controls().interaction).toBe(question.id);
+    expect(controls().draft(question)).toMatchObject({ active: 0, cursor: 2 });
+    expect(probe.requests.filter(row => row.method === 'question.resolve')).toEqual([]);
+    await act(async () => probe.hardwareKey!({ key: 'n' }));
+    expect(controls().interaction).toBe(question.id); // the only match re-enters the same card on its option
+    expect(controls().draft(question)).toMatchObject({ active: 0, cursor: 2 });
     expect(probe.sends).toEqual([]);
   });
 
@@ -792,6 +819,36 @@ describe('AppShell React commit convergence', () => {
     expect(probe.showUpdateNotes).toHaveBeenCalledTimes(2);
   });
 
+  it('checks and downloads the OTA even while Projects refresh is stalled', async () => {
+    let finish!: () => void;
+    probe.refreshProjects = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { (probe.rail.onRefresh as () => void)(); });
+    expect(probe.checkUpdate).toHaveBeenCalledOnce();
+    expect(probe.status.detail).toContain('update downloaded');
+    expect(probe.status.detail).toContain('refreshing projects');
+    await act(async () => finish());
+    expect(probe.status.detail).toContain('projects refreshed');
+  });
+
+  it('does not skip the OTA check or report project success when Projects refresh fails', async () => {
+    probe.refreshProjects = vi.fn(async () => { throw new Error('quota offline'); });
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { (probe.rail.onRefresh as () => void)(); });
+    expect(probe.checkUpdate).toHaveBeenCalledOnce();
+    expect(probe.status.detail).toContain('project refresh failed');
+    expect(probe.status.detail).toContain('update downloaded');
+  });
+
+  it('runs the Projects refresh with its OTA check for :reload-projects, like the refresh icon', async () => {
+    await act(async () => root.render(<AppShell />));
+    for (const key of [':', ...'reload-projects', 'enter']) await act(async () => { probe.hardwareKey?.({ key }); });
+    expect(probe.checkUpdate).toHaveBeenCalledOnce();
+    expect(probe.status.detail).toContain('update downloaded');
+    expect(probe.status.detail).toContain('projects refreshed');
+    expect(probe.requests.filter(request => String(request.message ?? '').includes('reload-projects'))).toHaveLength(0);
+  });
+
   it('dispatches :update-notes locally without submitting a prompt or changing the transcript', async () => {
     await act(async () => root.render(<AppShell />));
     const messages = probe.gateway.messages;
@@ -829,11 +886,13 @@ describe('AppShell React commit convergence', () => {
     expect(at).toBeGreaterThanOrEqual(0);
     expect(after[at + 1]?.id).toBe(`forward-${edgeIndex + 1}`);
     expect(after.at(-1)?.id).not.toBe('forward-1199');
-    const extra = probe.flashProps.extraData as { navigation: { cursor: { row: number }; followTail: boolean }; rowGeneration: { sourceRow: number; message: WorkspaceMessage }[] };
-    expect(extra.navigation.followTail).toBe(false);
-    expect(extra.rowGeneration.find(row => row.sourceRow === extra.navigation.cursor.row)?.message.id).toBe(edge.id);
+    const navigation = () => (probe.flashProps.extraData as { cursor: { current: { navigation: { cursor: { row: number }; followTail: boolean } } } }).cursor.current.navigation;
+    const extra = probe.flashProps.extraData as { rowGeneration: { sourceRow: number; message: WorkspaceMessage }[] };
+    expect(navigation().followTail).toBe(false);
+    const edgeRow = navigation().cursor.row;
+    expect(extra.rowGeneration.find(row => row.sourceRow === edgeRow)?.message.id).toBe(edge.id);
     await act(async () => { probe.hardwareKey!({ key: 'j' }); });
-    expect((probe.flashProps.extraData as typeof extra).navigation.cursor.row).toBeGreaterThan(extra.navigation.cursor.row);
+    expect(navigation().cursor.row).toBeGreaterThan(edgeRow);
   });
 
   it.each(['button', 'footer', 'G'] as const)('keeps an explicit way to the real end after deep upward pagination without new prose (%s)', async (input) => {
@@ -901,9 +960,10 @@ describe('AppShell React commit convergence', () => {
     const after: WorkspaceMessage = { id: 'after', role: 'narration', text: 'After the calls' };
     let messages = [tool('c'), tool('d'), after];
     const render = async () => { await act(async () => root.render(<AppShell fixtureMessages={messages} />)); };
-    type Extra = { navigation: { cursor: { row: number }; followTail: boolean }; rowGeneration: { key: string; sourceRow: number; message: WorkspaceMessage }[] };
+    type Extra = { cursor: { current: { navigation: { cursor: { row: number }; followTail: boolean } } }; rowGeneration: { key: string; sourceRow: number; message: WorkspaceMessage }[] };
     const extra = () => probe.flashProps.extraData as Extra;
-    const selected = () => extra().rowGeneration.find(row => row.sourceRow === extra().navigation.cursor.row)!;
+    const navigation = () => extra().cursor.current.navigation;
+    const selected = () => extra().rowGeneration.find(row => row.sourceRow === navigation().cursor.row)!;
     const key = async (key: string) => { await act(async () => probe.hardwareKey!({ key })); };
     await render();
     await key('g'); await key('g');
@@ -912,13 +972,13 @@ describe('AppShell React commit convergence', () => {
       messages = [tool(id), ...messages];
       await render();
       expect(selected().key).toBe(original);
-      expect(extra().navigation.followTail).toBe(false);
+      expect(navigation().followTail).toBe(false);
       await key('j'); expect(selected().message.id).toBe('after');
       await key('k'); expect(selected().key).toBe(original);
     }
     messages = [{ id: 'older-preamble', role: 'narration', text: 'Before the calls' }, ...messages];
     await render(); expect(selected().key).toBe(original);
-    expect(extra().navigation.cursor.row).toBe(1);
+    expect(navigation().cursor.row).toBe(1);
     await key('k'); expect(selected().message.id).toBe('older-preamble');
     await key('j'); expect(selected().key).toBe(original);
   });
@@ -960,7 +1020,7 @@ describe('AppShell React commit convergence', () => {
     expect(probe.offsets).toContain(1900); expect(notice()).toBeNull();
     if (momentum) await act(async () => {
       (probe.flashProps.onMomentumScrollEnd as () => void)();
-      expect((probe.flashProps.extraData as { navigation: { followTail: boolean } }).navigation.followTail).toBe(true);
+      expect((probe.flashProps.extraData as { cursor: { current: { navigation: { followTail: boolean } } } }).cursor.current.navigation.followTail).toBe(true);
     });
   });
 

@@ -13,15 +13,19 @@ import { latestHistoryRefreshAction } from './historyReviewPublication';
 import { presentationBoundedLatestHistory } from './presentationBoundedLatestHistory';
 import { pendingInputCustodyCandidates } from './pendingInputSnapshot';
 import { completedNativeHistoryContinuity } from './latestHistoryContinuity';
+import type { LatestHistoryRecovery } from './latestHistoryRecovery';
+import type { HistoryReadOrigin } from '../diagnostics/historyReadLedger';
 
 type Cell<T> = { current: T };
 type MessageAction = WorkspaceMessage[] | ((current: WorkspaceMessage[]) => WorkspaceMessage[]);
-/** Dependencies reference the existing history owner; no independent state or timers. */
+/** Dependencies reference the existing history owner and its bounded recovery schedule. */
 export type LatestHistoryActionsContext = {
   projectionContext?: (() => WorkspaceMessage[]) | undefined;
   client: OpenClawClient;
   historyFreshness?: CanonicalHistoryFreshness | undefined;
+  latestRecovery?: LatestHistoryRecovery | undefined;
   onLatestLoading?: ((sessionKey: string, request: object, loading: boolean, owns: () => boolean) => void) | undefined;
+  onNativePage?: (sessionKey: string, page: Record<string, unknown>, owns: () => boolean) => void;
   selectedRef: Cell<string>;
   publicationAuthority: Cell<HistoryPublicationAuthority | null>;
   latestRequestRevision: Cell<number>;
@@ -37,7 +41,7 @@ export type LatestHistoryActionsContext = {
   archiveRecovery: Cell<HistoryArchiveRecovery>;
   latestTailCache: Cell<SessionHistoryCache>;
   historyCache: Cell<SessionHistoryCache>;
-  hydrateSharedNarration: (sessionKey: string, isCurrent: () => boolean) => Promise<WorkspaceMessage[] | null>;
+  hydrateSharedNarration: (sessionKey: string, isCurrent: () => boolean, origin: HistoryReadOrigin) => Promise<WorkspaceMessage[] | null>;
   setHistoryMessages: (sessionKey: string, action: MessageAction, side: HistoryWindowMode, ownsPublication: () => boolean, cursor?: HistoryCursor | null) => void;
   setHistoryProblem: (problem: string) => void;
   setLoadingOlder: (loading: boolean) => void;
@@ -104,18 +108,22 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
     return client.followSession(sessionKey).then(() => tail);
   }
 
-  function loadHistory(sessionKey: string, presentation: ThreadEntryHistoryPresentation = 'preserve-review', requireFreshSnapshot = false, reuseUnchanged = false): Promise<WorkspaceMessage[] | undefined> {
-    const reused = reuseUnchanged && !requireFreshSnapshot ? reuseUnchangedLatest(sessionKey) : null;
+  // `origin` names the owner that issued this load. A joining caller adds no
+  // read, and retries scheduled by latestRecovery count as latest hydration.
+  function loadHistory(sessionKey: string, presentation: ThreadEntryHistoryPresentation = 'preserve-review', requireFreshSnapshot = false, reuseUnchanged = false, origin: HistoryReadOrigin = 'latest'): Promise<WorkspaceMessage[] | undefined> {
+    const requestedPresentation = presentation;
+    presentation = context.latestRecovery?.presentation(presentation) ?? presentation;
+    const reused = reuseUnchanged && !requireFreshSnapshot && !context.latestRecovery?.snapshot() ? reuseUnchangedLatest(sessionKey) : null;
     if (reused) return reused;
-    const joined = presentation === 'preserve-review' ? inFlightLatest.get(sessionKey) : undefined;
+    const joined = requestedPresentation === 'preserve-review' ? inFlightLatest.get(sessionKey) : undefined;
     // A remote input can arrive after an existing request captured its snapshot.
     // Keep ordinary coalescing, but reread after that request for explicit input
     // or terminal authority. Its captured owner also cancels the queued reread.
     if (joined?.owns()) return requireFreshSnapshot
-      ? joined.request.then(() => joined.owns() ? loadHistory(sessionKey) : undefined)
+      ? joined.request.then(() => joined.owns() ? loadHistory(sessionKey, 'preserve-review', false, false, origin) : undefined)
       : joined.request;
     const freshnessToken = historyFreshness?.token(sessionKey);
-    const request = loadLatestHistory(sessionKey, presentation);
+    const request = loadLatestHistory(sessionKey, presentation, origin);
     if (freshnessToken) request.then(result => { if (result !== undefined) historyFreshness!.record(sessionKey, freshnessToken); }, () => undefined);
     // Census/read-ack refreshes may arrive during thread entry. They can join
     // its reveal request, but must not supersede it with preserve-review and
@@ -123,10 +131,11 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
     const authority = publicationAuthority.current;
     const activityRevision = authority?.capture();
     const requestRevision = latestRequestRevision.current;
+    const connectionRevision = client.connectionRevision;
     const selectionRevision = historySelectionRevision.current;
     // Joining shares publication authority as well as data. A resumed scene,
     // re-entered thread or replacement request cannot use a retired promise.
-    const owns = () => authority === publicationAuthority.current && activityRevision !== undefined
+    const owns = () => client.status === 'connected' && client.connectionRevision === connectionRevision && authority === publicationAuthority.current && activityRevision !== undefined
       && Boolean(authority?.owns(activityRevision)) && selectedRef.current === sessionKey
       && requestRevision === latestRequestRevision.current && selectionRevision === historySelectionRevision.current;
     inFlightLatest.set(sessionKey, { request, owns });
@@ -140,7 +149,7 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
     return request;
   }
 
-  async function loadLatestHistory(sessionKey: string, presentation: ThreadEntryHistoryPresentation) {
+  async function loadLatestHistory(sessionKey: string, presentation: ThreadEntryHistoryPresentation, origin: HistoryReadOrigin) {
     if (client.status !== 'connected' || !publicationAuthority.current?.isActive || selectedRef.current !== sessionKey) return;
     if (olderRequest.current.isActive()) {
       if (selectedRef.current === sessionKey) deferredLatestRefresh.current.request(sessionKey);
@@ -151,6 +160,13 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
     const activityRevision = publicationAuthority.current.capture();
     const selectionRevision = historySelectionRevision.current;
     const reviewingOlder = windowMode.current === 'older';
+    const connectionRevision = client.connectionRevision;
+    const ownsRecovery = () => client.status === 'connected' && client.connectionRevision === connectionRevision
+      && Boolean(publicationAuthority.current?.owns(activityRevision)) && selectedRef.current === sessionKey;
+    const ownsLatest = () => ownsRecovery() && requestRevision === latestRequestRevision.current
+      && selectionRevision === historySelectionRevision.current;
+    const retry = () => { void loadHistory(sessionKey, 'preserve-review', false, false, origin); };
+    context.latestRecovery?.started(sessionKey, ownsRecovery, retry, presentation);
     const pendingCandidates = pendingInputCustodyCandidates(
       latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? [],
       sessionKey,
@@ -160,24 +176,25 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
       historyFailure.current = null;
     }
     try {
-      const ownsLatest = () => Boolean(publicationAuthority.current?.owns(activityRevision))
-        && selectedRef.current === sessionKey && requestRevision === latestRequestRevision.current
-        && selectionRevision === historySelectionRevision.current;
       // Both snapshots follow subscription admission: commentary written while
       // switching must be covered either by the snapshot or by live delivery.
       // A retired selection must not start another set of expensive reads.
       await client.followSession(sessionKey);
       if (!ownsLatest()) return;
       const [payload, narration] = await Promise.all([
-        client.history(sessionKey, 80, 0),
-        hydrateSharedNarration(sessionKey, ownsLatest),
+        client.history(sessionKey, 80, 0, origin).then(page => {
+          if (page && ownsLatest() && windowMode.current === 'latest') context.onNativePage?.(sessionKey, page, ownsLatest);
+          return page;
+        }),
+        hydrateSharedNarration(sessionKey, ownsLatest, origin),
       ]);
       if (!payload || !narration || !ownsLatest()) return;
-      const bounded = await presentationBoundedLatestHistory(client, sessionKey, payload, workspacePath.current, ownsLatest, narration, () => [...(latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? []), ...(context.projectionContext?.() ?? [])]);
+      const bounded = await presentationBoundedLatestHistory(client, sessionKey, payload, workspacePath.current, ownsLatest, narration, () => [...(latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? []), ...(context.projectionContext?.() ?? [])], origin);
       if (!bounded) return;
       const retained = latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? [];
-      const completed = await completedNativeHistoryContinuity(client, sessionKey, bounded, retained, workspacePath.current, ownsLatest, presentation !== 'reveal-current', context.projectionContext);
+      const completed = await completedNativeHistoryContinuity(client, sessionKey, bounded, retained, workspacePath.current, ownsLatest, presentation === 'reveal-current' ? 'entry' : 'refresh', context.projectionContext, origin);
       if (!completed) return;
+      context.latestRecovery?.reset();
       const latest = completed.cursor;
 
       const projected = completed.messages;
@@ -236,10 +253,11 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
       setHistoryMessages(sessionKey, publication, 'latest', ownsLatest, latest);
       return published;
     } catch (error) {
-      if (!publicationAuthority.current?.owns(activityRevision) || selectedRef.current !== sessionKey || requestRevision !== latestRequestRevision.current) return;
+      if (!ownsLatest()) return;
       const problem = error instanceof Error ? error.message : 'history failed';
       if (selectedRef.current === sessionKey && windowMode.current === 'latest') { historyFailure.current = 'latest'; setHistoryProblem(problem); }
       onDetail(problem);
+      context.latestRecovery?.failed(sessionKey, ownsRecovery, publicationAuthority.current!.signal, retry);
       return undefined;
     }
   }
@@ -250,6 +268,13 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
     olderRequest.current.retire(); deferredLatestRefresh.current.retire(); setLoadingOlder(false);
     const requestRevision = ++latestRequestRevision.current;
     const activityRevision = publicationAuthority.current.capture();
+    const selectionRevision = historySelectionRevision.current;
+    const connectionRevision = client.connectionRevision;
+    const ownsRecovery = () => client.status === 'connected' && client.connectionRevision === connectionRevision
+      && Boolean(publicationAuthority.current?.owns(activityRevision)) && selectedRef.current === sessionKey;
+    const ownsLatest = () => ownsRecovery() && requestRevision === latestRequestRevision.current
+      && selectionRevision === historySelectionRevision.current;
+    context.latestRecovery?.started(sessionKey, ownsRecovery, () => { void loadHistory(sessionKey); }, 'reveal-current');
     const pendingCandidates = pendingInputCustodyCandidates(
       latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? [],
       sessionKey,
@@ -257,14 +282,13 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
     setHistoryProblem('');
     historyFailure.current = null;
     try {
-      const ownsLatest = () => Boolean(publicationAuthority.current?.owns(activityRevision))
-        && selectedRef.current === sessionKey && requestRevision === latestRequestRevision.current;
-      const narrationRequest = hydrateSharedNarration(sessionKey, ownsLatest);
-      const payload = await client.history(sessionKey, 80, 0); if (!ownsLatest()) return;
+      const narrationRequest = hydrateSharedNarration(sessionKey, ownsLatest, 'latest');
+      const payload = await client.history(sessionKey, 80, 0, 'latest'); if (!ownsLatest()) return;
       const narration = await narrationRequest; if (!narration || !ownsLatest()) return;
-      const bounded = await presentationBoundedLatestHistory(client, sessionKey, payload, workspacePath.current, ownsLatest, narration, () => [...(latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? []), ...(context.projectionContext?.() ?? [])]); if (!bounded) return;
+      const bounded = await presentationBoundedLatestHistory(client, sessionKey, payload, workspacePath.current, ownsLatest, narration, () => [...(latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? []), ...(context.projectionContext?.() ?? [])], 'latest'); if (!bounded) return;
       const retained = latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? [];
-      const completed = await completedNativeHistoryContinuity(client, sessionKey, bounded, retained, workspacePath.current, ownsLatest, true, context.projectionContext); if (!completed) return;
+      const completed = await completedNativeHistoryContinuity(client, sessionKey, bounded, retained, workspacePath.current, ownsLatest, 'refresh', context.projectionContext, 'latest'); if (!completed) return;
+      context.latestRecovery?.reset();
       const mountedReview = historyCache.current.restore(sessionKey) ?? [];
       const projected = completed.messages;
       const pendingInputs = completed.pendingInputSnapshot
@@ -296,11 +320,12 @@ export function createLatestHistoryActions(context: LatestHistoryActionsContext)
       else persistHistoryReview(sessionKey, restored.messages);
       setCanLoadOlder(canPageOlder(cursor.current, archive.current));
     } catch (error) {
-      if (!publicationAuthority.current?.owns(activityRevision) || selectedRef.current !== sessionKey || requestRevision !== latestRequestRevision.current) return;
+      if (!ownsLatest()) return;
       const problem = error instanceof Error ? error.message : 'latest history failed';
       historyFailure.current = 'latest';
       setHistoryProblem(problem);
       onDetail(problem);
+      context.latestRecovery?.failed(sessionKey, ownsRecovery, publicationAuthority.current!.signal, () => { void loadHistory(sessionKey); });
     }
   }
 

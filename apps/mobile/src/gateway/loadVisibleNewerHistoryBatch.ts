@@ -39,7 +39,7 @@ export async function loadVisibleNewerHistoryBatch(input: Input) {
   const read = async (offset: number, limit: number) => {
     if (scan.segment === null) {
       reads++; readCurrent = true;
-      const payload = await input.client.history(input.sessionKey, limit, offset);
+      const payload = await input.client.history(input.sessionKey, limit, offset, 'newerPaging');
       if (payload.sessionKey !== input.sessionKey || (input.generation && payload.sessionId !== input.generation.sessionId)) throw new Error('Newer history current session generation changed.');
       const total = payload.totalMessages;
       if (!Number.isSafeInteger(total) || (total as number) < 0) throw new Error('Newer history returned an invalid raw total.');

@@ -16,5 +16,5 @@ export function usePromptKeyboardController(enterAndFocus: (selection?: Selectio
     setHardwareConnected(connected);
     if (connected) hide();
   };
-  return { requested, forced: requested && hardwareConnected, activateFromTouch, request, hide, dismiss, recordHardware };
+  return { requested, forced: requested && hardwareConnected, hardwareConnected, activateFromTouch, request, hide, dismiss, recordHardware };
 }

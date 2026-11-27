@@ -1,3 +1,5 @@
+import { useCommitActivity } from '../diagnostics/useCommitActivity';
+import { noteStallActivity } from '../diagnostics/stallRecorder';
 import { useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SymbolView, type SFSymbol } from 'expo-symbols';
@@ -20,6 +22,7 @@ const MIN_TOOLBAR_FREE_SPACE = 56;
 export type PromptNavigationRequest = { revision: number; key: 'halfPageUp' | 'halfPageDown'; scope: string; state: PromptState };
 
 export function PromptPane({ navigationRequest, sessionKey = '', onDrop, dropEnabled, state, focusedPane, keyboardCapture, inputBlocked = false, commandLineActive = false, commandLineNativeInputActive = false, commandHistoryActive = false, softwareKeyboardRequested, softwareKeyboardForced, fontScale, height, sending, attachments, importing, attachmentLimitReached, compact = false, historyBrowser, onState, onFocusPrompt, onRequestPromptFocus, onHardwareKeyboardChange, onHardwareKey, onCommandHistory, onPastedAttachment, onPastedCommandLineText, onSubmit, onAbort, onPickDocument, onPickImage, onPreviewAttachment, onRemoveAttachment, onOpenCommand, onOpenNewThread, onToggleHistory, onCloseHistory, onAcceptHistory }: { navigationRequest?: PromptNavigationRequest | null; sessionKey?: string; dropEnabled?: boolean; onDrop?: (event: PromptDropEvent) => void; state: PromptState; focusedPane: WorkspaceFocus; keyboardCapture: boolean; inputBlocked?: boolean; commandLineActive?: boolean; commandLineNativeInputActive?: boolean; commandHistoryActive?: boolean; softwareKeyboardRequested: boolean; softwareKeyboardForced: boolean; fontScale: number; height: number; sending: boolean; attachments: PromptAttachment[]; importing: boolean; attachmentLimitReached: boolean; compact?: boolean; historyBrowser: PromptHistoryBrowserState; onState: Dispatch<SetStateAction<PromptState>>; onFocusPrompt: (selection: Selection) => void; onRequestPromptFocus: () => void; onHardwareKeyboardChange: (connected: boolean) => void; onHardwareKey: (event: HardwareKeyEvent) => void; onCommandHistory: (direction: -1 | 1) => void; onPastedAttachment: (event: PastedAttachmentEvent) => void; onPastedCommandLineText: (text: string) => void; onSubmit: () => void; onAbort: () => void; onPickDocument: () => void; onPickImage: () => void; onPreviewAttachment: (id: string) => void; onRemoveAttachment: (id: string) => void; onOpenCommand: () => void; onOpenNewThread: () => void; onToggleHistory: () => void; onCloseHistory: () => void; onAcceptHistory: (index: number) => void }) {
+  useCommitActivity('commit prompt');
   const editorCommitClock = useRef(new EditorCommitClock());
   const navigationRevision = useRef(0);
   const [navigationExpanded, setNavigationExpanded] = useState(false);
@@ -90,7 +93,7 @@ export function PromptPane({ navigationRequest, sessionKey = '', onDrop, dropEna
           onHardwareKey={({ nativeEvent }) => onHardwareKey(nativeEvent)}
           onPastedAttachment={({ nativeEvent }) => onPastedAttachment(nativeEvent)}
           onPastedText={({ nativeEvent }) => onPastedCommandLineText(nativeEvent.text)}
-          onTextChange={({ nativeEvent }) => onState((current) => acceptNativeText(current, nativeEvent.text, { start: nativeEvent.selectionStart, end: nativeEvent.selectionEnd }, nativeEvent.textAuthority))}
+          onTextChange={({ nativeEvent }) => { noteStallActivity('text prompt'); onState((current) => acceptNativeText(current, nativeEvent.text, { start: nativeEvent.selectionStart, end: nativeEvent.selectionEnd }, nativeEvent.textAuthority)); }}
           onSelectionChange={({ nativeEvent }) => onState((current) => {
             if (nativeEvent.editorRevision !== undefined || nativeEvent.scope !== undefined) {
               const owner = selectionOwner.current;

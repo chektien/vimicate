@@ -23,7 +23,8 @@ test('update fixtures work with a symlinked Terminal temporary directory', async
   const { stdout } = await promisify(execFile)(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1',
     ...['check-update-compatibility.test.mjs', 'sqlite-history-runtime-acceptance.test.mjs']
       .map(name => fileURLToPath(new URL(name, import.meta.url)))], {
-    env, timeout: 120000,
+    // Three cold readers each own 180s setup + 30s operations, plus 90s for checker/build overhead.
+    env, timeout: 720000,
   });
   assert.match(stdout, /# tests 2\b/);
   assert.match(stdout, /# fail 0\b/);
@@ -35,8 +36,16 @@ test('packaged integration explicitly activates at startup and excludes old JSON
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const result = await buildSqlitePlugin(path.join(root, 'plugin'));
   assert.equal(sqlitePluginManifest.activation.onStartup, true);
-  assert.equal(result.runtime, '2026.11.3');
-  assert.equal(Object.keys(result.files).length, 29);
+  assert.equal(result.runtime, '2026.11.7');
+  assert.deepEqual(sqlitePluginManifest.contracts, { gatewayMethodDispatch: ['authenticated-request'] });
+  assert.equal(Object.keys(result.files).length, 49);
+  assert.ok(result.files['session-billing.mjs']);
+  assert.ok(result.files['host-health.mjs']);
+  assert.ok(result.files['sqlite-history-profiles-november7.mjs']);
+  for (const name of ['runtime-reach-november7.mjs', 'runtime-reach-november7-dispatch.mjs', 'runtime-reach-november7-display.mjs', 'sqlite-history-profiles-november7-closure.mjs']) assert.ok(result.files[name], name);
+  assert.ok(result.files['session-run-truth-profiles-november7.mjs']);
+  assert.ok(result.files['vimicate-narration-validation.mjs']);
+  assert.ok(result.files['vimicate-narration-worker.mjs']);
   assert.ok(result.files['sqlite-history-profiles-october.mjs']);
   const packaged = await import(pathToFileURL(path.join(result.destination, 'sqlite-history-profiles.mjs')));
   assert.deepEqual(packaged.PROFILES, PROFILES);
@@ -67,6 +76,10 @@ test('packaged integration explicitly activates at startup and excludes old JSON
   assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.10.10'));
   assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.1'));
   assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.3'));
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.4'));
+  // One artifact must load on the installed runtime and on the update target.
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.6'));
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.7'));
   assert.equal(metadata.vimicate.auditedRuntimes.includes('2026.11.2'), false);
   assert.equal(Object.keys(result.files).some(name => name.includes('ledger') || name.includes('installer')), false);
   const split = path.join(result.destination, 'sqlite-history-profiles-october.mjs');
@@ -74,6 +87,11 @@ test('packaged integration explicitly activates at startup and excludes old JSON
   await fs.appendFile(split, '\n// changed fingerprint partition\n');
   await assert.rejects(verifyArtifactIntegrity(result.destination), /integrity mismatch/);
   await fs.writeFile(split, splitBytes);
+  const validators = path.join(result.destination, 'vimicate-narration-validation.mjs');
+  const validatorBytes = await fs.readFile(validators);
+  await fs.appendFile(validators, '\n// changed record validator\n');
+  await assert.rejects(verifyArtifactIntegrity(result.destination), /integrity mismatch/);
+  await fs.writeFile(validators, validatorBytes);
   await fs.appendFile(path.join(result.destination, 'index.mjs'), '\n// altered entry\n');
   await assert.rejects(verifyArtifactIntegrity(result.destination), /integrity mismatch/);
   await assert.rejects(buildSqlitePlugin(result.destination), /EEXIST/);
@@ -98,7 +116,7 @@ test('source archives build licensed hash-verified artifacts without borrowing e
   await assert.rejects(build(destination), /finalized project MIT license/);
   await fs.writeFile(path.join(archive, 'LICENSE'), license);
   const result = await build(destination), integrity = await verify(destination);
-  assert.equal(integrity.schemaVersion, 4);
+  assert.equal(integrity.schemaVersion, 14);
   assert.equal(integrity.sourceRevision, null);
   assert.equal(integrity.sourceDirty, null);
   assert.equal(integrity.files.LICENSE, crypto.createHash('sha256').update(license).digest('hex'));
@@ -121,13 +139,25 @@ const legacyPayload = [
   'vimicate-narration-record-contract.mjs', 'vimicate-narration-state-store.mjs',
   'vimicate-narration-page-views.mjs', 'index.mjs', 'openclaw.plugin.json', 'package.json',
 ];
-for (const schemaVersion of [1, 2, 3]) {
+for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
   test(`existing v${schemaVersion} artifacts retain their exact historical payload set`, async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `vimicate-v${schemaVersion}-integrity-`)));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const names = [...legacyPayload,
       ...(schemaVersion >= 2 ? ['LICENSE', 'THIRD_PARTY_NOTICES.md'] : []),
       ...(schemaVersion >= 3 ? ['project-file-access.mjs', 'hosted-project-files.mjs', 'ssh-file-access.mjs'] : []),
+      ...(schemaVersion >= 4 ? ['sqlite-history-profiles-october.mjs'] : []),
+      ...(schemaVersion >= 5 ? ['vimicate-narration-worker.mjs'] : []),
+      ...(schemaVersion >= 6 ? ['vimicate-narration-validation.mjs'] : []),
+      ...(schemaVersion >= 7 ? ['session-billing.mjs'] : []),
+      ...(schemaVersion >= 8 ? ['session-run-truth-dispatch.mjs', 'sqlite-history-profiles-november6.mjs'] : []),
+      ...(schemaVersion >= 9 ? ['sqlite-history-profiles-november6-closure.mjs'] : []),
+      ...(schemaVersion >= 10 ? ['host-health.mjs'] : []),
+      ...(schemaVersion >= 11 ? ['sqlite-history-profiles-november7.mjs'] : []),
+      ...(schemaVersion >= 12 ? ['runtime-reach-november7.mjs', 'runtime-reach-november7-dispatch.mjs', 'runtime-reach-november7-display.mjs',
+        'session-run-truth-profiles-november7.mjs', 'sqlite-history-profiles-november7-closure.mjs'] : []),
+      ...(schemaVersion >= 13 ? ['runtime-reach-november7-backfill.mjs', 'worker-bundle-november7-state-a.mjs', 'worker-bundle-november7-state-b.mjs',
+        'worker-bundle-november7-transcript-a.mjs', 'worker-bundle-november7-transcript-b.mjs'] : []),
     ].sort();
     const files = {};
     for (const name of names) {
@@ -140,9 +170,16 @@ for (const schemaVersion of [1, 2, 3]) {
     const manifest = { schemaVersion, buildId, sourceRevision: 'b'.repeat(40), sourceDirty: false, files };
     await fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify(manifest));
     assert.equal((await verifyArtifactIntegrity(root)).buildId, buildId);
-    // No old schema can accept the new split module as part of its payload.
+    if (schemaVersion < 5) {
+      // Pre-worker artifacts must retain their original exact payload set too.
+      await fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify({ ...manifest,
+        files: { ...files, 'vimicate-narration-worker.mjs': '0'.repeat(64) } }));
+      await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+    }
+    // Historical schemas cannot silently acquire a module added after them.
+    const later = schemaVersion < 6 ? 'vimicate-narration-validation.mjs' : schemaVersion < 7 ? 'session-billing.mjs' : schemaVersion < 8 ? 'session-run-truth-dispatch.mjs' : schemaVersion < 9 ? 'sqlite-history-profiles-november6-closure.mjs' : schemaVersion < 10 ? 'host-health.mjs' : schemaVersion < 11 ? 'sqlite-history-profiles-november7.mjs' : schemaVersion < 12 ? 'runtime-reach-november7.mjs' : schemaVersion < 13 ? 'worker-bundle-november7-state-a.mjs' : 'worker-bundle-november7-sqlite-a.mjs';
     await fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify({ ...manifest,
-      files: { ...files, 'sqlite-history-profiles-october.mjs': '0'.repeat(64) } }));
+      files: { ...files, [later]: '0'.repeat(64) } }));
     await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
     await fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify(manifest));
     await fs.appendFile(path.join(root, 'index.mjs'), 'tampered');

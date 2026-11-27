@@ -32,7 +32,7 @@ describe('latest-history completion lookback', () => {
       messages: [{ id: 'owned-answer', role: 'assistant', runId: 'run-1', content: 'done' }],
     };
 
-    const completed = await completedLatestHistoryPage(client, 'agent:main:r3cap', newestPayload, '~/repos/r3cap', () => true);
+    const completed = await completedLatestHistoryPage(client, 'agent:main:sample-project', newestPayload, '~/repos/sample-project', () => true);
 
     expect(client.history).toHaveBeenCalledTimes(1);
     expect(completed?.messages.map((message) => message.id)).toContain('image-answer');

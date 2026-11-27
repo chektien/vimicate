@@ -26,7 +26,7 @@ describe('project rail pinch surface geometry', () => {
   });
 
   it('applies the card-kind inset once at the shared select-content boundary', () => {
-    const source = readFileSync(new URL('../workspace/ProjectRail.tsx', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../workspace/ProjectRailCard.tsx', import.meta.url), 'utf8');
     expect(source).toContain("paddingRight: projectCardRightInset(project.kind === 'thread')");
     expect(source).not.toContain('paddingRight: PROJECT_CARD_RIGHT_INSET');
   });

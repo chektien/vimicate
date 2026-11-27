@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { DISPATCH_PROFILES, createDispatchRunTruthReader, loadDispatchDescribe } from './session-run-truth-dispatch.mjs';
 
 // These private read ports are the actual session-visibility and steering
 // owners in this audited runtime, not projections or reconstructed run IDs.
@@ -112,10 +113,36 @@ const PROFILES = {
       "h"
     ]
   },
+  // Exact 11.4 implementation owners behind the native forwarding wrappers.
+  '2026.11.4': {
+    "pins": {
+      "sessions-read-Dtk7yx0m.mjs": "daaa9428610d331b4e056d3091ff6d4a0e72252ed5b2834477a4048a478bd37a",
+      "reply-run-registry.registry-B3cxf6i3.mjs": "3daca1128b1321cb7087d1ad3be158fffa89c7500d182f5bed66076a1bb1ff8a",
+      "reply-run-registry.state-D1Ddb-al.mjs": "91606d0f1a3ca3f2d09590b72e9d91d00df568a1e21b9603f57c35536e628018",
+      "run-state-9YRqE2tl.mjs": "a360ec987423bf04c590c8927bea9767d6d737163941a613b681c3b870871ad4",
+      "agent-run-registry-CNPBq0iu.mjs": "54a2b8e7e2896b779da3603e28ee85b887fdeaa83afb91a3f1fe8bbe1a5b5e3e"
+    },
+    "names": [
+      "sessions-read-Dtk7yx0m.mjs",
+      "reply-run-registry.registry-B3cxf6i3.mjs",
+      "agent-run-registry-CNPBq0iu.mjs"
+    ],
+    "contextKeys": [
+      "u",
+      "m"
+    ],
+    "attachedBackend": [
+      "reply-run-registry.state-D1Ddb-al.mjs",
+      "h"
+    ]
+  },
 };
 export async function loadSessionRunTruthRuntime(packageRoot) {
   const root = await fs.realpath(packageRoot);
   const metadata = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  if (metadata.name === 'openclaw' && Object.hasOwn(DISPATCH_PROFILES, metadata.version)) {
+    return { describe: await loadDispatchDescribe(root, metadata.version), dispatch: true };
+  }
   const profile = Object.hasOwn(PROFILES, metadata.version) ? PROFILES[metadata.version] : undefined;
   if (metadata.name !== 'openclaw' || !profile) throw new Error('Active-run identity requires an audited Gateway runtime.');
   for (const [name, hash] of Object.entries(profile.pins)) {
@@ -227,7 +254,8 @@ export function registerSessionRunTruth(api, { packageRoot }) {
   let pending;
   api.registerGatewayMethod('vimicate.runs.read', async options => {
     try {
-      pending ??= loadSessionRunTruthRuntime(packageRoot).then(createSessionRunTruthReader);
+      pending ??= loadSessionRunTruthRuntime(packageRoot).then(runtime => runtime.dispatch ? createDispatchRunTruthReader(runtime) : createSessionRunTruthReader(runtime))
+        .catch(error => { pending = undefined; throw error; });
       await (await pending)(options);
     } catch (error) {
       options.respond(false, undefined, { code: 'UNAVAILABLE', message: error instanceof Error ? error.message : 'Active-run identity unavailable.' });

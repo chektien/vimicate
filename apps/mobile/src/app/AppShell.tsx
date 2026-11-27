@@ -8,16 +8,16 @@ import { workspaceCommandLineActions } from '../keyboard/workspaceCommandLineAct
 import { useCommandHistoryOwner } from '../keyboard/useCommandHistoryOwner';
 import { normalizedHardwareKey } from '../keyboard/hardwareKey';
 import { useWorkspaceHardwareKeys } from '../keyboard/useWorkspaceHardwareKeys';
-import { acceptNativeText, applyBridgedNativeInsert, createPromptState, enterPromptInsertMode, handlePromptKey, insertPromptHandoff, movePromptSearchCursor, promptClipboardText, setNativeSelection, type PromptState } from '../prompt/vimPromptCore';
+import { acceptNativeText, applyBridgedNativeInsert, createPromptState, enterPromptInsertMode, handlePromptKey, insertPromptHandoff, promptClipboardText, setNativeSelection, type PromptState } from '../prompt/vimPromptCore';
 import { PromptPane, type PromptNavigationRequest } from '../prompt/PromptPane';
 import { usePromptHistoryController } from '../prompt/usePromptHistoryController'; import { saveDraft } from '../storage/workspaceStore';
 import { usePromptAttachmentController } from '../prompt/usePromptAttachmentController';
 import { promptAttachmentViewer } from '../prompt/promptAttachmentViewer';
 import { clearedForSubmission } from '../prompt/submissionDraft';
 import { SessionSubmissionGate, SessionTailRevealRegistry, submissionOwnsSourceTailReveal } from '../prompt/sessionSubmissionGate';
-import { colonCommandInput } from '../prompt/colonCommandInput';
+import { colonCommandInput } from '../prompt/colonCommandInput'; import { runWorkspacePresentationCommand } from './workspacePresentationCommands';
 import { guardedPromptSubmission } from '../prompt/guardedSubmission';
-import { findTextSearchMatch, repeatedVimSearchDirection, vimSearchDirectionForKey } from '../search/paneSearch';
+import { repeatedVimSearchDirection, vimSearchDirectionForKey } from '../search/paneSearch'; import { runPaneSearch } from './paneSearch';
 import { appShellStyles as styles } from './appShellStyles';
 import { TranscriptLinkOpenerProvider } from '../transcript/TranscriptLinkOpener';
 import { TranscriptPane, type TranscriptPaneHandle } from '../transcript/TranscriptPane';
@@ -28,7 +28,7 @@ import { transcriptDisclosureCommandForKey, transcriptFoldLineInMessage } from '
 import { requestsOlderTranscriptAtReviewTop, requestsNewerTranscriptAtReviewBottom } from '../transcript/transcriptHistoryLoadKey';
 import { authorizedTranscriptProjection } from '../transcript/transcriptProjectionAuthority';
 import { composeTranscriptHandoff } from '../transcript/transcriptHandoff';
-import { applyTranscriptSearch, clearTranscriptSearch, createTranscriptBuffer, createTranscriptVimState, focusTranscriptMessage, focusedTranscriptLine, transcriptLineAt, updatedTranscriptBuffer, type TranscriptHandoffVariant } from '../transcript/transcriptVim';
+import { clearTranscriptSearch, createTranscriptBuffer, createTranscriptVimState, focusTranscriptMessage, focusedTranscriptLine, transcriptLineAt, updatedTranscriptBuffer, type TranscriptHandoffVariant } from '../transcript/transcriptVim';
 import { ProjectRail } from '../workspace/ProjectRail';
 import { projectRailStartupPresentation } from '../workspace/projectRailStartupPresentation';
 import { createFocusRouting, focusWorkspaceTarget, type WorkspaceFocus } from '../workspace/focusRouting';
@@ -52,16 +52,17 @@ import { SoftwareKeyboardViewport } from '../layout/SoftwareKeyboardViewport';
 import { useWorkspaceSplitController } from '../layout/useWorkspaceSplitController';
 import type { WorkspaceAttachment, WorkspaceMessage } from '../workspace/workspaceTypes';
 import type { GatewayStatus } from '../gateway/OpenClawClient';
-import { providerQuotaForProject, type ProviderQuotaPresentation } from '../gateway/providerQuota';
+import { providerChrome } from '../gateway/providerChrome';
 import { PaneFontPinchSurface } from '../ui/PaneFontPinchSurface';
 import { guardedBackgroundTaskDetail, launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
 import { removeFromRail } from '../workspace/railRemoval';
 import { usePromptKeyboardController } from '../prompt/usePromptKeyboardController';
 import { AppUpdateNotice } from '../updates/AppUpdateNotice';
-import { useAppUpdateNotice } from '../updates/useAppUpdateNotice';
+import { useAppUpdateNotice } from '../updates/useAppUpdateNotice'; import { useUpdateNoticeFocus } from '../updates/useUpdateNoticeFocus';
+import { refreshProjectsAndUpdates } from '../workspace/refreshProjectsAndUpdates';
 import { useSessionTranscriptNavigation } from '../transcript/useSessionTranscriptNavigation';
 import type { AppShellFixtureProps } from './appShellFixtures';
-import { BottomSafeAreaChrome } from './BottomSafeAreaChrome'; import { ProjectFilesPane } from '../projectFiles/ProjectFilesPane'; import { projectFilesPresentationForDevice } from '../projectFiles/projectFilesPresentation'; import { projectFilesStatusPosition } from '../projectFiles/projectFilesStatusPosition'; import { useAppShellProjectFiles } from './useAppShellProjectFiles';
+import { BottomSafeAreaChrome } from './BottomSafeAreaChrome'; import { ProjectFilesPane } from '../projectFiles/ProjectFilesPane'; import { projectFilesPresentationForDevice } from '../projectFiles/projectFilesPresentation'; import { workspaceStatusPosition } from './workspaceStatusPosition'; import { useAppShellProjectFiles } from './useAppShellProjectFiles';
 export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGatewayStatus, fixtureProviderQuota, fixturePromptAttachments, fixtureUpdateNotice, fixtureProjectRailStartup, fixtureProjectRail, fixtureProjectFiles, fixtureOlderHistory }: AppShellFixtureProps = {}) {
   const { gateway, displayedRunActive } = useAppShellGateway({ fixtureMessages, fixtureRunActive, fixtureGatewayStatus, fixtureProviderQuota, fixturePromptAttachments, fixtureUpdateNotice, fixtureProjectRailStartup, fixtureProjectRail, fixtureProjectFiles });
   const viewport = useWindowDimensions();
@@ -77,7 +78,7 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
   const displayedSelectedKey = fixtureProjectRail?.selectedKey ?? gateway.selectedKey; const displayedProjects = fixtureProjectRail?.projects ?? gateway.projects;
   const promptHistory = usePromptHistoryController(displayedSelectedKey, prompt, promptRef, setPrompt);
   const [focusRouting, setFocusRouting, focusRoutingRef] = useSynchronousState(() => createFocusRouting(fixtureMessages ? 'transcript' : 'prompt'));
-  const projectFilesFocusOwner = useRef<{ releaseFocus: () => void } | null>(null); const focus = (target: WorkspaceFocus) => { projectFilesFocusOwner.current?.releaseFocus(); if (target === 'projects') setProjectsVisible(true); setFocusRouting((current) => focusWorkspaceTarget(current, target)); };
+  const projectFilesFocusOwner = useRef<{ releaseFocus: () => void } | null>(null); const focus = (target: WorkspaceFocus) => { projectFilesFocusOwner.current?.releaseFocus(); noticeFocus.release(); if (target === 'projects') setProjectsVisible(true); setFocusRouting((current) => focusWorkspaceTarget(current, target)); };
   const closeCompactProjects = () => setFocusRouting((current) => focusWorkspaceTarget(current, current.rememberedTerminal));
   const promptKeyboard = usePromptKeyboardController(
     (selection) => { setPrompt((current) => enterPromptInsertMode(selection ? setNativeSelection(current, selection) : current)); focus('prompt'); },
@@ -118,6 +119,7 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
   const [pendingSubmissions, setPendingSubmissions] = useState(0);
   const promptAttachments = usePromptAttachmentController(gateway.selectedKey, setVimStatus);
   const appUpdateNotice = useAppUpdateNotice(pendingSubmissions > 0 ? 'submission' : promptAttachments.pendingDrafts ? 'attachments' : null, () => gateway.selectedKey ? saveDraft(gateway.selectedKey, promptRef.current.text) : Promise.resolve());
+  const noticeFocus = useUpdateNoticeFocus(fixtureUpdateNotice ?? appUpdateNotice, setVimStatus, f => { promptKeyboard[f ? 'hide' : 'dismiss'](); promptHistory.closeBrowser(); }, () => projectFilesUI);
   const submissionGate = useRef(new SessionSubmissionGate());
   const pendingSubmissionTailReveal = useRef(new SessionTailRevealRegistry());
   const displayedPromptAttachments = fixturePromptAttachments ?? promptAttachments.attachments;
@@ -130,7 +132,7 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
   };
   const { mediaViewer, setMediaViewer, shortcuts, showShortcuts, closeShortcuts, handleOverlayKey } = useWorkspaceOverlays(displayedSelectedKey, promptKeyboard.hide);
   const project = projectRail.orderedProjects.find((value) => value.sessionKey === displayedSelectedKey) ?? projectRail.projects[0];
-  const projectFilesUI = useAppShellProjectFiles({ resolveFileLocation: gateway.resolveFileLocation, listLocatedFiles: gateway.listLocatedFiles, readLocatedFile: gateway.readLocatedFile, readLocatedFileForSharing: gateway.readLocatedFileForSharing, project, projects: projectRail.orderedProjects, fixture: fixtureProjectFiles, isPad: isPadDevice, listProjectFiles: gateway.listProjectFiles, readProjectFile: gateway.readProjectFile, resolveSharedFile: gateway.resolveSharedFile, listSharedFiles: gateway.listSharedFiles, readSharedFile: gateway.readSharedFile, setPrompt, setStatus: setVimStatus, focusPrompt: () => focus('prompt'), hidePromptKeyboard: promptKeyboard.hide, beforeOpen: () => { if (focusRoutingRef.current.target === 'projects') closeCompactProjects(); } });
+  const projectFilesUI = useAppShellProjectFiles({ resolveFileLocation: gateway.resolveFileLocation, listLocatedFiles: gateway.listLocatedFiles, readLocatedFile: gateway.readLocatedFile, readLocatedFileForSharing: gateway.readLocatedFileForSharing, project, projects: projectRail.orderedProjects, fixture: fixtureProjectFiles, isPad: isPadDevice, listProjectFiles: gateway.listProjectFiles, readProjectFile: gateway.readProjectFile, resolveSharedFile: gateway.resolveSharedFile, listSharedFiles: gateway.listSharedFiles, readSharedFile: gateway.readSharedFile, setPrompt, setStatus: setVimStatus, focusPrompt: () => focus('prompt'), hidePromptKeyboard: () => { noticeFocus.release(); promptKeyboard.hide(); }, beforeOpen: () => { if (focusRoutingRef.current.target === 'projects') closeCompactProjects(); } });
   projectFilesFocusOwner.current = projectFilesUI; const projectFiles = projectFilesUI.browser; const projectFilesFocused = projectFilesUI.focused; const openProjectFiles = projectFilesUI.open;
   const columns = useWorkspaceColumns({ width: Math.min(columnContainerWidth, viewport.width), projectsVisible: !compactWorkspace && projectsVisible, filesVisible: isPadDevice && projectFiles.open });
   const compactConversation = compactWorkspace || columns.conversationWidth < 640;
@@ -140,14 +142,8 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
     else { setProjectsVisible(!projectsVisible); if (projectsVisible && focusRoutingRef.current.target === 'projects') focusConversation(); else if (!projectsVisible) focus('projects'); }
   };
   const focusedPane = focusRouting.target;
-  const runPresentationCommand = (input: string) => {
-    if (!colonCommandInput(input)) return false;
-    const transcriptMessage = transcriptDisplay.applyCommand(input); if (transcriptMessage) { setVimStatus(transcriptMessage); return true; }
-    const [name = '', ...argumentsList] = input.trim().split(/\s+/); if (name.toLocaleLowerCase() === ':update-notes') { setVimStatus(argumentsList.length ? 'usage: :update-notes' : (fixtureUpdateNotice ?? appUpdateNotice).showNotes()); return true; }
-    if (name.toLocaleLowerCase() === ':files') { if (argumentsList.length) setVimStatus('usage: :files'); else openProjectFiles(); return true; }
-    if ([':help', ':h', ':shortcuts'].includes(name.toLocaleLowerCase())) { if (argumentsList.length) setVimStatus('usage: :help'); else showShortcuts(); return true; }
-    if (name.toLocaleLowerCase() !== ':thread-sort') return false; setVimStatus(projectRail.applyThreadSortCommand(argumentsList.join(' '))); return true;
-  };
+  const reloadProjects = () => { launchWorkspaceTask(() => refreshProjectsAndUpdates(gateway.refresh, appUpdateNotice.check, setVimStatus), 'project refresh failed'); };
+  const runPresentationCommand = (input: string) => runWorkspacePresentationCommand(input, { applyTranscriptCommand: transcriptDisplay.applyCommand, setStatus: setVimStatus, openUpdateNotes: () => noticeFocus.open(() => focus(focusRoutingRef.current.rememberedTerminal)), openProjectFiles, reloadProjects, showShortcuts, applyThreadSortCommand: projectRail.applyThreadSortCommand });
   const sessionTranscriptNavigation = useSessionTranscriptNavigation({ sessionKey: gateway.messageSessionKey, buffer: transcriptBuffer, navigationRef: transcriptNavigationRef, setNavigation: setTranscriptNavigation, viewportRef: transcript, tailReveal: pendingSubmissionTailReveal.current });
   const submit = async () => {
     const currentPrompt = promptRef.current;
@@ -279,23 +275,9 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
     if (!query.trim()) return;
     setPaneSearches((current) => ({ ...current, [scope]: query }));
     if (rememberDirection) setPaneSearchDirections((current) => ({ ...current, [scope]: direction }));
-    if (scope === 'projects') {
-      const result = projectRail.revealSearch(query, direction);
-      setVimStatus(result.matched ? `/${query}` : `pattern not found: ${query}`);
-      return;
-    }
-    if (scope === 'prompt') {
-      const currentPrompt = promptRef.current;
-      const cursor = findTextSearchMatch(currentPrompt.text, query, currentPrompt.visualCursor ?? currentPrompt.selection.end, direction);
-      if (cursor !== null) setPrompt((current) => movePromptSearchCursor(current, cursor));
-      setVimStatus(cursor !== null ? `/${query}` : `pattern not found: ${query}`);
-      return;
-    }
-    const buffer = activeTranscriptBufferRef.current;
-    const result = applyTranscriptSearch(buffer, transcriptNavigationRef.current, query, direction, transcript.current?.navigationSourceRows());
-    setTranscriptNavigation(result.state);
-    if (result.matched) transcript.current?.reveal(result.state.cursor.row, true);
-    setVimStatus(result.matched ? `/${query}` : `pattern not found: ${query}`);
+    runPaneSearch(scope, query, direction, { setStatus: setVimStatus, revealProject: projectRail.revealSearch, prompt: () => promptRef.current, setPrompt, transcriptBuffer: () => activeTranscriptBufferRef.current,
+      transcriptNavigation: () => transcriptNavigationRef.current, navigationRows: () => transcript.current?.navigationSourceRows(), setTranscriptNavigation, revealTranscriptRow: (row) => transcript.current?.reveal(row, true),
+      focusQuestionMatch: (record, match) => gateway.questions.focusSearchMatch?.(record, match) });
   };
   const submitSearch = () => {
     const currentSearch = searchRef.current;
@@ -329,9 +311,9 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
     if (action === 'cancel') setCommand(null);
     if (action === 'submit') launchWorkspaceTask(submitCommand, 'command failed');
   };
-  const keyboardOwner = `${displayedSelectedKey}:${projectFilesFocused ? 'files' : focusedPane}:${gateway.questions.textEditing ?? gateway.asyncQuestions?.ui.textEditing ?? ''}`;
-  const { route: routePaneKey, cancel: cancelPanePrefix } = useWorkspacePaneShortcuts(keyboardOwner, () => ({ state: focusRoutingRef.current, context: { filesOpen: projectFiles.open, filesFocused: projectFilesUI.focusedRef.current } }), routed => {
-    if (routed.state.target === 'projects') setProjectsVisible(true);
+  const keyboardOwner = `${displayedSelectedKey}:${projectFilesFocused ? 'files' : noticeFocus.ownerKey || focusedPane}:${gateway.questions.textEditing ?? gateway.asyncQuestions?.ui.textEditing ?? ''}`;
+  const { route: routePaneKey, cancel: cancelPanePrefix } = useWorkspacePaneShortcuts(keyboardOwner, () => ({ state: focusRoutingRef.current, context: { filesOpen: projectFiles.open, filesFocused: projectFilesUI.focusedRef.current, ...noticeFocus.paneContext(promptRef.current, projectFilesUI.aboveNotice()) } }), routed => {
+    if (routed.state.target === 'projects') setProjectsVisible(true); noticeFocus.commit(routed.noticeFocus, projectFilesUI.aboveNotice());
     if (routed.fileFocus === 'open') openProjectFiles();
     if (routed.fileFocus === 'acquire') projectFilesUI.requestFocus();
     if (routed.fileFocus === 'release') { if (isPadDevice) projectFilesUI.releaseFocus(); else projectFiles.close(); }
@@ -341,14 +323,11 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
     const normalized = normalizedHardwareKey(event);
     if (handleOverlayKey(event)) return;
     if ((event.command || event.control) && !event.option && (normalized === '+' || normalized === '=' || normalized === '-')) {
-      const direction = normalized === '-' ? -1 : 1;
-      const pane = projectFilesUI.focusedRef.current ? (projectFiles.region === 'list' ? 'filesList' : 'filesPreview') : focusRoutingRef.current.target;
-      const next = paneFontScales.adjust(pane, direction);
-      setVimStatus(`${pane === 'filesList' ? 'file list' : pane === 'filesPreview' ? 'file preview' : pane} font ${Math.round(next * 100)}%`);
+      adjustPaneFont(projectFilesUI.focusedRef.current ? (projectFiles.region === 'list' ? 'filesList' : 'filesPreview') : focusRoutingRef.current.target, normalized === '-' ? -1 : 1);
       return;
     }
     const filesFocused = projectFilesUI.focusedRef.current;
-    if (!filesFocused && focusRoutingRef.current.target === 'prompt' && promptRef.current.mode === 'insert' && event.text !== undefined) {
+    if (!filesFocused && !noticeFocus.owner() && focusRoutingRef.current.target === 'prompt' && promptRef.current.mode === 'insert' && event.text !== undefined) {
       setPrompt((current) => acceptNativeText(current, event.text ?? current.text, {
         start: event.selectionStart ?? current.selection.start,
         end: event.selectionEnd ?? current.selection.end,
@@ -358,9 +337,10 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
     if (commandRef.current) { handleCommandKey(event); return; }
     if (searchRef.current) { handleSearchKey(event); return; }
     const paneInput = routePaneKey(event,
-      filesFocused || focusRoutingRef.current.target !== 'prompt' || promptRef.current.mode !== 'insert');
+      filesFocused || noticeFocus.isFocused() || focusRoutingRef.current.target !== 'prompt' || promptRef.current.mode !== 'insert', undefined, noticeFocus.owner());
     if (!paneInput) return;
     if (filesFocused) { projectFiles.handleKey(paneInput); return; }
+    if (noticeFocus.handleKey(paneInput)) return;
     if (promptHistory.handleBrowserKey(event)) return;
     if (focusRoutingRef.current.target === 'prompt') {
       const bridgedInsert = applyBridgedNativeInsert(promptRef.current, event);
@@ -395,17 +375,17 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
     if (result.effect === 'half-page-up' || result.effect === 'half-page-down') setPromptNavigationRequest((current) => ({ revision: (current?.revision ?? 0) + 1, key: result.effect === 'half-page-up' ? 'halfPageUp' : 'halfPageDown', scope: displayedSelectedKey, state: result.state }));
   };
   const { onHardwareKey, repeating: workspaceNavigationRepeating } = useWorkspaceHardwareKeys(dispatchHardwareKey, () => {
-    const pane = projectFilesUI.focusedRef.current ? 'files' : focusRoutingRef.current.target;
-    return { pane, pending: pane === 'prompt' ? promptRef.current.pending : pane === 'transcript' ? transcriptNavigationRef.current.pending : '', commandLineActive: Boolean(commandRef.current || searchRef.current || (pane === 'files' && projectFiles.searchQuery !== null)), scope: displayedSelectedKey };
+    const pane = projectFilesUI.focusedRef.current ? 'files' : noticeFocus.isFocused() ? 'notice' : focusRoutingRef.current.target;
+    return { pane, pending: pane === 'prompt' ? promptRef.current.pending : pane === 'transcript' ? transcriptNavigationRef.current.pending : '', commandLineActive: Boolean(commandRef.current || searchRef.current || (pane === 'files' && projectFiles.searchQuery !== null)), scope: displayedSelectedKey + noticeFocus.owner() };
   }, keyboardOwner);
   useEffect(() => { if (focusedPane !== 'prompt' || projectFilesFocused) { promptKeyboard.hide(); promptHistory.closeBrowser(); } }, [focusedPane, projectFilesFocused]);
-  const lineColumn = useMemo(() => textPosition(prompt.text, prompt.selection.end), [prompt.selection.end, prompt.text]); const displayedMode = projectFilesFocused && projectFiles.open ? 'files' : promptHistory.browser.open ? 'history' : workspaceModeLabel(focusedPane, prompt, transcriptNavigation);
-  const providerQuota = fixtureProviderQuota ?? providerQuotaForProject(gateway.providerUsage, project, Date.now(), gateway.status);
+  const lineColumn = useMemo(() => textPosition(prompt.text, prompt.selection.end), [prompt.selection.end, prompt.text]); const displayedMode = projectFilesFocused && projectFiles.open ? 'files' : noticeFocus.focused ? 'update' : promptHistory.browser.open ? 'history' : workspaceModeLabel(focusedPane, prompt, transcriptNavigation);
+  const { quota: providerQuota, billing } = providerChrome(gateway.providerUsage, project, gateway.status, fixtureProviderQuota);
   const adjustPaneFont = (pane: WorkspaceFocus | 'filesList' | 'filesPreview', direction: 1 | -1) => {
     const next = paneFontScales.adjust(pane, direction);
     setVimStatus(`${pane === 'filesList' ? 'file list' : pane === 'filesPreview' ? 'file preview' : pane} font ${Math.round(next * 100)}%`);
   };
-  const projectsPane = (drawer: boolean) => <PaneFontPinchSurface style={[projectRailPinchSurfaceStyle(drawer), !drawer && { width: columns.projectsWidth }]} onStep={(direction) => adjustPaneFont('projects', direction)}><ProjectRail visible={!mediaViewer && !shortcuts && (!drawer || focusedPane === 'projects')} projects={projectRail.projects} emptyLabel={railStartup.emptyLabel} activeKey={displayedSelectedKey} focusedKey={projectRail.focusedKey} focused={focusedPane === 'projects' && !projectFilesFocused} fontScale={paneFontScales.scales.projects} reflowSuppressed={workspaceNavigationRepeating} sortMode={projectRail.sortMode} collapsedRootKeys={projectRail.collapsedRootKeys} onToggleSort={projectRail.toggleSort} onSelect={projectRail.activate} onToggleFold={projectRail.toggleFold} onToggleStar={gateway.toggleStar} onRefresh={() => { setVimStatus('refreshing projects and checking updates…'); launchWorkspaceTask(async () => { await gateway.refresh(); setVimStatus(`projects refreshed · ${await appUpdateNotice.check()}`); }, 'project refresh failed'); }} compactDrawer={drawer} onClose={drawer ? closeCompactProjects : undefined} /></PaneFontPinchSurface>;
+  const projectsPane = (drawer: boolean) => <PaneFontPinchSurface style={[projectRailPinchSurfaceStyle(drawer), !drawer && { width: columns.projectsWidth }]} onStep={(direction) => adjustPaneFont('projects', direction)}><ProjectRail visible={!mediaViewer && !shortcuts && (!drawer || focusedPane === 'projects')} projects={projectRail.projects} emptyLabel={railStartup.emptyLabel} activeKey={displayedSelectedKey} focusedKey={projectRail.focusedKey} focused={focusedPane === 'projects' && !projectFilesFocused} fontScale={paneFontScales.scales.projects} reflowSuppressed={workspaceNavigationRepeating} sortMode={projectRail.sortMode} collapsedRootKeys={projectRail.collapsedRootKeys} onToggleSort={projectRail.toggleSort} onSelect={projectRail.activate} onToggleFold={projectRail.toggleFold} onToggleStar={gateway.toggleStar} onRefresh={reloadProjects} compactDrawer={drawer} onClose={drawer ? closeCompactProjects : undefined} /></PaneFontPinchSurface>;
   return (
     <WorkspacePaneKeyProvider value={{ route: (event, mode, release, scope) => routePaneKey(event, mode === 'normal', release, scope) === null, cancel: cancelPanePrefix }}><GatewayMediaProvider value={gateway}><View style={styles.root}>
     <SafeAreaView accessibilityElementsHidden={Boolean(mediaViewer)} importantForAccessibility={mediaViewer ? 'no-hide-descendants' : 'auto'} style={styles.safe} edges={['top', 'left', 'right']}>
@@ -415,11 +395,11 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
         <View style={styles.main} onLayout={(event) => { const width = event.nativeEvent.layout.width; if (width > 0) setColumnContainerWidth(width); }}>
           {compactWorkspace || !projectsVisible ? null : <>{projectsPane(false)}<WorkspaceColumnDivider side="projects" width={columns.projectsWidth} panHandlers={columns.leftDividerPanHandlers} onResize={columns.resizeProjects} /></>}
           <View accessibilityElementsHidden={(compactWorkspace && focusedPane === 'projects') || (!isPadDevice && projectFiles.open)} importantForAccessibility={(compactWorkspace && focusedPane === 'projects') || (!isPadDevice && projectFiles.open) ? 'no-hide-descendants' : 'auto'} style={styles.workspace}>
-            <WorkspaceHeader project={project} compact={compactConversation} />
+            <WorkspaceHeader project={project} billing={billing} compact={compactConversation} />
             <View style={styles.workspaceBody} onLayout={(event) => workspaceSplit.onLayoutHeight(event.nativeEvent.layout.height)}>
               <PaneFontPinchSurface onStep={(direction) => adjustPaneFont('transcript', direction)}><TranscriptLinkOpenerProvider value={projectFilesUI.linkOpener}><TranscriptActionsProvider gateway={gateway}><TranscriptPane sessionEntry={sessionTranscriptNavigation.entryFor(gateway.messageSessionKey, transcriptBuffer)} onSessionRetire={sessionTranscriptNavigation.onViewportRetire} historyLoading={gateway.historyLoading} questionNotice={gateway.questionNotice} onLoadNewer={fixtureMessages ? undefined : (expanded, retainedBoundaryMessageID) => gateway.loadNewerHistory({ retainedBoundaryMessageID, expandedMessageIDs: expanded, displayOptions: transcriptDisplay.options, previousProjectedMessages: transcriptDisplay.messages })} hasNewerHistory={!fixtureMessages && gateway.hasNewerHistory} responseMessages={fixtureMessages ? displayedMessages : gateway.latestMessages ?? gateway.messages} onJumpToLatest={() => { sessionTranscriptNavigation.jumpToLatest(); if (!fixtureMessages) restoreLatestHistory(); }} datasetKey={gateway.messageSessionKey} ref={transcript} messages={transcriptDisplay.messages} buffer={transcriptBuffer} navigation={transcriptNavigation} focused={focusedPane === 'transcript' && !projectFilesFocused} fontScale={paneFontScales.scales.transcript} onFocus={() => focus('transcript')} onSelect={(messageIndex, lineInMessage) => setTranscriptNavigation((current) => focusTranscriptMessage(transcriptBuffer, current, messageIndex, lineInMessage))} onNavigationProjection={projectTranscriptNavigation} onViewportReview={sessionTranscriptNavigation.onViewportReview} onApprovalDecision={(message, decision) => launchWorkspaceTask(() => gateway.decideApproval(message, decision), 'approval update failed')} onRecoverMessage={(messageID) => launchWorkspaceTask(() => gateway.recoverMessage(messageID), 'message recovery failed')} onOpenMedia={(attachments, initialID) => setMediaViewer({ attachments, initialID })} canLoadOlder={olderHistory.canLoadOlder} loadingOlder={olderHistory.loadingOlder} historyProblem={olderHistory.historyProblem ?? ''} onLoadOlder={(expanded) => fixtureOlderHistory ? fixtureOlderHistory.loadOlderHistory() : gateway.loadOlderHistory({ expandedMessageIDs: expanded, displayOptions: transcriptDisplay.options, previousProjectedMessages: transcriptDisplay.messages })} onRetryHistory={(expanded) => launchWorkspaceTask(() => gateway.retryHistory({ expandedMessageIDs: expanded, displayOptions: transcriptDisplay.options, previousProjectedMessages: transcriptDisplay.messages }), 'history retry failed')} /></TranscriptActionsProvider></TranscriptLinkOpenerProvider></PaneFontPinchSurface>
               <WorkspaceDivider promptHeight={workspaceSplit.promptHeight} panHandlers={workspaceSplit.dividerPanHandlers} onResize={workspaceSplit.resize} />
-              <PaneFontPinchSurface style={{ flex: 0, height: workspaceSplit.promptHeight }} onStep={(direction) => adjustPaneFont('prompt', direction)}><PromptPane navigationRequest={promptNavigationRequest} dropEnabled={!connectionEditing && !shortcuts && !mediaViewer && !gateway.questions.textEditing && !gateway.asyncQuestions?.ui.textEditing} sessionKey={displayedSelectedKey} onDrop={(event) => launchWorkspaceTask(() => promptAttachments.importDrop(event), 'drop import failed')} state={prompt} focusedPane={focusedPane} keyboardCapture={!connectionEditing && !gateway.questions.textEditing && !gateway.asyncQuestions?.ui.textEditing} inputBlocked={Boolean(shortcuts || mediaViewer || projectFilesFocused)} commandLineActive={Boolean(command || search)} commandLineNativeInputActive={Boolean(command || search)} commandHistoryActive={Boolean(command)} softwareKeyboardRequested={promptKeyboard.requested} softwareKeyboardForced={promptKeyboard.forced} fontScale={paneFontScales.scales.prompt} height={workspaceSplit.promptHeight} sending={displayedRunActive} attachments={displayedPromptAttachments} importing={promptAttachments.importing} attachmentLimitReached={displayedPromptAttachments.length >= MAX_PROMPT_ATTACHMENTS} compact={compactConversation} historyBrowser={promptHistory.browser} onState={setPrompt} onFocusPrompt={promptKeyboard.activateFromTouch} onRequestPromptFocus={() => focus('prompt')} onHardwareKeyboardChange={promptKeyboard.recordHardware} onHardwareKey={onHardwareKey} onCommandHistory={commandLineActions.recall} onPastedAttachment={promptAttachments.stagePastedAttachment} onPastedCommandLineText={commandLineActions.paste} onSubmit={() => launchWorkspaceTask(submit, 'send failed')} onAbort={() => launchWorkspaceTask(gateway.abort, 'abort failed')} onPickDocument={() => launchWorkspaceTask(promptAttachments.pickDocument, 'document import failed')} onPickImage={() => launchWorkspaceTask(promptAttachments.pickImage, 'image import failed')} onPreviewAttachment={(id) => { const viewer = promptAttachmentViewer(displayedPromptAttachments, id); if (viewer) setMediaViewer(viewer); }} onRemoveAttachment={promptAttachments.remove} onOpenCommand={() => { setCommand({ query: '', softwareKeyboardEnabled: true }); setVimStatus(''); }} onOpenNewThread={() => { setCommand({ query: 'new-thread ', softwareKeyboardEnabled: true }); setVimStatus(''); }} onToggleHistory={promptHistory.toggleBrowser} onCloseHistory={promptHistory.closeBrowser} onAcceptHistory={promptHistory.acceptBrowser} /></PaneFontPinchSurface>
+              <PaneFontPinchSurface style={{ flex: 0, height: workspaceSplit.promptHeight }} onStep={(direction) => adjustPaneFont('prompt', direction)}><PromptPane navigationRequest={promptNavigationRequest} dropEnabled={!connectionEditing && !shortcuts && !mediaViewer && !gateway.questions.textEditing && !gateway.asyncQuestions?.ui.textEditing} sessionKey={displayedSelectedKey} onDrop={(event) => launchWorkspaceTask(() => promptAttachments.importDrop(event), 'drop import failed')} state={prompt} focusedPane={focusedPane} keyboardCapture={!connectionEditing && !gateway.questions.textEditing && !gateway.asyncQuestions?.ui.textEditing} inputBlocked={Boolean(shortcuts || mediaViewer || projectFilesFocused || noticeFocus.focused)} commandLineActive={Boolean(command || search)} commandLineNativeInputActive={Boolean(command || search)} commandHistoryActive={Boolean(command)} softwareKeyboardRequested={promptKeyboard.requested} softwareKeyboardForced={promptKeyboard.forced} fontScale={paneFontScales.scales.prompt} height={workspaceSplit.promptHeight} sending={displayedRunActive} attachments={displayedPromptAttachments} importing={promptAttachments.importing} attachmentLimitReached={displayedPromptAttachments.length >= MAX_PROMPT_ATTACHMENTS} compact={compactConversation} historyBrowser={promptHistory.browser} onState={setPrompt} onFocusPrompt={promptKeyboard.activateFromTouch} onRequestPromptFocus={() => focus('prompt')} onHardwareKeyboardChange={promptKeyboard.recordHardware} onHardwareKey={onHardwareKey} onCommandHistory={commandLineActions.recall} onPastedAttachment={promptAttachments.stagePastedAttachment} onPastedCommandLineText={commandLineActions.paste} onSubmit={() => launchWorkspaceTask(submit, 'send failed')} onAbort={() => launchWorkspaceTask(gateway.abort, 'abort failed')} onPickDocument={() => launchWorkspaceTask(promptAttachments.pickDocument, 'document import failed')} onPickImage={() => launchWorkspaceTask(promptAttachments.pickImage, 'image import failed')} onPreviewAttachment={(id) => { const viewer = promptAttachmentViewer(displayedPromptAttachments, id); if (viewer) setMediaViewer(viewer); }} onRemoveAttachment={promptAttachments.remove} onOpenCommand={() => { setCommand({ query: '', softwareKeyboardEnabled: true }); setVimStatus(''); }} onOpenNewThread={() => { setCommand({ query: 'new-thread ', softwareKeyboardEnabled: true }); setVimStatus(''); }} onToggleHistory={promptHistory.toggleBrowser} onCloseHistory={promptHistory.closeBrowser} onAcceptHistory={promptHistory.acceptBrowser} /></PaneFontPinchSurface>
             </View>
           </View>
           {isPadDevice && projectFiles.open ? <WorkspaceColumnDivider side="files" width={columns.filesWidth} panHandlers={columns.rightDividerPanHandlers} onResize={columns.resizeFiles} /> : null}
@@ -427,9 +407,9 @@ export function AppShell({ fixtureMessages, fixtureRunActive = false, fixtureGat
           {compactWorkspace ? <CompactProjectDrawer visible={focusedPane === 'projects'} width={projectDrawerWidth} onOpen={() => focus('projects')} onDismiss={closeCompactProjects}>{projectsPane(true)}</CompactProjectDrawer> : null}
         </View>
         <BottomSafeAreaChrome>
-          <AppUpdateNotice notice={fixtureUpdateNotice ?? appUpdateNotice} />
+          <AppUpdateNotice notice={noticeFocus.notice} focus={noticeFocus.view} entryHint={promptKeyboard.hardwareConnected && noticeFocus.hint(focusedPane, prompt, projectFilesUI.aboveNotice())} />
           {search || command ? <WorkspaceCommandBar search={search} command={command} commands={gateway.commands} modelChoices={gateway.modelChoices} onQueryChange={commandLineActions.updateQuery} onSubmit={() => { if (commandRef.current) launchWorkspaceTask(submitCommand, 'command failed'); else submitSearch(); }} onCancel={commandLineActions.cancel} onComplete={commandLineActions.complete} onSelectCompletion={commandLineActions.selectCompletion} onHistory={commandLineActions.recall} /> : (
-            <StatusLine mode={displayedMode} path={project?.path ?? '~'} branch={project?.branch ?? ''} detail={vimStatus || gateway.detail} quota={providerQuota} onRefreshQuota={() => launchWorkspaceTask(gateway.refreshProviderUsage, 'quota refresh failed')} usage={sessionUsage(project)} position={projectFilesFocused && projectFiles.open ? projectFilesStatusPosition(projectFiles) : focusedPane === 'transcript' ? `${transcriptNavigation.cursor.row + 1}:${transcriptNavigation.cursor.column + 1}` : `${lineColumn.line}:${lineColumn.column}`} compact={compactWorkspace} />
+            <StatusLine mode={displayedMode} path={project?.path ?? '~'} branch={project?.branch ?? ''} detail={vimStatus || gateway.detail} quota={providerQuota} onRefreshQuota={() => launchWorkspaceTask(gateway.refreshProviderUsage, 'quota refresh failed')} usage={sessionUsage(project)} position={workspaceStatusPosition(projectFilesFocused, projectFiles, focusedPane, transcriptNavigation.cursor, lineColumn)} hostHealth={gateway.hostHealth} compact={compactWorkspace} />
           )}
         </BottomSafeAreaChrome>
       </View>

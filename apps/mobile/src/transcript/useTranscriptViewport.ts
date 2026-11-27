@@ -10,10 +10,10 @@ import { useCallback, useEffect, useInsertionEffect, useRef } from 'react';
 import type { FlashListProps, FlashListRef } from '@shopify/flash-list';
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
-import { recordViewportDiagnostic } from '../../modules/vimicate-diagnostics';
 import { boundedTranscriptRow, nextTranscriptViewportPostLayoutWork, shouldRecoverTranscriptViewport, shouldRestoreTranscriptTailRange, shouldRunTranscriptViewportPostLayoutWork, shouldRunTranscriptViewportWriter, shouldScheduleTranscriptViewportFrame, shouldScrollTranscriptTarget, transcriptTailScrollOffset, transcriptTailWriterOwnsScrollSample, transcriptViewportIsOffContent, transcriptVisibleRangeForRevision, type TranscriptViewportPostLayoutWork, type VisibleTranscriptRange } from './transcriptViewportPolicy';
 import { shouldCancelTranscriptTailWriter, shouldScrollTranscriptTailReveal, transcriptScrollMovedIntoReview, transcriptTailFollowAfterScroll, transcriptTailFollowForReveal, transcriptTailFollowOnDragBegin, type TranscriptRevealOwnership } from './transcriptTailFollowPolicy';
-import { createTranscriptViewportDiagnostics, transcriptViewportDiagnosticFields } from './transcriptViewportDiagnostics';
+import { transcriptViewportDiagnosticFields } from './transcriptViewportDiagnostics';
+import { transcriptViewportRecorder } from './transcriptViewportRecorder';
 import { transcriptIndexedRevealAcknowledged } from './transcriptIndexedReveal';
 import { transcriptReviewRevisionRequest, createTranscriptReviewRestore, scheduleTranscriptRevisionReveal, remapSessionReviewRestore, reviewRestoreAfterGeometry, reviewRestoreAfterScroll, reviewRestoreAfterViewability, scheduleTranscriptReviewRestoreVerification, type TranscriptReviewRestoreRequest, type SessionRestoreIntent, type RevisionRevealRequest } from './transcriptReviewRestoreVerification';
 import { TranscriptBlankRecoveryScheduler } from './transcriptBlankRecoveryScheduler';
@@ -25,7 +25,7 @@ import { nextTranscriptMountedCellProof } from './transcriptMountedCellProof';
 
 const BOTTOM_TOLERANCE = 32;
 
-export function useTranscriptViewport<T>(datasetKey: string, revision: object, itemCount: number, recoveryRow: number, sourceCursorRow: number, onReviewIntent?: (sessionKey: string) => void, rowKeys?: readonly string[], onUserReachedEnd?: () => void, sessionOptions?: TranscriptSessionViewportOptions) {
+export function useTranscriptViewport<T>(datasetKey: string, revision: object, itemCount: number, recoveryRow: number, sourceCursorRow: number, onReviewIntent?: (sessionKey: string) => void, rowKeys?: readonly string[], onUserReachedEnd?: () => void, sessionOptions?: TranscriptSessionViewportOptions, diagnosticsFor = transcriptViewportRecorder) {
   const frames = useViewportFrameScheduler(() => {
     // Only following intent reasserts latest on resume; review never expires.
     gesture.retire(); userEndReceipt.current = null;
@@ -77,7 +77,7 @@ export function useTranscriptViewport<T>(datasetKey: string, revision: object, i
   const lastScrollSample = useRef<{ offset: number; contentHeight: number; viewportHeight: number } | null>(null);
   const metrics = useRef(new TranscriptViewportGeometry()); const current = useRef({ itemCount, recoveryRow, sourceCursorRow });
   const committedRowKeys = useRef(rowKeys);
-  const diagnostics = useRef(createTranscriptViewportDiagnostics(datasetKey, recordViewportDiagnostic));
+  const diagnostics = useRef(diagnosticsFor(datasetKey));
   const sessionCapture = useTranscriptSessionCapture(datasetKey, sessionOptions,
     () => ({ owner: list.current, itemCount: current.current.itemCount, tail: followTail.current, observed: observedScroll.current, metrics: metrics.current }),
     (event, fields) => diagnostics.current.record(event, fields, true));
@@ -318,8 +318,7 @@ export function useTranscriptViewport<T>(datasetKey: string, revision: object, i
 
   const { captureRegionPosition, revealRegion, cancelRegionReveal } = useTranscriptRegionReveal({
     list, metrics, observedScroll, current, pendingDatasetReset, pendingIndexedReveal,
-    cancelSessionRestore: () => { if (pendingReviewRestore.current?.session) { cancelIndexedWriter('navigation'); cancelRevisionReveal('navigation'); } },
-    olderHistoryAnchor, cancelRevisionReveal, cancelPostLayoutFrame,
+    pendingReviewRestore, olderHistoryAnchor, cancelRevisionReveal, cancelPostLayoutFrame,
     cancelTailWriter, cancelIndexedWriter, setTailFollow, issueIndexedReveal,
   });
 
@@ -381,7 +380,7 @@ export function useTranscriptViewport<T>(datasetKey: string, revision: object, i
     cancelRevisionReveal('dataset');
     cancelPostLayoutFrame('dataset');
     blankRecovery.cancel();
-    diagnostics.current = createTranscriptViewportDiagnostics(datasetKey, recordViewportDiagnostic);
+    diagnostics.current = diagnosticsFor(datasetKey);
     followTail.current = true; gesture.retire(); pendingDatasetReset.current = true; visible.current = null; mountedCellProof.current = null; olderHistoryAnchor.cancel();
     metrics.current.resetDataset(); observedScroll.current = false; lastScrollSample.current = null;
     diagnostics.current.record('dataset', { ...diagnosticFields(), tail: true, reset: true, mounted: false, reason: 'dataset' }, true);

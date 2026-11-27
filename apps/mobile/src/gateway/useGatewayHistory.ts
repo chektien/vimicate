@@ -1,12 +1,16 @@
+import { useNativePagePreview } from './useNativePagePreview';
 import { createOlderHistoryAction } from './olderHistoryLoading';
+import { EARLIER_HISTORY_NOT_FOUND, MissingHistoryBoundaries } from './olderHistoryBoundary';
 import { reconcileHistoryCursor } from './historyTransport';
 import { useLatestLoading } from './useLatestLoading';
 import type { CanonicalHistoryFreshness } from './canonicalHistoryFreshness';
+import { retainEqualRows } from './retainEqualRows';
+import { useHistoryRows } from './useHistoryRows';
 import { useTranscriptPersistence } from './useTranscriptPersistence';
 import { createNewerHistoryAction } from './newerHistoryLoading';
 import { useHistoryPublicationReceipt } from './historyPublicationReceipt';
 import { type OlderHistoryVisibleContext } from './olderHistoryVisibleRows';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { archivedStateForProject, archiveIdentityTransition, type ArchivedHistoryState } from './archivedHistory';
 import type { HistoryCursor } from './historyPagination';
 import { latestPresentationWindow } from './historyWindow';
@@ -30,6 +34,7 @@ import { parsedHistoryReview, serializedHistoryReview } from './persistentHistor
 import { HistoryArchiveRecovery } from './historyArchiveRecovery';
 import { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import { DeferredPromptRefusals, RefusalFilteredHistoryCache } from './deferredPromptRefusals';
+import type { HistoryReadOrigin } from '../diagnostics/historyReadLedger';
 
 const EMPTY_LATEST_MESSAGES: WorkspaceMessage[] = [];
 
@@ -45,6 +50,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
   const archiveRecovery = useRef(new HistoryArchiveRecovery());
   const windowMode = useRef<'latest' | 'older'>('latest');
   const reviewEntryIntent = useRef<ReviewEntryIntent>(null);
+  const missingBoundaries = useRef(new MissingHistoryBoundaries());
   const historyFailure = useRef<'latest' | 'older' | null>(null);
   const latestRequestRevision = useRef(0);
   const workspacePath = useRef('');
@@ -63,13 +69,13 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
     latestTailCache.current.store(activeSessionKey.current, startupMessages);
     historyCacheInitialized.current = true;
   }
-  const [messages, setRawMessageState] = useState<WorkspaceMessage[]>(startupMessages);
-  const setMessageState = useMemo(() => promptRefusals.current.statePublisher(publicationAuthority, setRawMessageState), []);
+  const { view, publish: setMessageState } = useHistoryRows({ initialSessionKey, publicationAuthority, activeSessionKey, historyCache, latestTailCache, promptRefusals });
+  const messages = view.rows;
   const receiptAfterCommit = useHistoryPublicationReceipt(messages);
   const [messageSessionKey, setMessageSessionKey] = useState(initialSessionKey);
-  const latestMessages = useSyncExternalStore(latestTailCache.current.subscribe,
-    () => latestTailCache.current.restore(messageSessionKey) ?? EMPTY_LATEST_MESSAGES);
+  const latestMessages = view.sessionKey === messageSessionKey ? view.tail : EMPTY_LATEST_MESSAGES;
   const latest = useLatestLoading(publicationAuthority);
+  const preview = useNativePagePreview(client, sessionGeneration, workspacePath, promptRefusals, messages, messageSessionKey, latest.sessionKey === messageSessionKey && windowMode.current === 'latest', projectionContext);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [canLoadOlder, setCanLoadOlder] = useState(false);
   const [canLoadNewer, setCanLoadNewer] = useState(false);
@@ -105,6 +111,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
 
   const suspendHistoryPublication = useCallback(() => {
     publicationAuthority.current?.suspend();
+    latest.recovery.reset();
     latest.clear();
     narrationHydration.current.retire();
     latestRequestRevision.current += 1;
@@ -116,7 +123,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
   }, [suspendPersistence]);
 
   const flushPromptRefusals = useCallback(() => promptRefusals.current.flush({ authority: publicationAuthority, history: historyCache, latest: latestTailCache,
-    views: historyViewCache, persist: persistLater, persistReview: persistHistoryReview, publish: setMessageState }), [persistHistoryReview, persistLater, setMessageState]);
+    views: historyViewCache, persist: persistLater, persistReview: persistHistoryReview, publish: () => setMessageState(current => current, activeSessionKey.current) }), [persistHistoryReview, persistLater, setMessageState]);
   const rejectPromptSubmission = useCallback((sessionKey: string, optimisticID: string) => {
     if (promptRefusals.current.reject(sessionKey, optimisticID)) flushPromptRefusals();
   }, [flushPromptRefusals]);
@@ -141,6 +148,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
     const generationRebound = immutableGenerationChanged || transition === 'generation';
     if (transition !== 'same') archive.current = next;
     if (generationRebound || transition === 'removed') {
+      latest.recovery.reset();
       // `/new` retires offset/archive authority despite a stable route key.
       // Keep mounted review rows until the next load binds the new generation.
       latestRequestRevision.current += 1;
@@ -174,7 +182,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
             nextGeneration, sessionGeneration.current,
             windowMode.current, current, retained.latest,
           );
-        });
+        }, project.sessionKey);
       }
     }
     setCanLoadOlder(Boolean(cursor.current?.hasMore || (archive.current && !archive.current.exhausted && !archive.current.blocked)));
@@ -212,7 +220,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
     reviewEntryIntent.current = null;
     historyCache.current.store(sessionKey, prepared.visible);
     latestTailCache.current.store(sessionKey, prepared.latest);
-    setMessageState(prepared.visible);
+    setMessageState(prepared.visible, sessionKey);
     setCanLoadOlder(canPageOlder(cursor.current, archive.current));
     clearPersistedHistoryReview(sessionKey);
   }, [clearPersistedHistoryReview, selectedRef, setHistoryProblem]);
@@ -241,10 +249,11 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
         persistLater(sessionKey, next);
       } else persistHistoryReview(sessionKey, next);
       return next;
-    });
+    }, sessionKey);
   }, [persistHistoryReview, persistLater, selectedRef]);
 
   const resetHistory = useCallback((project: WorkspaceProject | undefined, registry: Record<string, unknown> | null, replacement: WorkspaceMessage[] = []) => {
+    latest.recovery.reset();
     if (!publicationAuthority.current?.isActive) return;
     latestRequestRevision.current += 1;
     latest.clear();
@@ -297,13 +306,18 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
     historyFailure.current = restored.historyFailure;
     activeSessionKey.current = nextSessionKey;
     setMessageSessionKey(nextSessionKey);
-    setMessageState((current) => {
-      historyCache.current.store(previousSessionKey, current);
-      persistLater(previousSessionKey, latestTailCache.current.restore(previousSessionKey) ?? current);
+    setMessageState((previous) => {
+      // A thread whose own rows never mounted has nothing to park.
+      if (!previous.length && !historyCache.current.restore(previousSessionKey)) return previous;
+      historyCache.current.store(previousSessionKey, previous);
+      persistLater(previousSessionKey, latestTailCache.current.restore(previousSessionKey) ?? previous);
+      return previous;
+    }, previousSessionKey);
+    setMessageState(() => {
       historyCache.current.store(nextSessionKey, restored.messages);
       if (restored.windowMode === 'latest') latestTailCache.current.store(nextSessionKey, restored.messages);
       return restored.messages;
-    });
+    }, nextSessionKey);
     if (!replacement.length && restored.windowMode === 'latest' && !latestMemory && nextSessionKey) void loadTranscriptCache(nextSessionKey).then((cached) => {
       if (!publicationAuthority.current?.owns(restoreActivityRevision) || !cached.length || historySelectionRevision.current !== restoreRevision || activeSessionKey.current !== nextSessionKey) return;
       if (latestTailCache.current.restore(nextSessionKey)?.length) return;
@@ -325,10 +339,10 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
         latestTailCache.current.store(nextSessionKey, publication.messages);
         historyCache.current.store(nextSessionKey, publication.messages);
         return publication.messages;
-      });
+      }, nextSessionKey);
     }).catch(() => undefined);
     setLoadingOlder(false);
-    setCanLoadOlder(restored.canLoadOlder);
+    setCanLoadOlder(restored.canLoadOlder && restored.historyProblem !== EARLIER_HISTORY_NOT_FOUND);
     setHistoryProblem(restored.historyProblem);
     if (!replacement.length && !cachedView && nextSessionKey) void loadHistoryReviewCache(nextSessionKey).then((payload) => {
       if (!publicationAuthority.current?.owns(restoreActivityRevision) || historySelectionRevision.current !== restoreRevision || activeSessionKey.current !== nextSessionKey) return;
@@ -357,7 +371,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
       setMessageState((current) => {
         if (!publicationAuthority.current?.owns(restoreActivityRevision) || historySelectionRevision.current !== restoreRevision || activeSessionKey.current !== nextSessionKey) return current;
         return persistedSelection.messages;
-      });
+      }, nextSessionKey);
       setCanLoadOlder(persistedSelection.canLoadOlder);
       setHistoryProblem(persistedSelection.historyProblem);
     }).catch(() => undefined);
@@ -368,10 +382,12 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
   const sessionMessages = useCallback((sessionKey: string) => latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? [], []);
   const visibleSessionMessages = useCallback((sessionKey: string) => historyCache.current.restore(sessionKey) ?? [], []);
 
-  const hydrateSharedNarration = useCallback(async (sessionKey: string, isCurrent: () => boolean) => {
+  // The transport carries its caller's origin. A joined flight counts once, for
+  // its initiator, and a trailing read for the caller that created it.
+  const hydrateSharedNarration = useCallback(async (sessionKey: string, isCurrent: () => boolean, origin: HistoryReadOrigin) => {
     const state = sharedNarration.current;
     if (!state || state.sessionKey !== sessionKey) return [] as WorkspaceMessage[];
-    return narrationHydration.current.hydrate(client, state, isCurrent, onDetail);
+    return narrationHydration.current.hydrate({ sharedNarrationRequest: params => client.sharedNarrationRequest(params, origin) }, state, isCurrent, onDetail);
   }, [client, onDetail]);
 
   const refreshSharedNarration = useCallback(async (sessionKey: string) => {
@@ -382,19 +398,20 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
     const isCurrent = () => Boolean(publicationAuthority.current?.owns(activityRevision))
       && selectedRef.current === sessionKey
       && sameSharedNarrationIdentity(state, sharedNarration.current);
-    const hydrated = await hydrateSharedNarration(sessionKey, isCurrent);
+    const hydrated = await hydrateSharedNarration(sessionKey, isCurrent, 'narration');
     if (!hydrated || !isCurrent()) return;
     // This is deliberately narrower than chat.history. An active run keeps
     // live rows mounted, while the host's immutable narration snapshot gives
     // delayed preambles their source timestamp so they can cross optimistic
     // steer prompts without waiting for terminal history refresh.
-    updateSessionMessages(sessionKey, (current) => latestPresentationWindow(mergeSharedNarration(current, hydrated)));
+    updateSessionMessages(sessionKey, (current) => retainEqualRows(current, latestPresentationWindow(mergeSharedNarration(current, hydrated))));
   }, [hydrateSharedNarration, selectedRef, updateSessionMessages]);
 
   const historyActionsContext = {
     projectionContext,
     client,
-    onLatestLoading: latest.report,
+    onLatestLoading: latest.report, onNativePage: preview.receive,
+    latestRecovery: latest.recovery,
     historyFreshness,
     selectedRef,
     publicationAuthority,
@@ -425,7 +442,7 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
   const loadNewerHistory = useMemo(() => createNewerHistoryAction({ ...historyActionsContext, sessionGeneration, receiptAfterCommit, setCanLoadNewer, loadHistory }), [clearPersistedHistoryReview, client, projectionContext, hydrateSharedNarration, loadHistory, onDetail, persistHistoryReview, persistLater, receiptAfterCommit, selectedRef, setHistoryMessages, setHistoryProblem]);
 
   const loadOlderHistory = useMemo(() => createOlderHistoryAction({ ...historyActionsContext,
-    narrationHydration, sharedNarration, receiptAfterCommit, setCanLoadNewer, loadHistory }),
+    narrationHydration, sharedNarration, receiptAfterCommit, setCanLoadNewer, loadHistory, missingBoundaries, sessionGeneration }),
   [clearPersistedHistoryReview, client, projectionContext, hydrateSharedNarration, loadHistory, onDetail,
     persistHistoryReview, persistLater, receiptAfterCommit, selectedRef, setHistoryMessages, setHistoryProblem]);
 
@@ -435,5 +452,5 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
     else if (selectedRef.current) await loadHistory(selectedRef.current);
   }, [loadHistory, loadOlderHistory, selectedRef]);
 
-  return { messages, messageSessionKey, historyLoading: loadingOlder || latest.sessionKey === messageSessionKey, subscribeLatestHistory: latestTailCache.current.subscribe, latestMessages, hasNewerHistory: windowMode.current === 'older' && (canLoadNewer || reviewOmitsLatestMessages(windowMode.current, messages, latestMessages)), updateSessionMessages, preparePromptSubmission, rejectPromptSubmission, sessionMessages, visibleSessionMessages, loadingOlder, canLoadOlder, historyProblem, configureArchive, resetHistory, ownsSession, loadHistory, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refreshSharedNarration, suspendHistoryPublication, resumeHistoryPublication };
+  return { messages: preview.messages, messageSessionKey, latestHistoryRecovery: latest.recovery, historyLoading: loadingOlder || latest.sessionKey === messageSessionKey, subscribeLatestHistory: latestTailCache.current.subscribe, latestMessages, hasNewerHistory: windowMode.current === 'older' && (canLoadNewer || reviewOmitsLatestMessages(windowMode.current, messages, latestMessages)), updateSessionMessages, preparePromptSubmission, rejectPromptSubmission, sessionMessages, visibleSessionMessages, loadingOlder, canLoadOlder, historyProblem, configureArchive, resetHistory, ownsSession, loadHistory, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refreshSharedNarration, suspendHistoryPublication, resumeHistoryPublication };
 }

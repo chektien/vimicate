@@ -1,4 +1,5 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
+import { hiddenQueuedInputIDs } from '../workspace/historyQueuedInputRows';
 import { transcriptSessionIdentity } from '../workspace/transcriptMetadata';
 
 const MAX_PENDING_INPUTS = 1_024;
@@ -49,7 +50,8 @@ export function completePendingInputSnapshot(
   }
   const projectedIDs = projected.filter((message) => isPendingInputCustodyRow(message)
     && message.sessionKey === sessionKey && message.transcriptSessionId === transcriptSessionId).map((message) => message.id);
-  if (projectedIDs.length !== rowIDs.length || projectedIDs.some((id) => !seen.has(id))) return null;
+  const accounted = [...projectedIDs, ...hiddenQueuedInputIDs(payload)];
+  if (accounted.length !== rowIDs.length || accounted.some((id) => !seen.has(id))) return null;
   return { sessionKey, transcriptSessionId, rowIDs };
 }
 

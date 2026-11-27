@@ -1,3 +1,4 @@
+import { EARLIER_HISTORY_NOT_FOUND, type MissingHistoryBoundaries } from './olderHistoryBoundary';
 import { reconcileHistoryCursor } from './historyTransport';
 import { archivedFamilyAuthorityInvalidated } from './archivedHistory';
 import { loadVisibleOlderHistoryBatch } from './loadVisibleOlderHistoryBatch';
@@ -5,6 +6,7 @@ import { OLDER_REVIEW_COST_LIMIT, type OlderHistoryVisibleContext } from './olde
 import { olderPageHistoryPublication } from './historyReviewPublication';
 import type { LatestHistoryActionsContext } from './latestHistoryLoading';
 import type { OlderHistoryLoadResult } from './historyPublicationReceipt';
+import type { GatewaySessionGeneration } from './registrySessionIdentity';
 import type { SharedNarrationHydration } from './sharedNarrationHydration';
 import type { SharedNarrationState } from './sharedNarration';
 
@@ -14,6 +16,8 @@ type Context = LatestHistoryActionsContext & {
   narrationHydration: { current: SharedNarrationHydration };
   sharedNarration: { current: SharedNarrationState | null };
   loadHistory: (sessionKey: string) => unknown;
+  missingBoundaries: { current: MissingHistoryBoundaries };
+  sessionGeneration: { current: GatewaySessionGeneration | null };
 };
 
 /** Bounded older action of the existing history owner, not another frontier. */
@@ -29,9 +33,17 @@ export function createOlderHistoryAction(owner: Context) {
     if (!sessionKey || client.status !== 'connected' || !publicationAuthority.current?.isActive || olderRequest.current.isActive()) return;
     const current = reconcileHistoryCursor(cursor.current, historyCache.current.restore(sessionKey) ?? [], sessionKey);
     cursor.current = current;
+    if (current?.transport?.scan?.revalidate && owner.missingBoundaries.current.holds(sessionKey, owner.sessionGeneration.current, historyCache.current.restore(sessionKey) ?? [])) {
+      // Neither this scan nor an archived page can precede the mounted rows.
+      historyFailure.current = 'older';
+      setHistoryProblem(EARLIER_HISTORY_NOT_FOUND);
+      setCanLoadOlder(false);
+      return;
+    }
     const currentOffset = current?.nextOffset ?? null;
     const hasCurrentPage = Boolean(current?.hasMore && currentOffset !== null && current.sessionKey === sessionKey);
     if (!hasCurrentPage && (!archive.current || archive.current.exhausted || archive.current.identity.sessionKey !== sessionKey)) return;
+    if (owner.latestRecovery?.preserveReview()) deferredLatestRefresh.current.request(sessionKey);
     const selectionRevision = windowMode.current === 'older'
       ? historySelectionRevision.current : ++historySelectionRevision.current;
     const requestRevision = ++latestRequestRevision.current;
@@ -77,15 +89,16 @@ export function createOlderHistoryAction(owner: Context) {
         ).visible, 'older', ownsPublication, batch.cursor);
       }
       if (!batch.older.length) { cursor.current = batch.cursor; persistHistoryReview(sessionKey, historyCache.current.restore(sessionKey) ?? []); }
+      const settled = owner.missingBoundaries.current.settle(sessionKey, owner.sessionGeneration.current, batch.missingBoundary);
       if (batch.problem) {
-        const problem = batch.problem instanceof Error ? batch.problem.message : 'older history failed';
+        const problem = settled ? EARLIER_HISTORY_NOT_FOUND : batch.problem instanceof Error ? batch.problem.message : 'older history failed';
         historyFailure.current = 'older';
         if (!cursor.current?.hasMore && archive.current) archive.current = { ...archive.current, blocked: problem };
         setHistoryProblem(problem);
         onDetail(problem);
       } else if (!hasCurrentPage) onDetail(batch.older.length
         ? `loaded ${batch.older.length} older archived transcript rows` : 'archived history exhausted');
-      setCanLoadOlder(Boolean(batch.cursor?.hasMore || (archive.current && !archive.current.exhausted && !archive.current.blocked)));
+      setCanLoadOlder(!settled && Boolean(batch.cursor?.hasMore || (archive.current && !archive.current.exhausted && !archive.current.blocked)));
       if (!batch.older.length) return { publication: Promise.resolve({ committed: true, published: false, addedMessageCount: 0,
         mutation: batch.outcome === 'budget' || batch.outcome === 'scan' ? 'scan' as const : 'unchanged' as const }) };
       const receipt = receiptAfterCommit(ownsPublication);

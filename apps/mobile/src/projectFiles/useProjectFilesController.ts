@@ -296,9 +296,9 @@ export function useProjectFilesController({ projectId, scopeKey = projectId, por
   const handleKey = useCallback((event: HardwareKeyEvent) => {
     if (!openRef.current) return false;
     if (sorting.handleKey(event)) return true;
-    const key = normalizedHardwareKey(event);
+    const key = normalizedHardwareKey(event), plain = !event.control && !event.command && !event.option;
     const escape = key === 'escape' || (event.control && event.key === '[');
-    const quit = !event.control && !event.command && !event.option && key === 'q';
+    const quit = plain && key === 'q';
     const search = (query: string, direction: 1 | -1, rememberDirection = false) => {
       if (!query) return;
       if (regionRef.current === 'preview') {
@@ -320,7 +320,7 @@ export function useProjectFilesController({ projectId, scopeKey = projectId, por
       if (escape) publishSearch(null);
       else if (key === 'enter') { search(searchRef.current, searchDirection.current, true); publishSearch(null); }
       else if (key === 'backspace') publishSearch([...searchRef.current].slice(0, -1).join(''));
-      else if (!event.control && !event.command && !event.option && (key === 'space' || [...key].length === 1)) publishSearch((searchRef.current + (key === 'space' ? ' ' : key)).slice(0, 256));
+      else if (plain && (key === 'space' || [...key].length === 1)) publishSearch((searchRef.current + (key === 'space' ? ' ' : key)).slice(0, 256));
       return true;
     }
     if (openFallback(event, visibleEntries[navigationRef.current.index], previewPhase,
@@ -335,10 +335,10 @@ export function useProjectFilesController({ projectId, scopeKey = projectId, por
       return true;
     }
     const pendingHelp = regionRef.current === 'preview' ? previewNavigationRef.current.pending === 'g' : navigationRef.current.pending === 'g';
-    if (!event.control && !event.command && !event.option && (key === '/' || (key === '?' && !pendingHelp))) {
+    if (plain && (key === '/' || (key === '?' && !pendingHelp))) {
       searchDirection.current = key === '?' ? -1 : 1; publishSearch(''); return true;
     }
-    if (!event.control && !event.command && !event.option && (key === 'n' || key === 'N') && lastSearch.current) {
+    if (plain && (key === 'n' || key === 'N') && lastSearch.current) {
       search(lastSearch.current, key === 'N' ? lastSearchDirection.current === 1 ? -1 : 1 : lastSearchDirection.current); return true;
     }
     if (regionRef.current === 'preview') {
@@ -351,10 +351,10 @@ export function useProjectFilesController({ projectId, scopeKey = projectId, por
         return true;
       }
       if (event.control && event.key.toLowerCase() === 'r') { refresh(); return true; }
-      if (!event.control && !event.command && !event.option && key === '-') { void loadDirectory(parentProjectFilePath(pathRef.current)); return true; }
-      if (!event.control && !event.command && !event.option && key === '_') { void loadDirectory(''); return true; }
-      if (!event.control && !event.command && !event.option && key === 'tab') { publishRegion('list'); return true; }
-      if (previewNavigationRef.current.pending === 'g' && !event.control && !event.command && !event.option && (key === '?' || key === '.')) {
+      if (plain && key === '-') { void loadDirectory(parentProjectFilePath(pathRef.current)); return true; }
+      if (plain && key === '_') { void loadDirectory(''); return true; }
+      if (plain && key === 'tab') { publishRegion('list'); return true; }
+      if (previewNavigationRef.current.pending === 'g' && plain && (key === '?' || key === '.')) {
         const source = content?.kind === 'text' ? boundedProjectFilePreviewSource(content.text).source : '';
         const buffer = projectFilePreviewBuffer(source, content?.path ?? 'preview');
         const next = handleTranscriptKey(buffer, previewNavigationRef.current, { key: 'escape', shift: false, control: false, option: false, command: false }).state;
@@ -400,7 +400,7 @@ export function useProjectFilesController({ projectId, scopeKey = projectId, por
     return true;
   }, [close, closeOnHandoff, content, contentScope, loadDirectory, nativeHTMLPreviewActive, onHandoff, onStatus, onYank, openEntry, openFallback, previewPhase, refresh, select, selectedEntry?.path, visibleEntries, sorting]);
 
-  return { directoryLabel, projectId, scopeKey, registerFallbackOpen, readFileForSharing: port?.readFileForSharing, sorting, open, openBrowser, openFilePath, close, refresh, parent, openEntry, path: stateProjectIsCurrent ? path : '', entries: visibleEntries, selectedIndex: navigation.index, selectedEntry, select, showHidden, phase, problem, content: visibleContent, previewPhase, previewProblem, previewNavigation, selectPreviewLine, setNativePreviewActive, region, setRegion: publishRegion, helpVisible, setHelpVisible, searchQuery, searchDirection: searchDirection.current, handleKey };
+  return { directoryLabel, projectId, scopeKey, registerFallbackOpen, readFileForSharing: port?.readFileForSharing, sorting, open, openBrowser, openFilePath, close, refresh, parent, openEntry, path: stateProjectIsCurrent ? path : '', entries: visibleEntries, selectedIndex: navigation.index, selectedEntry, select, showHidden, phase, problem, content: visibleContent, previewPhase, previewProblem, previewNavigation, selectPreviewLine, setNativePreviewActive, region, setRegion: publishRegion, helpVisible, setHelpVisible, searchQuery, searchDirection: searchDirection.current, handleKey, isOpen: () => openRef.current, atBottomEdge: () => openRef.current && regionRef.current === 'preview' && searchRef.current === null && !sorting.isOpen() && !previewNavigationRef.current.visualMode };
 }
 
 function errorDetail(error: unknown, fallback: string) { return error instanceof Error && error.message ? error.message : fallback; }

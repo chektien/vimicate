@@ -1,11 +1,38 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cancelGatewayQueuedInput, gatewayQueuedInputAck, gatewayQueuedInputFromHistory, readGatewayQueuedInput, type GatewayQueuedInputScope } from './gatewayQueuedInput';
+import { cancelGatewayQueuedInput, gatewayQueuedInputAck, gatewayQueuedInputFromHistory, readGatewayQueuedInput, readRemoteQueueBatch, type GatewayQueuedInputScope } from './gatewayQueuedInput';
 import { messagesFromPayload } from '../workspace/historyMessageProjection';
 
 const scope: GatewayQueuedInputScope = { sessionKey: 'agent:main:work', sessionId: '00000000-0000-4000-a000-000000000128', runId: 'followup-key', agentId: 'main' };
 const receipt = { runId: scope.runId, state: 'pending', queued: true };
 const history = (inputReceipts: unknown = [receipt], extra = {}) => ({ sessionKey: scope.sessionKey, sessionId: scope.sessionId, inputReceipts, ...extra });
 const item = (state: string, extra = {}) => ({ id: 'pending-id', runId: scope.runId, state, acceptedAt: 100, message: { role: 'user' }, ...extra });
+describe('scoped remote queue batch', () => {
+  const scopes = [scope, { ...scope, runId: 'second' }, { ...scope, runId: 'third' }];
+  const complete = { pendingInputs: { total: 0, items: [] } };
+  it('shares the fallback only within one pass and keeps each row’s own result', async () => {
+    const request = vi.fn().mockResolvedValueOnce(history([receipt], complete)).mockResolvedValueOnce(history([
+      { runId: 'third', state: 'consumed', consumedByEventId: 'event-three' }], complete));
+    const results = await readRemoteQueueBatch({ request }, scopes, [], () => true);
+    expect(results.map(row => row.receipt)).toEqual([{ state: 'queued' }, { state: 'released' }, { state: 'consumed', consumedByEventId: 'event-three' }]);
+    expect(request.mock.calls.map(([, params]) => params.limit)).toEqual([1, 64]);
+  });
+  it('never starts a fallback after retirement', async () => {
+    let current = true;
+    const request = vi.fn(async () => { current = false; return history([], complete); });
+    const results = await readRemoteQueueBatch({ request }, scopes, [], () => current);
+    expect(request).toHaveBeenCalledTimes(1); expect(results.every(row => row.failed)).toBe(true);
+  });
+  it('rejects mixed scopes without a request and ambiguous envelopes without releasing absent rows', async () => {
+    const request = vi.fn();
+    await readRemoteQueueBatch({ request }, [scope, { ...scope, sessionId: 'other' }], [], () => true);
+    expect(request).not.toHaveBeenCalled();
+    for (const inputReceipts of [[receipt, receipt], [{ ...receipt, runId: 'unrequested' }]]) {
+      request.mockResolvedValue(history(inputReceipts, complete));
+      expect((await readRemoteQueueBatch({ request }, scopes, [], () => true)).map(row => row.receipt.state)).toEqual(['unknown', 'unknown', 'unknown']);
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});
 const claudeInput = () => ({ role: 'user', content: 'A single accepted followup', timestamp: 100,
   idempotencyKey: `${scope.runId}:user`, __openclaw: { id: 'canonical-input', importedFrom: 'claude-cli',
     cliSessionId: '00000000-0000-4000-b000-000000000113', externalId: 'native-input', recordTimestampMs: 200,
@@ -83,7 +110,7 @@ describe('queued user input custody', () => {
     expect(await readGatewayQueuedInput({ request }, scope)).toEqual({ state: 'queued' });
     expect(request).toHaveBeenCalledWith('chat.history', {
       sessionKey: scope.sessionKey, agentId: scope.agentId, inputRunIds: [scope.runId], limit: 1,
-    });
+    }, undefined, 'queue');
   });
   it('rejects a successor generation returned by a current-history receipt read', async () => {
     const request = vi.fn().mockResolvedValue(history([receipt], { sessionId: 'successor' }));
@@ -149,4 +176,25 @@ it('does not cancel an input discovered committed by the bounded lookup', async 
   const request = vi.fn().mockResolvedValueOnce(history([])).mockResolvedValueOnce(history([], { messages: [claudeInput()] }));
   expect(await cancelGatewayQueuedInput({ request }, scope)).toEqual({ state: 'unknown' });
   expect(request.mock.calls.every(([method]) => method === 'chat.history')).toBe(true);
+});
+
+it('reports custody missing from a complete same-generation snapshot as released, never as pickup', async () => {
+  // The Gateway deletes a single input's custody row when it promotes the input
+  // into the transcript, so its receipt lookup then returns nothing at all.
+  const pickedUp = history([], { messages: [], pendingInputs: { items: [], total: 0 } });
+  expect(gatewayQueuedInputFromHistory(pickedUp, scope)).toEqual({ state: 'released' });
+  const otherQueued = { ...item('queued', { queued: true }), id: 'other-id', runId: 'other-run' };
+  expect(gatewayQueuedInputFromHistory(history([], { pendingInputs: { items: [otherQueued], total: 1 } }), scope)).toEqual({ state: 'released' });
+  for (const incomplete of [{ items: [], total: 1 }, { items: [], total: 2, nextBefore: 7 }, { items: [] }, { items: [], total: '0' }]) {
+    expect(gatewayQueuedInputFromHistory(history([], { pendingInputs: incomplete }), scope)).toEqual({ state: 'unknown' });
+  }
+  expect(gatewayQueuedInputFromHistory(history([], { sessionId: 'other-generation', pendingInputs: { items: [], total: 0 } }), scope)).toEqual({ state: 'unknown' });
+  expect(gatewayQueuedInputFromHistory(history([], { pendingInputs: { items: [item('queued', { queued: true })], total: 1 } }), scope)).toEqual({ state: 'unknown' });
+  // The bounded lookup can still prove pickup, and a later read that proves
+  // nothing does not undo the earlier absence.
+  const request = vi.fn().mockResolvedValueOnce(pickedUp).mockResolvedValueOnce(history([], { messages: [claudeInput()], pendingInputs: { items: [], total: 0 } }));
+  expect(await readGatewayQueuedInput({ request }, scope)).toEqual({ state: 'consumed', consumedByEventId: 'canonical-input' });
+  const unproven = vi.fn().mockResolvedValueOnce(pickedUp).mockResolvedValueOnce(history([], { sessionId: 'other-generation' }));
+  expect(await readGatewayQueuedInput({ request: unproven }, scope)).toEqual({ state: 'released' });
+  expect(await cancelGatewayQueuedInput({ request: vi.fn().mockResolvedValue(pickedUp) }, scope)).toEqual({ state: 'unknown' });
 });

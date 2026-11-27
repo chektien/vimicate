@@ -4,6 +4,7 @@ import { authoritativeHistoryChronology } from '../workspace/historyMessageProje
 import { coalesceTranscriptIdentities } from './transcriptIdentityWall';
 import { narrationOwnershipConflicts } from './narrationTextConvergence';
 import { gatewaySessionGeneration } from './registrySessionIdentity';
+import { withoutCoveredSilencedFinals } from './silencedFinalConvergence';
 
 export const SHARED_NARRATION_CONTRACT = 'shared-narration-v1';
 const PAGE_LIMIT = 128;
@@ -141,10 +142,10 @@ export function mergeSharedNarration(messages: WorkspaceMessage[], narration: Wo
       ...(shared.runId ? { runId: shared.runId } : {}),
     };
   });
-  return authoritativeHistoryChronology(
+  return withoutCoveredSilencedFinals(authoritativeHistoryChronology(
     coalesceTranscriptIdentities([...identified, ...narration]),
     (message) => message.source === 'history' || message.source === 'local' && message.role === 'user',
-  );
+  ));
 }
 
 /** OpenClaw 2 stores a flushed pre-tool text item as a native assistant event,

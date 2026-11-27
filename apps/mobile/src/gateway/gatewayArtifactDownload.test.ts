@@ -46,4 +46,52 @@ describe('paired image artifact response', () => {
     await expect(client.resolveArtifact(artifactId, sessionKey, controller.signal)).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
   });
+  it('rejects a late file resolution and binds its capability to the minting connection', async () => {
+    const client = new OpenClawClient();
+    Object.assign(client, { status: 'connected', profile: { endpoint: 'wss://gateway.example' } });
+    vi.spyOn(client, 'request').mockResolvedValue({ artifact: fileArtifact, url: filePath });
+    const source = await client.resolveArtifact(fileArtifactId, sessionKey, new AbortController().signal, 'file');
+    expect(source).toMatchObject({ uri: `https://gateway.example${filePath}`, sizeBytes: 5, mimeType: 'application/pdf' });
+    expect(source.current?.()).toBe(true);
+    client.disconnect();
+    expect(source.current?.()).toBe(false);
+  });
+});
+
+const attachmentId = '0b8c5c1e-1f6a-4c3b-9d2e-6a7b8c9d0e1f';
+const fileArtifactId = `artifact_managed_media_${attachmentId}`;
+const filePath = `/api/chat/media/outgoing/${encodeURIComponent(sessionKey)}/${attachmentId}/full?mediaTicket=fixture`;
+const fileArtifact = { id: fileArtifactId, sessionKey, type: 'file', sizeBytes: 5, mimeType: 'application/pdf', download: { mode: 'url' } };
+const filePayload = { artifact: fileArtifact, url: filePath };
+
+describe('paired file artifact response', () => {
+  it('resolves the original of exactly the named managed attachment on the paired origin', () => {
+    expect(gatewayArtifactDownloadSource(filePayload, 'wss://gateway.example', fileArtifactId, sessionKey, 'file'))
+      .toEqual({ uri: `https://gateway.example${filePath}`, sizeBytes: 5, mimeType: 'application/pdf' });
+    expect(gatewayArtifactDownloadSource({ ...filePayload, artifact: { ...fileArtifact, type: 'audio', sizeBytes: undefined, mimeType: undefined } },
+      'wss://gateway.example', fileArtifactId, sessionKey, 'file')).toEqual({ uri: `https://gateway.example${filePath}` });
+  });
+  it('keeps image and file expectations disjoint', () => {
+    expect(() => gatewayArtifactDownloadSource(filePayload, 'wss://gateway.example', fileArtifactId, sessionKey)).toThrow();
+    expect(() => gatewayArtifactDownloadSource(payload, 'wss://gateway.example', artifactId, sessionKey, 'file')).toThrow();
+  });
+  it.each([
+    { ...filePayload, artifact: { ...fileArtifact, id: 'another' } },
+    { ...filePayload, artifact: { ...fileArtifact, sessionKey: 'another' } },
+    { ...filePayload, artifact: { ...fileArtifact, type: 'image' } },
+    { ...filePayload, artifact: { ...fileArtifact, download: { mode: 'bytes' } } },
+    { ...filePayload, artifact: { ...fileArtifact, sizeBytes: -1 } },
+    { ...filePayload, artifact: { ...fileArtifact, sizeBytes: '5' } },
+    { ...filePayload, artifact: { ...fileArtifact, mimeType: 'text/html; charset=utf-8' } },
+    { ...filePayload, url: `https://another.example${filePath}` },
+    { ...filePayload, url: `https://user:secret@gateway.example${filePath}` },
+    { ...filePayload, url: filePath.replace(attachmentId, '1b8c5c1e-1f6a-4c3b-9d2e-6a7b8c9d0e1f') },
+    { ...filePayload, url: filePath.replace('/full', '/thumbnail') },
+    { ...filePayload, url: filePath.split('?')[0] },
+    { ...filePayload, url: `${filePath}#fragment` },
+    { ...filePayload, url: 42 },
+    null,
+  ])('rejects an unrelated, malformed or unscoped file response %#', (value) => {
+    expect(() => gatewayArtifactDownloadSource(value, 'wss://gateway.example', fileArtifactId, sessionKey, 'file')).toThrow('Invalid original file transfer response.');
+  });
 });

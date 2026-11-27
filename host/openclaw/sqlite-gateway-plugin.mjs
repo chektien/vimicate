@@ -8,6 +8,8 @@ import { loadSqliteHistoryReader } from './sqlite-history-reader.mjs';
 import { registerSqliteHistoryPlugin } from './sqlite-history-plugin.mjs';
 import { registerVimicateNarrationPlugin } from './vimicate-narration-plugin-runtime.mjs';
 import { registerSessionRunTruth } from './session-run-truth.mjs';
+import { registerSessionBilling } from './session-billing.mjs';
+import { registerHostHealth } from './host-health.mjs';
 import { createHostedProjectFiles } from './hosted-project-files.mjs';
 
 function privateFile(filename, limit) {
@@ -22,13 +24,15 @@ function privateFile(filename, limit) {
   } finally { fs.closeSync(fd); }
 }
 
-/** One 2026.8.1 plugin owns all four existing Vimicate RPCs. It replaces the
+/** One 2026.8.1 plugin owns the Vimicate RPCs, now including host health. It replaces the
  * compiled registry patch/JSONL writer, not OpenClaw's session implementation. */
 export function registerVimicateSqliteGateway(api, { packageRoot, stateDir, vimicateDir, manifestPath, secretPath, homeDir }) {
   for (const value of [packageRoot, stateDir, vimicateDir, manifestPath, secretPath]) {
     if (typeof value !== 'string' || !path.isAbsolute(value)) throw new Error('explicit absolute gateway integration paths required');
   }
   registerSessionRunTruth(api, { packageRoot });
+  registerSessionBilling(api, { packageRoot });
+  registerHostHealth(api, { packageRoot });
   const formatError = message => ({ code: 'UNAVAILABLE', message });
   const lifetime = new AbortController();
   const projectFiles = createHostedProjectFiles({ vimicateDir, homeDir });
@@ -38,9 +42,12 @@ export function registerVimicateSqliteGateway(api, { packageRoot, stateDir, vimi
     if (!setup) setup = (async () => {
       const authority = await loadSqliteHistoryAuthority({ packageRoot, stateDir });
       lifetime.signal.throwIfAborted();
-      registry = createThreadRegistry({ vimicateDir, readCurrent: authority.readCurrent,
-        readCurrentGenerations: () => authority.readCurrentGenerations(Object.keys(api.runtime.config.current().agents?.entries ?? { main: {} })),
-        capabilities: () => ({ sessionHistory: 'sqlite-display-v1', projectFiles: 'project-files-read-v1', sharedFiles: 'icloud-downloads-read-v1', files: 'bounded-files-read-v1', ...history.capabilities(),
+      // Start the census worker ports together now, so the first registry read
+      // does not pay several cold starts in sequence inside its 15 s budget.
+      authority.warm?.(Object.keys(api.runtime.config.current().agents?.entries ?? { main: {} }));
+      registry = createThreadRegistry({ vimicateDir, readCurrent: authority.readCurrent, readCurrentAsync: authority.readCurrentAsync,
+        readCurrentGenerations: (signal, deadline) => authority.readCurrentGenerations(Object.keys(api.runtime.config.current().agents?.entries ?? { main: {} }), signal, deadline),
+        capabilities: () => ({ sessionHistory: 'sqlite-display-v1', projectFiles: 'project-files-read-v1', sharedFiles: 'icloud-downloads-read-v1', files: 'bounded-files-read-v1', sessionBilling: 'session-billing-v1', ...history.capabilities(),
           ...(narration.isReady() ? { sharedNarration: 'shared-narration-v1' } : {}) }) });
       return authority;
     })();
@@ -62,11 +69,29 @@ export function registerVimicateSqliteGateway(api, { packageRoot, stateDir, vimi
     },
   });
   const narration = registerVimicateNarrationPlugin(api, { vimicateDir, formatError });
+  const registryReads = new Map();
+  function readRegistry(params, deadline) {
+    const includeThreads = params?.includeThreads !== false;
+    let pending = registryReads.get(includeThreads);
+    if (!pending) {
+      pending = registry.read({ includeThreads }, lifetime.signal, deadline).finally(() => registryReads.delete(includeThreads));
+      registryReads.set(includeThreads, pending);
+    }
+    return pending;
+  }
   for (const [name, method, scope] of [['read', 'read', 'operator.read'], ['updateThreads', 'update', 'operator.write'], ['removeProject', 'removeProject', 'operator.write']]) {
     api.registerGatewayMethod(`vimicate.registry.${name}`, async ({ params, respond }) => {
+      // A read's 15 s budget (under the app's 20 s timeout) starts at RPC entry, so plugin initialization counts too.
+      const deadline = performance.now() + 15_000;
       try {
-        await initialize(); lifetime.signal.throwIfAborted();
-        const result = method === 'update'
+        if (method === 'read') {
+          let timer;
+          await Promise.race([initialize(), new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('vimicate registry: initialization exceeded the read deadline')), 15_000);
+          })]).finally(() => clearTimeout(timer));
+        } else await initialize();
+        lifetime.signal.throwIfAborted();
+        const result = method === 'read' ? await readRegistry(params, deadline) : method === 'update'
           ? await updateThreadRegistryWhenReady(registry, params, lifetime.signal)
           : registry[method](params);
         respond(true, result, undefined);

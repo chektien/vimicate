@@ -12,9 +12,9 @@ type NavigationCancel = (reason: 'navigation') => unknown;
 export function useTranscriptRegionReveal<T>({
   list, metrics, observedScroll, current, pendingDatasetReset, pendingIndexedReveal,
   olderHistoryAnchor, cancelRevisionReveal, cancelPostLayoutFrame, cancelTailWriter,
-  cancelIndexedWriter, setTailFollow, issueIndexedReveal, cancelSessionRestore,
+  cancelIndexedWriter, setTailFollow, issueIndexedReveal, pendingReviewRestore,
 }: {
-  cancelSessionRestore?: () => void;
+  pendingReviewRestore: RefObject<{ session?: unknown } | null>;
   list: RefObject<FlashListRef<T> | null>;
   metrics: RefObject<TranscriptViewportGeometry>;
   observedScroll: RefObject<boolean>;
@@ -30,14 +30,16 @@ export function useTranscriptRegionReveal<T>({
   issueIndexedReveal: (target: number, position: number, correction: boolean, region: Region) => void;
 }) {
   const captureRegionPosition = useCallback((target: number) => {
-    cancelSessionRestore?.();
+    // Read the restore through its ref. This callback reaches the list's row
+    // renderer, so it must not change on every shell render.
+    if (pendingReviewRestore.current?.session) { cancelIndexedWriter('navigation'); cancelRevisionReveal('navigation'); }
     const owner = list.current;
     const layout = owner?.getLayout(target);
     if (!owner || !layout) return null;
     const offset = mountedTranscriptNativeScrollOffset(owner)
       ?? authoritativeTranscriptScrollOffset(owner.getAbsoluteLastScrollOffset(), metrics.current.offset, observedScroll.current);
     return { y: offset - layout.y - owner.getFirstItemOffset(), height: owner.getWindowSize().height || metrics.current.viewportHeight };
-  }, [list, metrics, observedScroll, cancelSessionRestore]);
+  }, [list, metrics, observedScroll, pendingReviewRestore, cancelIndexedWriter, cancelRevisionReveal]);
   const revealRegion = useCallback((target: number, region: Region) => {
     if (!Number.isFinite(region.y) || !Number.isFinite(region.height) || region.height <= 0
       || boundedTranscriptRow(target, current.current.itemCount) !== target) return;

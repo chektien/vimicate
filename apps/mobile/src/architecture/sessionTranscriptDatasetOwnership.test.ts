@@ -12,13 +12,14 @@ describe('session transcript dataset ownership', () => {
 
     expect(history).toContain('const [messageSessionKey, setMessageSessionKey] = useState(initialSessionKey);');
     expect(history).toContain('setMessageSessionKey(nextSessionKey);');
-    expect(history).toContain('return { messages, messageSessionKey,');
+    expect(history).toContain('messages, messageSessionKey, latest.sessionKey === messageSessionKey');
+    expect(history).toContain('return { messages: preview.messages, messageSessionKey,');
     expect(workspace).toContain('messages: questions.messages, messageSessionKey, commands');
     expect(shell).toContain('sessionKey: gateway.messageSessionKey');
     expect(shell).toContain('datasetKey={gateway.messageSessionKey}');
     expect(shell).not.toContain('datasetKey={gateway.selectedKey}');
     expect(shell).toContain('onViewportReview={sessionTranscriptNavigation.onViewportReview}');
-    expect(pane).toContain('projectedNavigation.cursor.row, onViewportReview, viewportRowKeys, acknowledgeUserReachedEnd, sessionPosition.options)');
+    expect(pane).toContain('projectedNavigation.cursor.row, onViewportReview, viewportRowKeys, acknowledgeUserReachedEnd, sessionPosition.options, tailPaint.diagnosticsFor)');
     expect(pane).toContain('key={datasetKey}');
     expect(pane).toContain('new SessionTranscriptFoldCache()');
     expect(pane).toContain('expandedMessageCache.expanded(datasetKey)');

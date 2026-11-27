@@ -28,6 +28,8 @@ export type TranscriptMessageMetadata = AsyncQuestionMetadata & {
   deliveryProvenance?: TranscriptDeliveryProvenance;
   /** Explicit Claude end_turn stop reason, not an answer-shaped partial step. */
   cliEndTurn?: true;
+  /** Explicit Claude tool_use stop reason: this native step paused for a tool call. */
+  cliToolUse?: true;
   /** Original cumulative Claude text while the visible live row shows only its uncovered tail. */
   claudeNativeFullText?: string;
   /** Live Claude text sealed above a prompt steered into the running turn, or above a tool call as commentary. */
@@ -173,6 +175,8 @@ export function nativeTranscriptMetadata(raw: Record<string, unknown>) {
     ...(deliveryProvenance ? { deliveryProvenance } : {}),
     ...(cliProvenance?.kind === 'claude-native' && raw.role === 'assistant'
       && (raw.stopReason === 'end_turn' || raw.stopReason === 'endTurn') ? { cliEndTurn: true as const } : {}),
+    ...(cliProvenance?.kind === 'claude-native' && raw.role === 'assistant'
+      && (raw.stopReason === 'tool_use' || raw.stopReason === 'toolUse') ? { cliToolUse: true as const } : {}),
   };
 }
 

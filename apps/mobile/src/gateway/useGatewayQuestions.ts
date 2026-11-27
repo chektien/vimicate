@@ -3,9 +3,11 @@ import type { MutableRefObject } from 'react';
 import type { OpenClawClient, GatewayStatus } from './OpenClawClient';
 import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import type { WorkspaceProject, WorkspaceMessage } from '../workspace/workspaceTypes';
+import { retainEqualProjects } from '../workspace/projectPublicationEquality';
 import { GatewayQuestionOwner, questionMessages } from './gatewayQuestions';
 import { chooseQuestionOther, focusQuestionSubmit, chooseQuestionOption, emptyQuestionDraft, questionDraftAnswers, questionKey, questionEntryDraft, type QuestionEntry, type QuestionKeyResult, type QuestionDraft } from '../questions/questionDraft';
 import { questionNeedsOtherSurface, type QuestionRecord } from '../questions/questionTypes';
+import { questionSearchTarget } from '../questions/questionSearchText';
 import type { HardwareKeyEvent } from '../../modules/vimicate-editor';
 import { questionScopeNotice } from './questionScopeNotice';
 import { normalizedHardwareKey } from '../keyboard/hardwareKey';
@@ -111,12 +113,21 @@ export function useGatewayQuestions(client: OpenClawClient, status: GatewayStatu
   }, [draft, interact, resolve, update]);
   useEffect(() => { const ids = owner.ids(); setDrafts(current => Object.keys(current).every(id => ids.has(id)) ? current : Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id)))); setErrors(current => Object.keys(current).every(id => ids.has(id)) ? current : Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id)))); }, [owner, revision]);
   const rows = useMemo(() => questionMessages(messages, owner.forSession(sessionKey)), [messages, owner, revision, sessionKey]);
-  const projectedProjects = useMemo(() => projectsWithQuestionDelivery(projectsWithPendingQuestions(projects, combinedPendingQuestionCounts(brokerPendingQuestionCounts(owner.snapshot()), asyncCounts)), brokerQuestionDeliveryCounts(owner.snapshot()), asyncDelivery), [asyncCounts, asyncDelivery, owner, projects, revision]);
+  const publishedProjects = useRef<WorkspaceProject[]>([]);
+  // A badged project is rebuilt on every census. Keep each equal one, so its card has nothing to draw.
+  const projectedProjects = useMemo(() => retainEqualProjects(publishedProjects.current, projectsWithQuestionDelivery(projectsWithPendingQuestions(projects, combinedPendingQuestionCounts(brokerPendingQuestionCounts(owner.snapshot()), asyncCounts)), brokerQuestionDeliveryCounts(owner.snapshot()), asyncDelivery)), [asyncCounts, asyncDelivery, owner, projects, revision]);
+  useEffect(() => { publishedProjects.current = projectedProjects; }, [projectedProjects]);
   return { messages: rows, projects: projectedProjects, pendingSessions: owner.pendingSessions(), notice: status === 'connected' ? scopeNotice || notice : '', event, hydrate, clear, ui: {
     drafts, busy, errors, draft, resolve, handleKey, consumeOtherFocus, textEditing, editing, otherFocus, interaction, interact, leave, returnRevision, targetRevision,
     choose: (record: QuestionRecord, question: number, option: number) => { interact(record.id); update(record, focusQuestionSubmit(record, chooseQuestionOption(record, draft(record), option, question))); },
     other: (record: QuestionRecord, question: number) => { interact(record.id); update(record, chooseQuestionOther(record, draft(record), question)); },
     activate: (record: QuestionRecord, question: number, cursor = 0) => update(record, { ...draft(record), active: question, cursor }),
+    /** A transcript search that matched a card's prompt section enters it on that option, as j would. */
+    focusSearchMatch: (record: QuestionRecord, query: string) => {
+      const target = questionSearchTarget(record, query);
+      if (!target || record.expiresAtMs <= Date.now() || busyRef.current.has(record.id)) return false;
+      update(record, { ...draft(record), active: target.question, cursor: target.option }); interact(record.id); setTargetRevision(value => value + 1); return true;
+    },
     text: (record: QuestionRecord, question: number, text: string) => { const q = record.questions[question]; if (q) update(record, { ...chooseQuestionOther(record, draft(record), question), text: { ...draft(record).text, [q.questionId]: text } }); },
   } };
 }

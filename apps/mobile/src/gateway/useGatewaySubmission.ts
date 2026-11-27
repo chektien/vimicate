@@ -26,17 +26,16 @@ import { gatewayActiveRunInputNotice, gatewayRequestReachedGateway, gatewayReque
 import { appendConversationBoundary } from './conversationBoundaries';
 import { sessionStatusProblem } from './sessionStatusTruth';
 import { beginCommandOperation, settleCommandOperation } from './commandOperation';
-import { resolveModelChoice } from './modelMatching';
-import { modelCatalogEntriesFromPayload, modelCatalogText } from './modelCommandProjection';
+import { runModelCommand } from './runModelCommand';
 import { sessionOwnsDetailPublication } from './sessionPublicationOwnership';
 import { bindOptimisticPromptToRun } from './submissionRunBinding';
-import { diagnosticsCommandReport } from '../diagnostics/diagnosticsCommandReport';
+import { diagnosticsCommandOutput } from '../diagnostics/diagnosticsCommandReport';
 import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import type { SessionMessagePublicationIntent } from './historyReviewPublication';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
 import { transcriptInputReceiptRunId } from '../workspace/transcriptMetadata';
 import { sendWithQueuedFallback, queuedPromptAcceptedNotice, type QueuedPromptTracking } from './queuedPromptSubmission';
-import { activeCommandBlockedNotice, disconnectedSendNotice, promptSubmissionFailure } from './promptDeliveryNotice';
+import { activeCommandBlockedNotice, busyConversationNotice, disconnectedSendNotice, promptSubmissionFailure } from './promptDeliveryNotice';
 
 export type GatewaySubmissionDelivery = { idempotencyKey: string; replyToId?: string; onState?: (state: 'sending' | 'accepted' | 'failed' | 'unconfirmed') => void };
 
@@ -66,6 +65,7 @@ type Options = {
   scenePublicationAuthority: MutableRefObject<HistoryPublicationAuthority>;
   queuedPrompts?: QueuedPromptTracking;
   rejectPromptSubmission?: (sessionKey: string, optimisticID: string) => void;
+  billingEndpoint?: string | undefined;
 };
 
 export function useGatewaySubmission(options: Options) {
@@ -99,7 +99,10 @@ export function useGatewaySubmission(options: Options) {
     const resolvedCommand = commandText ? commandForInput(commandCatalog(commands), commandText) : undefined;
     const policyCommand = resolvedCommand?.name ?? typedCommand;
     const disposition = sessionSubmissionDisposition(runRegistry.current, sessionKey, gatewayCommandIsRunSafe(policyCommand), !commandText);
-    if (disposition === 'blocked') { setOwnedDetail(activeCommandBlockedNotice); return false; }
+    if (disposition === 'blocked') {
+      setOwnedDetail(activeRunAtInvocation ? activeCommandBlockedNotice : busyConversationNotice);
+      return false;
+    }
     if (interrupt && (!activeRunAtInvocation || !commandArguments)) { setOwnedDetail(!activeRunAtInvocation ? ':interrupt needs an active run. Send ordinary text to start a new turn.' : 'Use :interrupt <prompt> to stop this run and send a new prompt.'); return false; }
     if (commandText && !interrupt && !locallyHandled && !modelIntent && commands.length && !commandForInput(commands, commandText)) { setOwnedDetail(`unknown command: ${typedCommand}`); return false; }
     if (selectedRef.current === sessionKey) preparePromptSubmission(sessionKey);
@@ -146,17 +149,11 @@ export function useGatewaySubmission(options: Options) {
       } else if (typedCommand === ':commands') {
         appendIfSelected(commandListText(commandCatalog(commands)));
       } else if (typedCommand === ':diagnostics') {
-        if (commandArguments) throw new Error(':diagnostics takes no arguments.');
-        appendIfSelected(await diagnosticsCommandReport(messages, sessionKey));
-      } else if (modelIntent?.type === 'catalog') {
-        appendIfSelected(modelCatalogText(await awaitOwned(client.listModels())));
-      } else if (modelIntent?.type === 'switch') {
-        const selectedProject = projects.find((project) => project.sessionKey === sessionKey);
-        const model = modelIntent.model
-          ? resolveModelChoice(modelCatalogEntriesFromPayload(await awaitOwned(client.listModels())), modelIntent.model) : modelIntent.model;
-        await awaitOwned(client.patchSessionModel(sessionKey, model, selectedProject?.sessionId));
-        appendIfSelected(model === null ? modelIntent.displayText : `:model ${model} — changed this thread to ${model}.`);
-        await awaitOwned(loadSessions(false, sessionKey, false));
+        appendIfSelected(await diagnosticsCommandOutput(commandArguments, messages, sessionKey));
+      } else if (modelIntent) {
+        const sessionId = projects.find((project) => project.sessionKey === sessionKey)?.sessionId;
+        appendIfSelected(await runModelCommand(client, modelIntent, { sessionKey, sessionId, endpoint: options.billingEndpoint, owns: ownsActiveTarget }, awaitOwned));
+        if (modelIntent.type === 'switch') await awaitOwned(loadSessions(false, sessionKey, false));
       } else if (typedCommand === ':context') {
         const project = projects.find((candidate) => candidate.sessionKey === sessionKey);
         if (!project) throw new Error(':context could not find the selected workspace.');
@@ -183,7 +180,7 @@ export function useGatewaySubmission(options: Options) {
         if (acceptedRunId) { runRegistry.current.registerRun(runSessionKey, acceptedRunId); persistRuns(); preserveRun = true; startRunMonitor(acceptedRunId, runSessionKey); }
         launchGuardedBackgroundTask(() => loadSessions(false, result.selectedKey, false), (error) => setOwnedDetail(error instanceof Error ? error.message : 'thread refresh failed', result.selectedKey)); appendIfSelected(result.message);
       } else if (railCommand) { // :close-thread or :remove-project
-        const result = await awaitOwned((typedCommand === ':close-thread' ? closeWorkspaceThread : removeWorkspaceProject)(client, projects, sessionKey, registrySnapshot.current ?? {}, Boolean(activeRunAtInvocation), commandArguments));
+        const result = await awaitOwned((typedCommand === ':close-thread' ? closeWorkspaceThread : removeWorkspaceProject)(client, projects, sessionKey, registrySnapshot.current ?? {}, runRegistry.current.hasObservedWork(sessionKey), commandArguments));
         runSessionKey = result.selectedKey || sessionKey;
         acceptThreadRegistryMutation(result.registryPayload, result.selectedKey);
         launchGuardedBackgroundTask(() => loadSessions(false, result.selectedKey, false), (error) => setOwnedDetail(error instanceof Error ? error.message : 'thread refresh failed', result.selectedKey)); appendIfSelected(result.message);
@@ -273,5 +270,5 @@ export function useGatewaySubmission(options: Options) {
     function appendIfSelected(message: string, role: WorkspaceMessage['role'] = 'command') {
       updateSessionMessages(runSessionKey, (current) => [...current, commandMessage(runSessionKey, message, role)]);
     }
-  }, [acceptThreadRegistryMutation, client, commands, decideApproval, loadHistory, loadPendingApprovals, loadSessions, messages, options.queuedPrompts, options.rejectPromptSubmission, persistRuns, preparePromptSubmission, projects, publishSelectedRun, reconnect, recordLocalInteraction, registrySnapshot, repair, runRegistry, scenePublicationAuthority, selectedRef, setDetail, startRunMonitor, status, updateSessionMessages]);
+  }, [acceptThreadRegistryMutation, client, commands, decideApproval, loadHistory, loadPendingApprovals, loadSessions, messages, options.billingEndpoint, options.queuedPrompts, options.rejectPromptSubmission, persistRuns, preparePromptSubmission, projects, publishSelectedRun, reconnect, recordLocalInteraction, registrySnapshot, repair, runRegistry, scenePublicationAuthority, selectedRef, setDetail, startRunMonitor, status, updateSessionMessages]);
 }

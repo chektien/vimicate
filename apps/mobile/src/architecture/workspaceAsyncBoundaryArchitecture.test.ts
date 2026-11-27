@@ -21,7 +21,10 @@ describe('workspace fire-and-forget ownership architecture', () => {
     expect(shell).not.toContain('void gateway.restoreLatestHistory()');
     expect(shell).not.toContain('void gateway.refresh()');
     expect(shell.match(/launchWorkspaceTask\(gateway\.restoreLatestHistory, 'latest history restore failed'\)/g)).toHaveLength(1);
-    expect(shell).toContain("onRefresh={() => { setVimStatus('refreshing projects and checking updates…'); launchWorkspaceTask(async () => { await gateway.refresh(); setVimStatus(`projects refreshed · ${await appUpdateNotice.check()}`); }, 'project refresh failed'); }}");
+    // The rail's refresh icon and :reload-projects share one bounded refresh.
+    expect(shell).toContain("const reloadProjects = () => { launchWorkspaceTask(() => refreshProjectsAndUpdates(gateway.refresh, appUpdateNotice.check, setVimStatus), 'project refresh failed'); };");
+    expect(shell).toContain('onRefresh={reloadProjects}');
+    expect(shell).toContain('openProjectFiles, reloadProjects, showShortcuts');
   });
 
   it('contains every pairing and camera permission callback at the pairing boundary', () => {
@@ -69,7 +72,7 @@ describe('workspace fire-and-forget ownership architecture', () => {
       runMonitor.indexOf('const recoverActiveRuns'),
     );
 
-    expect(workspace).toContain('scenePublicationAuthority: scenePublicationAuthority');
+    expect(workspace).toContain('startFinalAnswerRecovery, setDetail, scenePublicationAuthority });');
     expect(runMonitor).toContain('scenePublicationAuthority: { current: HistoryPublicationAuthority };');
     expect(settlement).toContain('const ownsContinuation = () => scenePublicationAuthority.current.owns(activityRevision)');
     expect(settlement).toContain('recoveryTasks.current.owns(sessionKey, owner)');

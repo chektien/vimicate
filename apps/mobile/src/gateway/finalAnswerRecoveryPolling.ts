@@ -41,6 +41,8 @@ export async function pollForFinalAnswer<T>(options: FinalAnswerPollingOptions<T
     if (!fastPathExhausted && attempt >= options.fastDelaysMs.length) {
       fastPathExhausted = true;
       options.onFastPathExhausted();
+      // That can end the last obligation. Do not hold its session for a steady wait.
+      if (!options.shouldContinue()) return { status: 'cancelled' };
     }
   }
 }

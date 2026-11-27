@@ -6,6 +6,7 @@ vi.mock('../../modules/vimicate-diagnostics', () => ({ recordGatewayDiagnostic: 
 vi.mock('./deviceIdentity', () => ({ buildDeviceAuth: vi.fn(async () => ({})), loadOrCreateIdentity: vi.fn(async () => ({})) }));
 vi.mock('./mobileBootstrap', () => ({ bootstrapMobileOperator: vi.fn(async () => ({ deviceToken: 'bootstrapped', scopes: ['operator.questions'] })) }));
 import { OpenClawClient } from './OpenClawClient';
+import { gatewayCensusCanNameRun } from './sessionRegistryLifecycle';
 import { buildDeviceAuth, loadOrCreateIdentity } from './deviceIdentity';
 import type { GatewayProfile } from './setupCode';
 
@@ -37,10 +38,10 @@ function start(client: OpenClawClient) {
   const result = client.connect(profile).then(() => undefined, (error: Error) => error);
   return { socket: Socket.instances.at(-1)!, result };
 }
-async function throughHello(socket: Socket) {
+async function throughHello(socket: Socket, serverVersion?: string) {
   socket.challenge(); await flush();
   expect(socket.sent.map(frame => frame.method)).toEqual(['connect']);
-  socket.reply('connect', { type: 'hello-ok' }); await flush();
+  socket.reply('connect', { type: 'hello-ok', ...(serverVersion ? { server: { version: serverVersion } } : {}) }); await flush();
   expect(socket.sent.map(frame => frame.method)).toEqual(['connect', 'sessions.subscribe']);
 }
 async function complete(socket: Socket) {
@@ -50,6 +51,14 @@ beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('WebSocket', Socket); Socke
 afterEach(async () => { clients.splice(0).forEach(client => client.disconnect()); await flush(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe('Gateway handshake generation ownership at the socket boundary', () => {
+  it('uses the current server version to distinguish activity from run identity', async () => {
+    const client = createClient(); const modern = start(client);
+    await throughHello(modern.socket, '2026.11.6'); expect(gatewayCensusCanNameRun(client.serverVersion)).toBe(false);
+    const legacy = start(client); await flush();
+    await throughHello(legacy.socket, '2026.11.4'); expect(gatewayCensusCanNameRun(client.serverVersion)).toBe(true);
+    legacy.socket.reply('sessions.subscribe'); await flush(); legacy.socket.reply('health'); await flush();
+    expect(await legacy.result).toBeUndefined();
+  });
   it('connects only after hello, session subscription and health all succeed', async () => {
     const client = createClient(); const { socket, result } = start(client);
     await throughHello(socket); expect(client.status).toBe('connecting');

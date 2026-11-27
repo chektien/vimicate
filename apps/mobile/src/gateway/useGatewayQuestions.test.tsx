@@ -46,6 +46,21 @@ it.each([
   } finally { await act(async () => test.root.unmount()); }
 });
 
+it('keeps a badged project that an unrelated census change left equal, and follows one whose badge or fields moved', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const base: WorkspaceProject = { id: 'root', sessionKey: 'root', name: 'root', path: '', branch: '', starred: true, threadCount: 1, state: 'idle', kind: 'project' };
+  const child: WorkspaceProject = { ...base, id: 'qa', sessionKey: 'qa', name: 'qa', kind: 'thread', rootSessionKey: 'root' }; const other: WorkspaceProject = { ...base, id: 'other', sessionKey: 'other', name: 'other' };
+  const test = testOwner(vi.fn(async () => ({ questions: [record] })), [], [base, child, other]);
+  try {
+    await test.render(); const before = test.value().projects; expect(before[1]?.pendingQuestions?.own).toBe(1);
+    test.setProjects([base, child, { ...other, totalTokens: 9 }]); await test.render();
+    expect(test.value().projects[0]).toBe(before[0]); expect(test.value().projects[1]).toBe(before[1]); expect(test.value().projects[2]).toMatchObject({ totalTokens: 9 });
+    test.setProjects([base, { ...child, runPhase: 'running' }, other]); await test.render(); expect(test.value().projects[1]).toMatchObject({ runPhase: 'running', pendingQuestions: { own: 1 } });
+    await act(async () => test.value().event({ event: 'question.resolved', payload: { id: record.id, status: 'answered', answers: { answers: { pick: ['A'] } } } }));
+    expect(test.value().projects[1]?.pendingQuestions?.own ?? 0).toBe(0); expect(test.value().projects[0]?.pendingQuestions?.total ?? 0).toBe(0);
+  } finally { await act(async () => test.root.unmount()); }
+});
+
 it('rolls up broker questions through answer failure, run changes, selection and reconnect reconciliation', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const base: WorkspaceProject = { id: 'root', sessionKey: 'root', name: 'root', path: '', branch: '', starred: true, threadCount: 2, state: 'idle', kind: 'project' };
@@ -60,7 +75,7 @@ it('rolls up broker questions through answer failure, run changes, selection and
     expect(test.value().projects[1]).toMatchObject({ runPhase: 'running', unread: false });
     await act(async () => { test.value().ui.choose(record, 0, 0); });
     await act(async () => { await test.value().ui.resolve(record); });
-    expect(test.value().ui.errors[record.id]).toContain('Answer not confirmed'); expect(count()).toBe(1); expect(test.value().projects[0]?.questionDelivery?.failed).toBe(1);
+    expect(test.value().ui.errors[record.id]).toContain('Answer not confirmed'); expect(count()).toBe(1); expect(test.value().projects[0]?.questionDelivery?.total.failed).toBe(1);
     test.setProjects([base, { ...child, runPhase: 'failed' }]); test.select('qa'); await test.render();
     expect(test.value().projects[1]).toMatchObject({ runPhase: 'failed', unread: false }); expect(count()).toBe(1);
     await act(async () => test.value().event({ event: 'question.resolved', payload: { id: record.id, status: 'answered', answers: { answers: { pick: ['A'] } } } }));
@@ -205,10 +220,10 @@ it('clears only the admitted broker marker while delivery is held and recovers s
   try {
     await test.render(); await act(async () => test.value().ui.choose(record, 0, 0));
     let task!: Promise<void>; await act(async () => { task = test.value().ui.resolve(record); });
-    expect(test.value().projects[0]?.pendingQuestions?.total).toBe(1); expect(test.value().projects[0]?.questionDelivery?.sending).toBe(1);
+    expect(test.value().projects[0]?.pendingQuestions?.total).toBe(1); expect(test.value().projects[0]?.questionDelivery?.total.sending).toBe(1);
     test.authority.current.suspend(); test.authority.current.resume(); pending = [sibling];
     await act(async () => { finish({ status: 'answered', answers: { answers: { pick: ['A'] } } }); await task; });
-    expect(test.value().projects[0]?.pendingQuestions?.total).toBe(1); expect(test.value().projects[0]?.questionDelivery?.unconfirmed).toBe(1);
+    expect(test.value().projects[0]?.pendingQuestions?.total).toBe(1); expect(test.value().projects[0]?.questionDelivery?.total.unconfirmed).toBe(1);
     const recovered = test.value().messages.find(m => m.question?.id === record.id)!;
     expect(recovered.question).toMatchObject({ status: 'pending', pendingOmitted: true, answerDelivery: 'unconfirmed' }); expect(recovered.text).not.toContain('elsewhere');
     expect(request.mock.calls.filter(([method]) => method === 'question.list')).toHaveLength(2);

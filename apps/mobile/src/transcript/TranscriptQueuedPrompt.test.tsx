@@ -3,11 +3,11 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { QueuedPromptView } from '../gateway/useGatewayQueuedPrompts';
-const probe = vi.hoisted(() => ({ alert: vi.fn(), buttons: [] as { style: Record<string, number>; accessibilityLabel: string }[] }));
+const probe = vi.hoisted(() => ({ announce: vi.fn(), alert: vi.fn(), buttons: [] as { style: Record<string, number>; accessibilityLabel: string }[] }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   const Host = ({ children }: { children?: React.ReactNode }) => createElement('div', null, children);
-  return { Alert: { alert: probe.alert }, View: Host, Text: Host, StyleSheet: { create: (value: unknown) => value },
+  return { AccessibilityInfo: { announceForAccessibility: probe.announce }, Alert: { alert: probe.alert }, View: Host, Text: Host, StyleSheet: { create: (value: unknown) => value },
     Pressable: (props: { children?: React.ReactNode; onPress: () => void; style: Record<string, number>; accessibilityLabel: string }) => {
       probe.buttons.push(props); return createElement('button', { onClick: props.onPress, 'aria-label': props.accessibilityLabel }, props.children);
     } };
@@ -16,7 +16,17 @@ import { QueuedPromptProvider } from './QueuedPromptContext';
 import { TranscriptQueuedPrompt } from './TranscriptQueuedPrompt';
 const message = { id: 'row', role: 'user' as const, sessionKey: 'route', text: 'test', idempotencyKey: 'followup' };
 const queued: QueuedPromptView = { id: 'followup', runId: 'followup', originalSubmissionId: 'original', sessionKey: 'route', sessionId: 'generation', predecessorRunId: 'previous', createdAt: 1, text: 'test', state: 'queued', canCancel: true, canRunNow: true, busy: false };
-beforeEach(() => { vi.stubGlobal('React', React); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); probe.buttons = []; probe.alert.mockReset(); });
+beforeEach(() => { vi.stubGlobal('React', React); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); probe.buttons = []; probe.alert.mockReset(); probe.announce.mockReset(); });
+it('announces a changed check outcome to VoiceOver once, but not the detail present at mount', async () => {
+  const host = document.createElement('div'); const root = createRoot(host);
+  let remote = { readOnly: true, runId: 'receipt', sessionKey: 'route', sessionId: 'generation', state: 'queued', canCancel: false, canRunNow: false, busy: false, detail: 'Still waiting in the server queue. Checked at 17:51.' };
+  const actions = { view: () => remote, refresh: vi.fn(async () => {}) } as unknown as React.ComponentProps<typeof QueuedPromptProvider>['value'];
+  const render = () => act(async () => root.render(<QueuedPromptProvider value={actions}><TranscriptQueuedPrompt message={message} /></QueuedPromptProvider>));
+  await render(); expect(probe.announce).not.toHaveBeenCalled();
+  remote = { ...remote, detail: 'Still waiting in the server queue. Checked at 17:52.' }; await render(); await render();
+  expect(probe.announce).toHaveBeenCalledExactlyOnceWith('Still waiting in the server queue. Checked at 17:52.');
+  await act(async () => root.unmount());
+});
 it('explains server-only custody with a read-only check action and no invented stop or cancel authority', async () => {
   const host = document.createElement('div'); const root = createRoot(host);
   const refresh = vi.fn(async () => {}); const cancel = vi.fn(); const runNow = vi.fn();
@@ -106,4 +116,22 @@ it.each(['consumed', 'successor', 'generation', 'unmounted'] as const)('ignores 
   else await f.change({ ...queued, ...(change === 'consumed' ? { state: 'consumed', canRunNow: false } : change === 'successor' ? { predecessorRunId: 'new-task' } : { sessionId: 'new-generation' }) });
   await act(async () => confirm()); expect(f.runNow).not.toHaveBeenCalled();
   if (change !== 'unmounted') await act(async () => f.root.unmount());
+});
+it('resolves server custody that left the queue and shows a requested check outcome', async () => {
+  const host = document.createElement('div'); const root = createRoot(host);
+  const refresh = vi.fn(async () => {});
+  const remote = { readOnly: true, runId: 'receipt', sessionKey: 'route', sessionId: 'generation', canCancel: false, canRunNow: false, busy: false };
+  let current: Record<string, unknown> = { ...remote, state: 'queued', detail: 'Still waiting in the server queue. Checked at 17:52.' };
+  const actions = { view: () => current, refresh } as unknown as React.ComponentProps<typeof QueuedPromptProvider>['value'];
+  const render = () => act(async () => root.render(<QueuedPromptProvider value={actions}><TranscriptQueuedPrompt message={message} /></QueuedPromptProvider>));
+  await render();
+  expect(host.textContent).toContain('Still waiting in the server queue. Checked at 17:52.');
+  await act(async () => host.querySelector('button')!.click());
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(true);
+  current = { ...remote, state: 'released' }; await render();
+  expect(host.textContent).toContain('Message is no longer waiting in the server queue. Check the conversation below before sending it again.');
+  expect(host.textContent).not.toContain('Waiting for the assistant');
+  expect(host.textContent).not.toMatch(/[;—]/);
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  await act(async () => root.unmount());
 });

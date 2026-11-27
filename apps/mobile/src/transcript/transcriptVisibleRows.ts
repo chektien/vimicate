@@ -177,7 +177,7 @@ export function retainStableTranscriptRenderRows(
     : result;
 }
 
-function sameTranscriptRenderRow(left: TranscriptRenderRow, right: TranscriptRenderRow) {
+export function sameTranscriptRenderRow(left: TranscriptRenderRow, right: TranscriptRenderRow) {
   return sameWorkspaceMessageExceptText(left.message, right.message)
     && left.sourceRow === right.sourceRow
     && left.messageIndex === right.messageIndex

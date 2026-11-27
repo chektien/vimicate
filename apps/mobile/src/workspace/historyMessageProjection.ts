@@ -1,5 +1,6 @@
 import { queuedInputRows } from './historyQueuedInputRows';
 import { compatibleQuestionGeneration, normalizedSubmissionIdentity } from '../questions/asyncQuestionReplyIdentity';
+import { isReasoningContent } from './reasoningContent';
 import { isSessionNotice, projectSessionNotice, foldedSessionNoticeMirrors } from './sessionNoticeProjection';
 import { markdownImageSources } from './markdownImagePath';
 import { qualifiedProjectFilePath } from '../projectFiles/qualifiedProjectFilePath';
@@ -97,7 +98,7 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
     // keys, and every further row derives a deterministic, stable identity.
     const pendingAcceptedAtMs = pendingAcceptance.get(raw as typeof pendingRows[number]);
     const inputAcceptedAtMs = pendingAcceptedAtMs ?? native.inputAcceptedAtMs;
-    const shared = { source: 'history' as const, ...(sessionKey ? { sessionKey } : {}), ...(transcriptSessionId ? { transcriptSessionId } : {}), ...(native.displayPosition ? { displayPosition: native.displayPosition } : {}), ...(native.cliProvenance ? { cliProvenance: native.cliProvenance } : {}), ...(native.cliEndTurn ? { cliEndTurn: true as const } : {}), ...(timestamp ? { timestamp } : {}), ...(runId ? { runId } : {}) };
+    const shared = { source: 'history' as const, ...(sessionKey ? { sessionKey } : {}), ...(transcriptSessionId ? { transcriptSessionId } : {}), ...(native.displayPosition ? { displayPosition: native.displayPosition } : {}), ...(native.cliProvenance ? { cliProvenance: native.cliProvenance } : {}), ...(native.cliEndTurn ? { cliEndTurn: true as const } : {}), ...(native.cliToolUse ? { cliToolUse: true as const } : {}), ...(timestamp ? { timestamp } : {}), ...(runId ? { runId } : {}) };
     const published: Array<Pick<WorkspaceMessage, 'role' | 'text' | 'state' | 'tool'>> = [
       ...(conversational ? [{ role, text: projectedText, ...(runFailure ? { state: 'error' as const } : {}) }] : []),
       ...activities.map((activity) => ({
@@ -165,11 +166,11 @@ function extractText(value: unknown): string {
     const type = stringAt(part, ['type']).toLowerCase();
     // A tool part is machine evidence with its own transcript row. Nothing it
     // carries belongs to the prose a reader scans for the answer.
-    if (toolContentPartKind(part)) return '';
+    if (toolContentPartKind(part) || isReasoningContent(part)) return '';
     if (type.includes('image') || type.includes('media')) return '';
     return extractText(part.text ?? part.content);
   }).filter(Boolean).join('\n');
-  if (isRecord(value)) return extractText(value.text ?? value.content ?? value.message ?? value.result ?? value.output);
+  if (isRecord(value)) return isReasoningContent(value) ? '' : extractText(value.text ?? value.content ?? value.message ?? value.result ?? value.output);
   return '';
 }
 
@@ -186,8 +187,10 @@ function extractAttachments(value: unknown, workspacePath: string, scanText = tr
 function extractAttachmentCandidates(value: unknown, workspacePath: string, scanText: boolean): WorkspaceAttachment[] {
   if (typeof value === 'string') return scanText ? textMediaAttachments(value, workspacePath) : [];
   if (Array.isArray(value)) return value.flatMap((part) => extractAttachmentCandidates(part, workspacePath, scanText));
-  if (!isRecord(value)) return [];
+  if (!isRecord(value) || isReasoningContent(value)) return [];
   const type = stringAt(value, ['type']).toLowerCase();
+  const managed = managedOutgoingMedia(value, type);
+  if (managed) return extractAttachmentCandidates(managed, workspacePath, scanText);
   const sourceRecord = isRecord(value.source) ? value.source : {};
   const imageURLRecord = isRecord(value.image_url) ? value.image_url : isRecord(value.imageUrl) ? value.imageUrl : {};
   const declaredMimeType = stringAt(value, ['mimeType', 'mime_type', 'contentType', 'media_type']) || stringAt(sourceRecord, ['mimeType', 'mime_type', 'media_type']);
@@ -207,6 +210,23 @@ function extractAttachmentCandidates(value: unknown, workspacePath: string, scan
   const pixelHeight = numberAt(value, ['pixelHeight', 'pixel_height', 'height']);
   const attachment = { ...(artifactId && artifactId.length <= 512 ? { artifactId } : {}), id: stringAt(value, ['id', 'attachmentId']) || `media-${stableTextHash(`${uri}\u0000${filename}`)}`, filename, mimeType, ...(byteCount ? { byteCount } : {}), ...(pixelWidth ? { pixelWidth } : {}), ...(pixelHeight ? { pixelHeight } : {}), ...(uri ? { uri } : {}) };
   return [attachment, ...nested];
+}
+
+/**
+ * OpenClaw's managed outgoing media builder, used by message-tool and reply
+ * delivery, wraps a document in one singular `attachment` record and names
+ * audio/video by block type. Adapt only those declared kinds with their
+ * scoped capability URL into the ordinary file part; never walk other records.
+ */
+const MANAGED_MEDIA_KINDS = new Set(['image', 'document', 'audio', 'video']);
+function managedOutgoingMedia(value: Record<string, unknown>, type: string) {
+  const wrapped = type === 'attachment' && isRecord(value.attachment) ? value.attachment : undefined;
+  const part = wrapped ?? (type === 'audio' || type === 'video' ? value : undefined);
+  const kind = wrapped ? stringAt(wrapped, ['kind']) : type;
+  const url = part ? stringAt(part, ['url']) : '';
+  if (!part || !url || !MANAGED_MEDIA_KINDS.has(kind)) return undefined;
+  return { type: kind === 'image' ? 'image' : 'file', url, fileName: stringAt(part, ['label', 'fileName']),
+    mimeType: stringAt(part, ['mimeType']), artifactId: stringAt(part, ['artifactId']), sizeBytes: part.sizeBytes, width: part.width, height: part.height };
 }
 
 function textMediaAttachments(text: string, workspacePath: string): WorkspaceAttachment[] {

@@ -1,3 +1,4 @@
+import { answerContent } from '../workspace/reasoningContent';
 import { asyncQuestionMetadata, privateQuestionText } from '../questions/asyncQuestionContract';
 import { liveNarrationInsertionIndex } from './liveNarrationPlacement';
 import { semanticWorkspaceRole, type ApprovalDecision, type WorkspaceMessage, type WorkspaceProject } from '../workspace/workspaceTypes';
@@ -11,8 +12,9 @@ import { isAssistantProjectionDiagnostic } from './gatewayDiagnosticProjection';
 import { reconcileApprovalAbsence } from './approvalFinalization';
 import { narrationOwnershipConflicts } from './narrationTextConvergence';
 import { convergedLiveMessage } from './liveMessageConvergence';
+import { silencedFinalRepeatsNarration, withoutCoveredSilencedFinals } from './silencedFinalConvergence';
 import { absorbedLiveMessageMatches, convergedTranscriptRepresentation } from './transcriptIdentityWall';
-import { canonicalIndexForFirstLiveFinal } from './liveAssistantHistoryPlacement';
+import { canonicalIndexForFirstLiveFinal, convergedCanonicalAssistant } from './liveAssistantHistoryPlacement';
 import { reconcileClaudeNativeLive } from './claudeNativeLiveConvergence';
 import { reconcileChatAfterRunDetail, uncoveredLiveChat } from './livePreambleChatConvergence';
 import { markToolBoundaryCandidate, upsertSealingToolBoundary } from './toolBoundaryLiveSeal';
@@ -59,7 +61,7 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
     const state = stringValue(payload.state);
     const wireMessage = recordValue(payload.message);
     const asyncMetadata = asyncQuestionMetadata(wireMessage);
-    const content = wireMessage.content ?? payload.message;
+    const content = answerContent(wireMessage, wireMessage.content ?? payload.message);
     if (semanticWorkspaceRole('assistant', content) === 'tool') {
       const activity = toolActivityFromContent(content, gatewayContentText(content));
       if (!activity) return null;
@@ -100,6 +102,7 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
       state: state === 'delta' ? 'streaming' : state === 'error' ? 'error' : 'complete',
       runId,
       ...(state !== 'error' && !wireMessage.openclawAsyncDelivery ? { chatCumulativeText: text } : {}),
+      ...('controlSilenced' in assistantContent && assistantContent.controlSilenced ? { controlSilenced: true as const } : {}),
       ...(attachments.length ? { attachments } : {}),
     }, eventTimestamp);
   }
@@ -220,9 +223,15 @@ export function reconcilePendingApprovalMessages(current: WorkspaceMessage[], pe
 }
 
 export function upsertLiveMessage(messages: WorkspaceMessage[], message: WorkspaceMessage): WorkspaceMessage[] {
+  return withoutCoveredSilencedFinals(upsertLiveMessageOwned(messages, message));
+}
+
+function upsertLiveMessageOwned(messages: WorkspaceMessage[], message: WorkspaceMessage): WorkspaceMessage[] {
   messages = reconcileRunFailureNotices(messages);
   if (!reconcileRunFailureNotices([...messages, message]).includes(message)) return messages;
   if (message.toolBoundaryChatText !== undefined) return upsertSealingToolBoundary(messages, message, upsertLiveMessage);
+  if (silencedFinalRepeatsNarration(message, messages)) return messages.filter(row => row.id !== message.id
+    || row.sessionKey !== message.sessionKey || row.runId !== message.runId || row.source !== 'live' || row.role !== 'assistant');
   const chat = uncoveredLiveChat(message, messages);
   const covered = chat !== message && chat.text === '' && !chat.attachments?.length && message.role === 'assistant';
   const previous = covered ? messages.find(row => row.id === message.id && row.sessionKey === message.sessionKey
@@ -242,7 +251,7 @@ function upsertLiveMessageRaw(messages: WorkspaceMessage[], message: WorkspaceMe
   const absorbedIndex = messages.findIndex((candidate) => absorbedLiveMessageMatches(candidate, message));
   const migratedIndex = absorbedIndex >= 0 ? absorbedIndex : canonicalIndexForFirstLiveFinal(messages, message);
   if (migratedIndex >= 0) {
-    const converged = convergedTranscriptRepresentation(messages[migratedIndex]!, message);
+    const converged = convergedCanonicalAssistant(messages[migratedIndex]!, message);
     return messages.flatMap((candidate, index) => index === migratedIndex ? [converged]
       : candidate.id === message.id && candidate.sessionKey === message.sessionKey && candidate.runId === message.runId
         && candidate.role === 'assistant' && candidate.source === 'live' ? [] : [candidate]);

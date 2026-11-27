@@ -1,6 +1,7 @@
 import type { ModelChoice } from './modelMatching';
 export type ModelCommandIntent =
   | { type: 'catalog' }
+  | { type: 'billing'; account: string }
   | { type: 'switch'; model: string | null; displayText: string };
 
 /**
@@ -19,6 +20,7 @@ export function isModelCommandName(commandToken: string) {
 export function modelCommandIntent(commandToken: string, argumentsText: string): ModelCommandIntent | null {
   const name = commandToken.trim().replace(/^:/, '').toLocaleLowerCase();
   const choice = argumentsText.trim();
+  if (name === 'model-billing') return { type: 'billing', account: choice };
   if (name === 'models' && !choice) return { type: 'catalog' };
   if (!isModelCommandName(name) || !choice) return null;
   if (choice.toLocaleLowerCase() === DEFAULT_MODEL_KEYWORD) {

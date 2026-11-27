@@ -63,6 +63,58 @@ describe('pending-final recovery task authority', () => {
     expect(context.pending.entries()).toEqual([]);
   });
 
+  const ladder = FINAL_ANSWER_RECOVERY_DELAYS_MS.reduce((total, delay) => total + delay, 0);
+
+  it('looks briefly for a silent run\'s attachment, then ends its wait without a steady poll', async () => {
+    const context = setup([]); context.pending.register('one', 'quiet', undefined, true); vi.mocked(context.dependencies.loadHistory).mockResolvedValue([]);
+    context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(6_000); await Promise.all(background.tasks);
+    expect(context.dependencies.loadHistory).toHaveBeenCalledTimes(4); expect(context.pending.entries()).toEqual([]); expect(vi.getTimerCount()).toBe(0);
+    const found = setup([]); found.pending.register('one', 'quiet', undefined, true);
+    vi.mocked(found.dependencies.loadHistory).mockResolvedValueOnce([]).mockResolvedValue([{ ...final('quiet'), text: '', attachments: [{ id: 'x', name: 'x.png' } as never] }]);
+    found.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(1_100); await Promise.all(background.tasks);
+    expect(found.pending.entries()).toEqual([]); expect(vi.mocked(found.dependencies.setDetail).mock.calls.at(-1)).toEqual(['delayed final answer recovered']);
+  });
+
+  it('gives a run that joins a silent look its own full ladder, and a silent run that joins a steady wait one look', async () => {
+    const context = setup([]); context.pending.register('one', 'quiet', undefined, true); vi.mocked(context.dependencies.loadHistory).mockResolvedValue([]);
+    context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(3_000); context.pending.register('one', 'normal'); context.controller.startFinalAnswerRecovery('one', 'normal');
+    await vi.advanceTimersByTimeAsync(2_600); expect(context.pending.entries().map(entry => [entry.runId, entry.exhausted])).toEqual([['normal', undefined]]);
+    const before = vi.mocked(context.dependencies.loadHistory).mock.calls.length; await vi.advanceTimersByTimeAsync(5_600); expect(vi.mocked(context.dependencies.loadHistory).mock.calls.length - before).toBe(4);
+    await vi.advanceTimersByTimeAsync(ladder); expect(context.pending.entries()).toEqual([expect.objectContaining({ runId: 'normal', exhausted: true })]);
+    context.pending.register('one', 'quiet-2', undefined, true); await vi.advanceTimersByTimeAsync(61_000); expect(context.pending.entries().map(entry => entry.runId)).toEqual(['normal']);
+    context.scene.suspend(); await Promise.all(background.tasks);
+  });
+
+  it('counts only a page that came back, read after the silent run joined', async () => {
+    const context = setup([]); context.pending.register('one', 'quiet', undefined, true); vi.mocked(context.dependencies.loadHistory).mockResolvedValue(undefined);
+    context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(6_000); expect(context.pending.owns('one', 'quiet')).toBe(true);
+    // No page came back, so the ordinary ladder follows, and every request is fresh.
+    const calls = vi.mocked(context.dependencies.loadHistory).mock.calls; const before = calls.length; await vi.advanceTimersByTimeAsync(6_000); expect(calls.length - before).toBeGreaterThanOrEqual(3);
+    expect(calls.every(call => call[2] === true)).toBe(true);
+    vi.mocked(context.dependencies.loadHistory).mockResolvedValue([{ ...final('quiet'), text: '', attachments: [{ id: 'x', name: 'x.png' } as never] }]);
+    await vi.advanceTimersByTimeAsync(60_000); await Promise.all(background.tasks); expect(context.pending.entries()).toEqual([]);
+    expect(vi.mocked(context.dependencies.setDetail).mock.calls.at(-1)).toEqual(['delayed final answer recovered']);
+    const late = setup(['r1']); late.pending.markExhausted('one', 'r1'); const page = deferred<WorkspaceMessage[]>();
+    vi.mocked(late.dependencies.loadHistory).mockResolvedValueOnce([]).mockImplementationOnce(() => page.promise).mockResolvedValue([]);
+    late.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(60_500); late.pending.register('one', 'quiet', undefined, true); page.resolve([]); await vi.advanceTimersByTimeAsync(1_000);
+    expect(late.pending.owns('one', 'quiet')).toBe(true); await vi.advanceTimersByTimeAsync(60_000); expect(late.pending.entries().map(entry => entry.runId)).toEqual(['r1']);
+    late.scene.suspend(); await Promise.all(background.tasks);
+  });
+
+  it('takes a pending notice away with the silent run it named', async () => {
+    const context = setup([]); context.pending.register('one', 'quiet', undefined, true); vi.mocked(context.dependencies.loadHistory).mockResolvedValue([]);
+    context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(6_000); await Promise.all(background.tasks);
+    const notice: WorkspaceMessage = { id: 'live-run-quiet', role: 'run', text: '… run completed · final answer pending', state: 'streaming', runId: 'quiet', sessionKey: 'one', source: 'live' };
+    const rows = vi.mocked(context.dependencies.updateSessionMessages).mock.calls.reduce<WorkspaceMessage[]>((current, [, update]) => typeof update === 'function' ? update(current) : update, [notice]);
+    expect(rows).toEqual([]);
+  });
+
+  it('keeps the full ladder for an ordinary run that shares a thread with a silent one', async () => {
+    const context = setup(['r1']); context.pending.register('one', 'quiet', undefined, true); vi.mocked(context.dependencies.loadHistory).mockResolvedValue([]);
+    context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(ladder + 1_000);
+    expect(context.pending.entries().map(entry => [entry.runId, entry.exhausted])).toEqual([['r1', true]]); context.scene.suspend(); await Promise.all(background.tasks);
+  });
+
   it('uses one session poll and timer for a backlog without discarding any run', async () => {
     const runs = Array.from({ length: 40 }, (_, index) => `run-${index}`);
     const context = setup(runs);
@@ -299,7 +351,7 @@ describe('repeat-launch recovery cost', () => {
     expect(context.dependencies.loadHistory).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(context.dependencies.loadHistory).toHaveBeenCalledTimes(2);
-    expect(context.dependencies.loadHistory).toHaveBeenLastCalledWith('one');
+    expect(context.dependencies.loadHistory).toHaveBeenLastCalledWith('one', 'preserve-review', false, false, 'finalRecovery');
     expect(context.pending.owns('one', 'stale')).toBe(true);
   });
 });

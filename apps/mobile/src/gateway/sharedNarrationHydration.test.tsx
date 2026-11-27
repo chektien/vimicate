@@ -36,6 +36,36 @@ async function mount(sharedNarrationRequest: ReturnType<typeof vi.fn>, extra: Pa
   await act(async () => { owner.configureArchive(project, registry); });
 }
 
+it.each(['preserve-review', 'reveal-current'] as const)('shows a saved answer before delayed narration under %s', async presentation => {
+  let finish!: (value: typeof page) => void;
+  const narration = vi.fn(() => new Promise<typeof page>(resolve => { finish = resolve; }));
+  await mount(narration, { followSession: vi.fn().mockResolvedValue(undefined), decorateMessages: rows => rows,
+    history: vi.fn().mockResolvedValue({ sessionKey, sessionId, hasMore: false, messages: [
+      { id: 'prompt', role: 'user', content: 'status?' }, { id: 'reply', role: 'assistant', content: 'Finished.' },
+    ] }) });
+  let reading!: ReturnType<typeof owner.loadHistory>;
+  await act(async () => { reading = owner.loadHistory(sessionKey, presentation); });
+  try { expect(owner.messages.some(row => row.text === 'Finished.')).toBe(true); }
+  finally { await act(async () => { finish(page); await reading; }); }
+  expect(owner.messages.filter(row => row.text === 'Finished.')).toHaveLength(1);
+});
+
+it('retires the visible preview on selection without caching it as complete history', async () => {
+  let finish!: (value: typeof page) => void;
+  await mount(vi.fn(() => new Promise<typeof page>(resolve => { finish = resolve; })), {
+    followSession: vi.fn().mockResolvedValue(undefined), decorateMessages: rows => rows,
+    history: vi.fn().mockResolvedValue({ sessionKey, sessionId, hasMore: false, messages: [{ id: 'only', role: 'assistant', content: 'First thread only' }] }),
+  });
+  let reading!: ReturnType<typeof owner.loadHistory>;
+  await act(async () => { reading = owner.loadHistory(sessionKey); });
+  expect(owner.messages.some(row => row.text === 'First thread only')).toBe(true);
+  expect(owner.sessionMessages(sessionKey).some(row => row.text === 'First thread only')).toBe(false);
+  await act(async () => { selected.current = 'another'; owner.resetHistory({ ...project, id: 'another', sessionKey: 'another' }, registry); });
+  expect(owner.messages.some(row => row.text === 'First thread only')).toBe(false);
+  await act(async () => { finish(page); await reading; });
+  expect(owner.messages.some(row => row.text === 'First thread only')).toBe(false);
+});
+
 it('coalesces overlapping live hydrations at the actual mounted history owner', async () => {
   let resolve!: (value: typeof page) => void;
   const request = vi.fn(() => new Promise<typeof page>(done => { resolve = done; }));

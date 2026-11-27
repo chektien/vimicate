@@ -59,7 +59,9 @@ describe('colon-command completion', () => {
   it('keeps :model reachable as its own command head instead of jumping to :models', () => {
     const first = cycleCommandCompletion(commands, { query: 'model' });
     expect(first.query).toBe('model');
-    expect(cycleCommandCompletion(commands, first).query).toBe('models');
+    const billing = cycleCommandCompletion(commands, first);
+    expect(billing.query).toBe('model-billing');
+    expect(cycleCommandCompletion(commands, billing).query).toBe('models');
   });
 
   it('completes the head token when the cursor sits inside it', () => {

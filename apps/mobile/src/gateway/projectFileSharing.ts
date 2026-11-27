@@ -48,7 +48,7 @@ export async function readProjectFileForSharing(request: Request, root: Root, in
 
 // React Native's abort-controller polyfill has aborted/listeners but no
 // throwIfAborted method. Do not depend on Node/browser-only signal helpers.
-function assertActive(signal?: AbortSignal) {
+export function assertActive(signal?: AbortSignal) {
   if (signal?.aborted) throw signal.reason ?? new Error('File sharing cancelled.');
 }
 
@@ -56,7 +56,7 @@ function canonicalChunk(value: string, size: number) {
   try { const bytes = toByteArray(value); return bytes.length === size && fromByteArray(bytes) === value; }
   catch { return false; }
 }
-function abortable<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+export function abortable<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending;
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason ?? new Error('File sharing cancelled.'));

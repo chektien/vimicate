@@ -17,7 +17,7 @@ describe('submission history ownership', () => {
     expect(history).toContain('promptSubmissionHistoryPublication(');
     expect(history).toContain('windowMode.current = prepared.windowMode;');
     expect(history).toContain('olderRequest.current.retire();');
-    expect(history).toContain('setMessageState(prepared.visible);');
+    expect(history).toContain('setMessageState(prepared.visible, sessionKey);');
   });
 
   it('also exits review before locally handled reset commands establish a new generation', () => {

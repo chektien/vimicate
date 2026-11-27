@@ -3,11 +3,12 @@ import { TranscriptQueuedPrompt } from './TranscriptQueuedPrompt';
 import { TranscriptAsyncQuestion } from '../questions/TranscriptAsyncQuestion'; import { TranscriptQuestion } from '../questions/TranscriptQuestion';
 import { TranscriptDateDivider } from './TranscriptDateDivider';
 import { transcriptRoleIsSearchable } from './transcriptSearch';
-import { memo } from 'react';
+import { createContext, memo, useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, type } from '../theme/tokens';
 import type { ApprovalDecision } from '../workspace/workspaceTypes';
 import { GatewayImage } from './GatewayImage';
+import { useTranscriptRowExtent } from './useTranscriptRowExtent';
 import { transcriptGutterLabel } from './transcriptGutter';
 import { TranscriptMarkdownLine } from './TranscriptMarkdownLine';
 import type { TranscriptRenderRow } from './transcriptRenderRows';
@@ -20,6 +21,8 @@ import { transcriptMessageMarker } from './transcriptPresentation';
 import { transcriptGutterRailKind } from './transcriptGutterRail';
 import { transcriptFocusMetrics } from './transcriptFocusMetrics';
 import { attachmentOnlyPromptLabel, transcriptMediaPresentation } from './transcriptMediaPresentation';
+import { TranscriptArtifactFileCard } from './TranscriptArtifactFileCard';
+import { shareableArtifactFile } from './gatewayArtifactFileShare';
 
 type TranscriptSourceRowProps = {
   row: TranscriptRenderRow;
@@ -35,19 +38,44 @@ type TranscriptSourceRowProps = {
   onApprovalDecision: (decision: ApprovalDecision) => void;
   onOpenMedia: (attachmentID: string) => void;
   onRecoverMessage: () => void;
+  onExtentChange?: () => void;
 };
 
-function TranscriptGutterNumber({ sourceRow, cursorRow, label, focused, fontScale, gutterWidth }: { sourceRow: number; cursorRow: number; label: string; focused: boolean; fontScale: number; gutterWidth: number }) {
-  const current = sourceRow === cursorRow;
-  return <Text allowFontScaling={false} numberOfLines={1} style={[styles.line, workspaceFontMetrics(11, fontScale, 20), { width: gutterWidth }, focused && current && styles.currentLine]}>{label}</Text>;
+/** Every cursor step renumbers each mounted row. The number and its spoken label
+ * read it here, so nothing else in the row renders for a step that leaves it alone.
+ * Provider and readers share one row and the label comes from its explicit index
+ * props, so a recycled cell cannot lose it as it could a pane context (BUG-194). */
+const GutterLabelContext = createContext('');
+
+function TranscriptGutterNumber({ current, focused, fontScale, gutterWidth }: { current: boolean; focused: boolean; fontScale: number; gutterWidth: number }) {
+  return <Text allowFontScaling={false} numberOfLines={1} style={[styles.line, workspaceFontMetrics(11, fontScale, 20), { width: gutterWidth }, focused && current && styles.currentLine]}>{useContext(GutterLabelContext)}</Text>;
+}
+
+function TranscriptRowAccessibility({ row, text, selected, onPress }: { row: TranscriptRenderRow; text: string; selected: boolean; onPress: () => void }) {
+  const gutterLabel = useContext(GutterLabelContext); const { message } = row;
+  const rowAccessibilityLabel = `${message.role}, line ${row.sourceRow + 1}, gutter ${gutterLabel}, ${text}`;
+  return <View
+    accessible
+    accessibilityRole="button"
+    accessibilityLabel={rowAccessibilityLabel}
+    accessibilityState={{ selected, ...(row.fold ? { expanded: row.fold.expanded } : {}) }}
+    onAccessibilityTap={onPress}
+    pointerEvents="none"
+    style={styles.accessibilityRow}
+  />;
 }
 
 export const TranscriptSourceRow = memo(function TranscriptSourceRow(props: TranscriptSourceRowProps) {
+  const { row, navigation, sourceNavigationIndex, cursorNavigationIndex } = props;
+  const gutterLabel = transcriptGutterLabel(row.sourceRow, navigation.cursor.row, sourceNavigationIndex, cursorNavigationIndex);
+  return <GutterLabelContext value={gutterLabel}><TranscriptSourceRowBody {...props} /></GutterLabelContext>;
+}, (previous, next) => previous.cursorNavigationIndex === next.cursorNavigationIndex && transcriptSourceRowBodyPropsEqual(previous, next));
+const TranscriptSourceRowBody = memo(function TranscriptSourceRowBody(props: TranscriptSourceRowProps) {
   return props.row.message.question || props.row.message.asyncQuestion
     ? <QuestionReadingFocus message={props.row.message} focused={props.focused}>{textFocused => <TranscriptSourceRowContent {...props} textFocused={textFocused} />}</QuestionReadingFocus>
     : <TranscriptSourceRowContent {...props} textFocused={props.focused} />;
-}, transcriptSourceRowPropsEqual);
-function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focused: paneFocused, textFocused: focused, fontScale, gutterWidth, sourceNavigationIndex, cursorNavigationIndex, onPress, onToggleFold, onApprovalDecision, onOpenMedia, onRecoverMessage }: TranscriptSourceRowProps & { textFocused: boolean }) {
+}, transcriptSourceRowBodyPropsEqual);
+function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focused: paneFocused, textFocused: focused, fontScale, gutterWidth, onPress, onToggleFold, onApprovalDecision, onOpenMedia, onRecoverMessage, onExtentChange }: TranscriptSourceRowProps & { textFocused: boolean }) {
   const { message, presentation } = row;
   const marker = transcriptMessageMarker(message);
   const attachmentLabel = row.firstInMessage ? attachmentOnlyPromptLabel(message) : null;
@@ -63,29 +91,22 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
   const machine = !presentation.conversation;
   const lifecycle = row.firstInMessage ? transcriptRowLifecycle(message) : null;
   const timestamp = transcriptRowTimestamp(message, row.chronology, row.firstInMessage, focused, messageFocused, lifecycle);
+  // Everything else the cursor and focus change is colour. A timestamp takes width, and a question can open its editor.
+  useTranscriptRowExtent(row, `${Boolean(timestamp)}${message.question || message.asyncQuestion ? paneFocused && current : ''}`, onExtentChange);
   const gutterRail = transcriptGutterRailKind({ focused, current, authoredPrompt: authoredPrompt.band, grouped });
-  const gutterLabel = transcriptGutterLabel(row.sourceRow, navigation.cursor.row, sourceNavigationIndex, cursorNavigationIndex);
   const focusMetrics = transcriptFocusMetrics(fontScale, focused);
-  const rowAccessibilityLabel = `${message.role}, line ${row.sourceRow + 1}, gutter ${gutterLabel}, ${attachmentLabel ?? (row.compiled.source || 'blank')}${readSkills?.length ? `, skill read, ${readSkills.join(', ')}` : ''}${row.fold ? `, ${row.fold.expanded ? 'collapse' : 'expand'} details` : ''}`;
+  const spokenText = `${attachmentLabel ?? (row.compiled.source || 'blank')}${readSkills?.length ? `, skill read, ${readSkills.join(', ')}` : ''}${row.fold ? `, ${row.fold.expanded ? 'collapse' : 'expand'} details` : ''}`;
   return (
     <View>
       <Pressable accessible={false} onPress={onPress} style={[styles.root, { paddingTop: firstGap }, { paddingBottom: lastGap }, grouped && message.role !== 'tool' && styles.grouped, authoredPrompt.band && styles.authoredPrompt, focused && current && styles.current, focused && authoredPrompt.active && styles.authoredPromptActive]}>
-      <View
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel={rowAccessibilityLabel}
-        accessibilityState={{ selected: focused && current, ...(row.fold ? { expanded: row.fold.expanded } : {}) }}
-        onAccessibilityTap={onPress}
-        pointerEvents="none"
-        style={styles.accessibilityRow}
-      />
+      <TranscriptRowAccessibility row={row} text={spokenText} selected={focused && current} onPress={onPress} />
       {gutterRail !== 'none' ? <View pointerEvents="none" style={[styles.gutterRail, gutterRail === 'active' ? styles.gutterRailActive : gutterRail === 'authored' ? styles.gutterRailAuthored : styles.gutterRailGrouped]} /> : null}
       {authoredPrompt.topEdge ? <View pointerEvents="none" style={[styles.authoredPromptEdge, styles.authoredPromptTopEdge]} /> : null}
       {authoredPrompt.bottomEdge ? <View pointerEvents="none" style={[styles.authoredPromptEdge, styles.authoredPromptBottomEdge]} /> : null}
       <View style={styles.gutterSpacer} />
       <View style={[styles.body, row.toolGroupDepth ? { paddingLeft: 12 * fontScale } : null]}>
         <View style={[styles.columns, { minHeight: (machine ? 18 : 20) * fontScale }, machine && styles.machineColumns]}>
-          <TranscriptGutterNumber sourceRow={row.sourceRow} cursorRow={navigation.cursor.row} label={gutterLabel} focused={focused} fontScale={fontScale} gutterWidth={gutterWidth} />
+          <TranscriptGutterNumber current={current} focused={focused} fontScale={fontScale} gutterWidth={gutterWidth} />
           <Text allowFontScaling={false} style={[styles.marker, workspaceFontMetrics(11, fontScale, 20), { width: glyphWidth, color: presentation.tone }]}>{row.firstInMessage ? marker : ''}</Text>
           {attachmentLabel ? <Text style={[styles.attachmentLabel, workspaceFontMetrics(13, fontScale, 20)]}>{attachmentLabel}</Text> : <TranscriptMarkdownLine line={row.compiled} row={row.sourceRow} navigation={navigation} searchEnabled={transcriptRoleIsSearchable(message.role)} cursorVisible={focused} machine={machine} fontScale={fontScale} />}
           {row.fold && (row.firstInMessage || row.foldKey) ? <Pressable
@@ -102,6 +123,7 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
       {row.lastInMessage && message.attachments?.length ? <Pressable accessible={false} onPress={onPress} style={[styles.mediaStrip, { marginLeft: gutterWidth + glyphWidth + 2 }]}>{message.attachments.map((attachment) => {
         const media = transcriptMediaPresentation(attachment);
         const mediaEnabled = Boolean(attachment.uri && media.image);
+        if (!media.image && shareableArtifactFile(attachment)) return <TranscriptArtifactFileCard key={attachment.id} attachment={attachment} caption={media.caption} onFocus={onPress} styles={fileCardStyles} />;
         return <Pressable accessible={false} disabled={!mediaEnabled} onPress={() => onOpenMedia(attachment.id)} key={attachment.id} style={styles.mediaCard}>
           <View accessible accessibilityRole="button" accessibilityLabel={`Open ${attachment.filename}`} accessibilityValue={media.image ? { text: media.caption ?? 'image dimensions pending' } : undefined} accessibilityState={{ disabled: !mediaEnabled }} onAccessibilityTap={mediaEnabled ? () => onOpenMedia(attachment.id) : undefined} pointerEvents="none" style={styles.mediaAccessibility} />
           {attachment.uri && media.image ? <GatewayImage attachment={attachment} style={styles.mediaImage} /> : <Text style={styles.mediaIcon}>▧</Text>}
@@ -127,8 +149,10 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
   );
 }
 
-function transcriptSourceRowPropsEqual(previous: TranscriptSourceRowProps, next: TranscriptSourceRowProps) {
-  if (previous.followingDateLabel !== next.followingDateLabel || previous.row !== next.row || previous.fontScale !== next.fontScale || previous.gutterWidth !== next.gutterWidth || previous.sourceNavigationIndex !== next.sourceNavigationIndex || previous.cursorNavigationIndex !== next.cursorNavigationIndex) return false;
+function transcriptSourceRowBodyPropsEqual(previous: TranscriptSourceRowProps, next: TranscriptSourceRowProps) {
+  // An open approval's countdown has no clock of its own and moves with the cursor.
+  if (next.row.lastInMessage && next.row.message.approval && !next.row.message.approval.resolved && previous.cursorNavigationIndex !== next.cursorNavigationIndex) return false;
+  if (previous.followingDateLabel !== next.followingDateLabel || previous.row !== next.row || previous.fontScale !== next.fontScale || previous.gutterWidth !== next.gutterWidth || previous.sourceNavigationIndex !== next.sourceNavigationIndex) return false;
   // Callback closures are recreated by FlashList's renderItem, but they name
   // the same stable row and dispatch through TranscriptPane's latest-action
   // refs. Refresh them whenever the row itself changes; navigation-only frames
@@ -149,3 +173,4 @@ const styles = StyleSheet.create({
   foldToggle: { width: 24, color: colors.orange, fontFamily: type.mono, fontSize: 12, lineHeight: 20, textAlign: 'center' },
   recovery: { alignSelf: 'flex-start', marginTop: 5, marginBottom: 4, paddingHorizontal: 8, paddingVertical: 5, borderWidth: 1, borderColor: colors.orange, borderRadius: 4, backgroundColor: colors.raised }, recoveryText: { color: colors.orange, fontFamily: type.mono, fontSize: 9 },
 });
+const fileCardStyles = { card: styles.mediaCard, accessibility: styles.mediaAccessibility, icon: styles.mediaIcon, name: styles.mediaName };

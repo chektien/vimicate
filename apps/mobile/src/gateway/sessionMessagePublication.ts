@@ -17,7 +17,7 @@ type Context = {
   historyCache: Cell<SessionHistoryCache>;
   latestTailCache: Cell<SessionHistoryCache>;
   historyViewCache: Cell<SessionHistoryViewCache>;
-  setMessageState: (action: MessageAction) => void;
+  setMessageState: (action: MessageAction, sessionKey: string) => void;
   persistLater: (key: string, rows: WorkspaceMessage[]) => void;
   persistHistoryReview: (key: string, rows: WorkspaceMessage[]) => void;
 };
@@ -57,7 +57,7 @@ export function createSessionMessagePublisher(context: Context) {
         if (!publicationAuthority.current?.owns(activityRevision) || !ownsVisible() || windowMode.current === 'older') return current;
         const staged = latestTailCache.current.restore(sessionKey) ?? current;
         return sameTranscriptPublication(current, staged) ? current : staged;
-      });
+      }, sessionKey);
       return;
     }
     if (!ownsVisible()) { publishParked(); return; }
@@ -69,6 +69,6 @@ export function createSessionMessagePublisher(context: Context) {
       if (!publicationAuthority.current?.owns(activityRevision)) return current;
       if (!ownsVisible()) { publishParked(); return current; }
       return publish(current, windowMode.current);
-    });
+    }, sessionKey);
   };
 }

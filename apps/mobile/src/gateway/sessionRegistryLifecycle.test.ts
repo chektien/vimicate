@@ -1,6 +1,6 @@
 import { gatewayResponseFailure } from './gatewayRequestDelivery';
 import { describe, expect, it } from 'vitest';
-import { SessionRunRegistry } from './sessionRunRegistry';
+import { SessionRunRegistry, sessionSubmissionDisposition } from './sessionRunRegistry';
 import { applySessionRegistryLifecycleSignal, captureSessionCensusRequests, refreshSelectedSessionRunTruth, sessionRegistryLifecycleSignals } from './sessionRegistryLifecycle';
 
 describe('session registry lifecycle', () => {
@@ -21,6 +21,46 @@ describe('session registry lifecycle', () => {
     expect(sessionRegistryLifecycleSignals({ sessions: [
       { key: 'live', status: 'running', hasActiveRun: true, activeRunIds: ['authoritative-run'] },
     ] })).toEqual([{ sessionKey: 'live', runId: 'authoritative-run', phase: 'running' }]);
+  });
+
+  it('keeps a modern queued census busy without creating a control target', () => {
+    const registry = new SessionRunRegistry();
+    const [signal] = sessionRegistryLifecycleSignals({ sessions: [
+      { key: 'live', status: 'queued', hasActiveRun: true, activeRunIds: ['queued-input'] },
+    ] }, false);
+    expect(applySessionRegistryLifecycleSignal(registry, signal!)).toBe(true);
+    expect(registry.runFor('live')).toBe('');
+    expect(registry.isBusy('live')).toBe(true);
+    expect(registry.presentationPhaseFor('live')).toBe('running');
+    expect(sessionSubmissionDisposition(registry, 'live', false, true)).toBe('blocked');
+    expect(sessionSubmissionDisposition(registry, 'live', false, false)).toBe('blocked');
+    expect(sessionSubmissionDisposition(registry, 'live', true, false)).toBe('run-safe');
+    expect(registry.snapshot()).toEqual({});
+    const [idle] = sessionRegistryLifecycleSignals({ sessions: [
+      { key: 'live', status: 'idle', hasActiveRun: false, activeRunIds: [] },
+    ] }, false);
+    expect(applySessionRegistryLifecycleSignal(registry, idle!)).toBe(true);
+    expect(registry.isBusy('live')).toBe(false);
+  });
+
+  it('does not replace an independently known live run with a queued ID', () => {
+    const registry = new SessionRunRegistry();
+    registry.registerRun('live', 'live-run');
+    const [signal] = sessionRegistryLifecycleSignals({ sessions: [
+      { key: 'live', status: 'running', hasActiveRun: true, activeRunIds: ['queued-input', 'live-run'] },
+    ] }, false);
+    applySessionRegistryLifecycleSignal(registry, signal!);
+    expect(registry.runFor('live')).toBe('live-run');
+  });
+
+  it('preserves busy state when exact run truth has no control ID', async () => {
+    const registry = new SessionRunRegistry();
+    await expect(refreshSelectedSessionRunTruth({
+      listSessions: async () => ({}),
+      readSessionRunTruth: async () => ({ session: { key: 'live', hasActiveRun: true } }),
+    }, registry, 'live')).resolves.toBe(true);
+    expect(registry.isBusy('live')).toBe(true);
+    expect(registry.runFor('live')).toBe('');
   });
 
   it('prefers explicit active-run truth over a lagging idle label', () => {

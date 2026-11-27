@@ -44,7 +44,8 @@ describe('OpenClaw command registry', () => {
   });
 
   it('advertises :model and :models as distinct commands so completion cannot rename one to the other', () => {
-    expect(commandSuggestions([], 'model', 3).map((command) => command.name)).toEqual(['model', 'models']);
+    expect(commandSuggestions([], 'model', 3).map((command) => command.name)).toEqual(['model', 'model-billing', 'models']);
     expect(commandForInput(commandCatalog([]), ':model opencode-go/qwen3.7-max')?.name).toBe('model');
+    expect(commandForInput(commandCatalog([]), ':model-billing sample')?.name).toBe('model-billing');
   });
 });

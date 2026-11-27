@@ -24,6 +24,15 @@ describe('historical run completion projection', () => {
     expect(result.map((row) => row.text)).toEqual(['prompt', 'narration', 'tool', 'answer', '✓ done in 1m 15s']);
   });
 
+  it('does not finish a turn with an assistant row that carries neither text nor an attachment', () => {
+    const prompt = message('prompt', 'user', epoch);
+    for (const text of ['', '  \n ']) expect(withHistoryRunCompletions([prompt, message('empty', 'assistant', epoch + 1_000, text)])).toHaveLength(2);
+    const media: WorkspaceMessage = { ...message('media', 'assistant', epoch + 1_000, ''), attachments: [{ id: 'a', filename: 'a.png', mimeType: 'image/png', uri: 'https://example.test/a.png' }] };
+    expect(withHistoryRunCompletions([prompt, media]).at(-1)?.id).toBe('history-run-media');
+    expect(withHistoryRunCompletions([prompt, message('answer', 'assistant', epoch + 1_000), message('empty', 'assistant', epoch + 9_000, '')]).at(-1))
+      .toMatchObject({ id: 'history-run-answer', text: '✓ done in 1s' });
+  });
+
   it('does not claim completion for an unfinished turn or duplicate an existing footer', () => {
     const existing: WorkspaceMessage = { ...message('done', 'run', epoch + 3_000, '✓ done in 3s'), state: 'complete' };
     expect(withHistoryRunCompletions([message('prompt', 'user', epoch), message('tool', 'tool', epoch + 1_000)])).toHaveLength(2);

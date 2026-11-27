@@ -1,8 +1,8 @@
 {
   "apps/mobile/src/app/AppShell.tsx": {
-    "lines": 446,
-    "bytes": 46980,
-    "plan": "Extract pane search, transcript key commands and prompt submission on next feature touch; keep dispatchHardwareKey in AppShell as the single routing authority."
+    "lines": 421,
+    "bytes": 46410,
+    "plan": "Extract transcript key commands and prompt submission on next feature touch; keep dispatchHardwareKey in AppShell as the single routing authority. Pane search moved to src/app/paneSearch.ts."
   },
   "apps/mobile/src/app/uiFixtureMessages.ts": {
     "lines": 470,
@@ -36,7 +36,7 @@
   },
   "apps/mobile/src/transcript/useTranscriptViewport.ts": {
     "lines": 490,
-    "bytes": 41766,
+    "bytes": 41645,
     "plan": "Follow docs/decisions/viewport-frame-lifetime.md; retain one measured viewport and scheduler."
   },
   "apps/mobile/modules/vimicate-editor/ios/VimicateEditorView.swift": {
@@ -63,10 +63,5 @@
     "lines": 648,
     "bytes": 22868,
     "plan": "Separate OpenClaw boundary adaptation from history operations on next integration change."
-  },
-  "host/openclaw/vimicate-narration-record-contract.mjs": {
-    "lines": 378,
-    "bytes": 12482,
-    "plan": "Extract cohesive pure record validators on next narration contract change."
   }
 }

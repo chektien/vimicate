@@ -81,7 +81,7 @@ export function transcriptViewportDiagnosticFields(
   };
 }
 
-function opaqueDatasetID(value: string) {
+export function opaqueDatasetID(value: string) {
   // FNV-1a is deliberately an opaque correlation label, not identity or
   // security material. Raw session keys, project names and paths never leave
   // this module.
@@ -97,10 +97,13 @@ function finiteInteger(value: number | undefined) {
   return value === undefined || !Number.isFinite(value) ? undefined : Math.round(value);
 }
 
+export type TranscriptViewportDiagnosticObserver = (event: TranscriptViewportDiagnosticEvent, fields: TranscriptViewportDiagnosticFields) => void;
+
 export function createTranscriptViewportDiagnostics(
   datasetKey: string,
   sink: (message: string) => void,
   now: () => number = Date.now,
+  observe?: TranscriptViewportDiagnosticObserver,
 ) {
   const dataset = opaqueDatasetID(datasetKey);
   const lastAt = new Map<TranscriptViewportDiagnosticEvent, number>();
@@ -108,6 +111,9 @@ export function createTranscriptViewportDiagnostics(
 
   return {
     record(event: TranscriptViewportDiagnosticEvent, fields: TranscriptViewportDiagnosticFields = {}, force = false) {
+      // The observer sees every structured event before rate limiting. It is
+      // observation only and must never change or interrupt the recorder.
+      if (observe) try { observe(event, fields); } catch { /* observation only */ }
       const parts = [
         event,
         `ds=${dataset}`,

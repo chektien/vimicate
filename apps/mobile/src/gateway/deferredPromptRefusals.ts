@@ -1,6 +1,6 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { SessionHistoryCache } from './sessionHistoryCache';
-import type { Dispatch, SetStateAction } from 'react';
+import type { SetStateAction } from 'react';
 import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import type { SessionHistoryViewCache } from './sessionHistoryView';
 
@@ -33,17 +33,17 @@ export class DeferredPromptRefusals {
     return next.length === rows.length ? rows : next;
   }
 
-  statePublisher(authority: Cell<HistoryPublicationAuthority | null>, setState: Dispatch<SetStateAction<WorkspaceMessage[]>>) {
-    return (action: SetStateAction<WorkspaceMessage[]>) => {
+  statePublisher(authority: Cell<HistoryPublicationAuthority | null>, setState: (action: (current: WorkspaceMessage[]) => WorkspaceMessage[], sessionKey: string) => void) {
+    return (action: SetStateAction<WorkspaceMessage[]>, sessionKey: string) => {
       const owner = authority.current; if (!owner?.isActive) return;
       const revision = owner.capture();
-      setState(current => owner.owns(revision) ? this.filterVisible(typeof action === 'function' ? action(current) : action) : current);
+      setState(current => owner.owns(revision) ? this.filterVisible(typeof action === 'function' ? action(current) : action) : current, sessionKey);
     };
   }
 
   flush(context: { authority: Cell<HistoryPublicationAuthority | null>; history: Cell<SessionHistoryCache>; latest: Cell<SessionHistoryCache>;
     views: Cell<SessionHistoryViewCache>; persist: (key: string, rows: WorkspaceMessage[]) => void;
-    persistReview: (key: string, rows: WorkspaceMessage[]) => void; publish: Dispatch<SetStateAction<WorkspaceMessage[]>> }) {
+    persistReview: (key: string, rows: WorkspaceMessage[]) => void; publish: () => void }) {
     if (!context.authority.current?.isActive) return;
     for (const key of this.sessionKeys()) {
       const visible = context.history.current.restore(key); const latest = context.latest.current.restore(key);
@@ -51,7 +51,7 @@ export class DeferredPromptRefusals {
       if (latest) { context.latest.current.store(key, latest); context.persist(key, context.latest.current.restore(key) ?? []); }
       if (visible && context.views.current.restore(key)?.windowMode === 'older') context.persistReview(key, context.history.current.restore(key) ?? []);
     }
-    context.publish(current => current);
+    context.publish();
   }
 
   private removes(sessionKey: string, row: WorkspaceMessage) {

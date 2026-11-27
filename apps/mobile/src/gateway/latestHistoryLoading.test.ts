@@ -1,6 +1,7 @@
 import { reconcileHistoryCursor } from './historyTransport';
 import { canPageOlder } from './sessionHistoryView';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { LatestHistoryRecovery, latestHistoryRecoveryNotice } from './latestHistoryRecovery';
 import { type WorkspaceMessage } from '../workspace/workspaceTypes';
 import { messagesFromPayload } from '../workspace/historyMessageProjection';
 import type { OpenClawClient } from './OpenClawClient';
@@ -8,6 +9,10 @@ import { createLatestHistoryActions, type LatestHistoryActionsContext } from './
 import { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import { HistoryArchiveRecovery } from './historyArchiveRecovery';
 import { HistoryRefreshDeferral } from './historyRefreshDeferral';
+import { MissingHistoryBoundaries } from './olderHistoryBoundary';
+import { createOlderHistoryAction } from './olderHistoryLoading';
+import { SharedNarrationHydration } from './sharedNarrationHydration';
+import { historyCursorFromPayload } from './historyPagination';
 import { OlderHistoryRequestAuthority } from './historyRequestAuthority';
 import { SessionHistoryCache } from './sessionHistoryCache';
 import { authorizedHistoryStatePublication, olderPageHistoryPublication } from './historyReviewPublication';
@@ -100,7 +105,8 @@ describe('latest history loading publication', () => {
     expect(state.messages.map(row => row.displayPosition?.rawSeq)).toEqual([747]);
     await actions.loadHistory(sessionKey);
     queued.shift()!();
-    expect(history.mock.calls.map(call => call[2])).toEqual([0, 0, 80]);
+    // Entry now bridges as well; the retired entry's pages still cannot satisfy the refresh.
+    expect(history.mock.calls.map(call => call[2])).toEqual([0, 80, 0, 80]);
     expect(state.messages.map(row => row.displayPosition?.rawSeq)).toContain(748);
   });
   it('keeps both history and narration snapshots behind live subscription admission', async () => {
@@ -132,7 +138,7 @@ describe('latest history loading publication', () => {
     expect(context.setHistoryMessages).not.toHaveBeenCalled();
   });
 
-  it('reveals a fresh thread tail without fetching the intervening unseen pages', async () => {
+  it('reveals a days-behind thread on a filled newest window after a bounded entry bridge', async () => {
     const { context, state, history, actions } = setup();
     const generation = '00000000-0000-4000-8000-000000000117';
     const page = (seqs: number[], offset: number) => ({
@@ -147,11 +153,55 @@ describe('latest history loading publication', () => {
     context.latestTailCache.current.store(sessionKey, state.messages);
     history.mockReset().mockImplementation(async (_key, _limit, offset) => page(offset === 0 ? [900, 901] : [800 - offset], offset + 80));
     await actions.loadHistory(sessionKey, 'reveal-current');
-    expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 80, 0);
-    expect(state.messages.filter(row => row.displayPosition).map(row => row.displayPosition?.rawSeq)).toEqual([900, 901]);
+    // Two bridge reads at most, then the stale edge is abandoned, not joined.
+    expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([[80, 0], [80, 80], [80, 160]]);
+    expect(state.messages.filter(row => row.displayPosition).map(row => row.displayPosition?.rawSeq)).toEqual([640, 720, 900, 901]);
     expect(state.messages).toContainEqual(local);
-    expect(context.cursor.current?.nextOffset).toBe(80);
+    // Older paging resumes after the last admitted contiguous page.
+    expect(context.cursor.current?.nextOffset).toBe(240);
     expect(state.canLoadOlder).toBe(true);
+  });
+
+  // A busy Codex thread appended slightly more than one
+  // 80-record page while unselected. Re-entry replaced the mounted tail with
+  // that page alone (about 13 display rows), kept an older live row above it,
+  // and needed manual paging to recover the transcript seen moments earlier.
+  it('joins a retained tail one page behind on thread entry instead of replacing it with the newest page', async () => {
+    const { context, state, history, actions } = setup();
+    const generation = '00000000-0000-4000-8000-000000001114';
+    const wire = (seq: number) => ({ role: seq % 3 === 1 ? 'user' : 'assistant', content: `row ${seq}`, timestamp: 1_794_644_000_000 + seq,
+      __openclaw: { id: `native-${seq}`, transcriptPosition: { source: 'sqlite', rawSeq: seq } } });
+    const page = (seqs: number[], offset: number, nextOffset: number | null, totalMessages = 7) => ({
+      sessionKey, sessionId: generation, offset, hasMore: nextOffset !== null, nextOffset, totalMessages, messages: seqs.map(wire) });
+    const cached = messagesFromPayload(page([1, 2, 3], 4, null));
+    state.messages = cached;
+    context.historyCache.current.store(sessionKey, cached);
+    context.latestTailCache.current.store(sessionKey, cached);
+    history.mockReset().mockImplementation(async (_key, _limit, offset) => offset === 0 ? page([6, 7], 0, 2) : page([3, 4, 5], 2, 5));
+    await actions.loadHistory(sessionKey, 'reveal-current');
+    expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([[80, 0], [80, 2]]);
+    expect(state.problem).toBe('');
+    expect(state.messages.flatMap(row => row.displayPosition ? [row.displayPosition.rawSeq] : [])).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(context.windowMode.current).toBe('latest');
+  });
+
+  it('reveals the fresh page instead of failing thread entry when a busy transcript moves during the bridge', async () => {
+    const { context, state, history, actions } = setup();
+    const generation = '00000000-0000-4000-8000-000000001114';
+    const wire = (seq: number) => ({ role: 'assistant', content: `row ${seq}`, timestamp: 1_794_644_000_000 + seq,
+      __openclaw: { id: `native-${seq}`, transcriptPosition: { source: 'sqlite', rawSeq: seq } } });
+    const page = (seqs: number[], offset: number, nextOffset: number | null, totalMessages: number) => ({
+      sessionKey, sessionId: generation, offset, hasMore: nextOffset !== null, nextOffset, totalMessages, messages: seqs.map(wire) });
+    const cached = messagesFromPayload(page([1, 2], 5, null, 7));
+    state.messages = cached;
+    context.historyCache.current.store(sessionKey, cached);
+    context.latestTailCache.current.store(sessionKey, cached);
+    history.mockReset().mockImplementation(async (_key, _limit, offset) => offset === 0 ? page([6, 7], 0, 2, 7) : page([3, 4, 5], 2, 5, 8));
+    await actions.loadHistory(sessionKey, 'reveal-current');
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(state.problem).toBe('');
+    expect(state.messages.flatMap(row => row.displayPosition ? [row.displayPosition.rawSeq] : [])).toEqual([6, 7]);
+    expect(context.cursor.current?.nextOffset).toBe(2);
   });
 
   it.each(['scene', 'selection', 'request'] as const)('starts fresh history instead of joining an obsolete %s request', async (retired) => {
@@ -294,7 +344,7 @@ describe('latest history loading publication', () => {
 
     expect(context.cursor.current?.nextOffset).toBeNull();
     expect(state.canLoadOlder).toBe(false);
-    expect(history.mock.calls.map(call => call.slice(1))).toEqual([[80, 0], [80, 2]]);
+    expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([[80, 0], [80, 2]]);
     expect(state.messages.flatMap(message => message.displayPosition ? [message.displayPosition.rawSeq] : []))
       .toEqual([1, 2, 3, 4, 5]);
   });
@@ -317,10 +367,12 @@ describe('latest history loading publication', () => {
       .mockImplementation(async (_key, _limit, offset) => page([900 - offset], offset + 80));
     if (action === 'restore') await actions.restoreLatestHistory();
     else await actions.loadHistory(sessionKey, action === 'reveal' ? 'reveal-current' : 'preserve-review');
-    expect(history).toHaveBeenCalledTimes(action === 'reveal' ? 1 : 7);
+    expect(history).toHaveBeenCalledTimes(action === 'reveal' ? 3 : 7);
     expect(state.problem).toBe('');
     const published = context.latestTailCache.current.restore(sessionKey)!;
-    expect(published.filter(row => row.displayPosition).map(row => row.displayPosition?.rawSeq)).toEqual([900, 901]);
+    // The disconnected edge (1) is never joined; verified bridge pages fill the window.
+    expect(published.filter(row => row.displayPosition).map(row => row.displayPosition?.rawSeq))
+      .toEqual(action === 'reveal' ? [740, 820, 900, 901] : [420, 500, 580, 660, 740, 820, 900, 901]);
     expect(published.some(row => row.id === local.id)).toBe(true);
     if (action === 'review') {
       expect(state.messages).toBe(review);
@@ -328,17 +380,19 @@ describe('latest history loading publication', () => {
       expect(context.cursor.current?.nextOffset).toBe(500);
     } else {
       expect(state.messages).toEqual(published);
-      expect(context.cursor.current?.nextOffset).toBe(80);
+      const nextOlder = action === 'reveal' ? 240 : 560;
+      expect(context.cursor.current?.nextOffset).toBe(nextOlder);
       expect(context.windowMode.current).toBe('latest');
       expect(state.canLoadOlder).toBe(true);
       // The new retained edge overlaps, so subsequent refreshes do not repeat the bridge.
       history.mockResolvedValue(page([900, 901], 80));
       await actions.loadHistory(sessionKey);
-      expect(history).toHaveBeenCalledTimes(action === 'reveal' ? 2 : 8);
-      // The first older page remains reachable, including the formerly missing span.
-      const olderRows = messagesFromPayload(page([820, 899], 160));
+      expect(history).toHaveBeenCalledTimes(action === 'reveal' ? 4 : 8);
+      // The next older page remains reachable, including the formerly missing span.
+      const edge = action === 'reveal' ? 740 : 420;
+      const olderRows = messagesFromPayload(page([edge - 80, edge - 1], nextOlder + 80));
       expect(olderPageHistoryPublication(state.messages, published, olderRows, sessionKey).visible
-        .filter(row => row.displayPosition).map(row => row.displayPosition?.rawSeq)).toEqual([820, 899, 900, 901]);
+        .filter(row => row.displayPosition).map(row => row.displayPosition?.rawSeq).slice(0, 3)).toEqual([edge - 80, edge - 1, edge]);
     }
   });
 
@@ -414,7 +468,7 @@ describe('latest history loading publication', () => {
         return dense;
       });
       await actions[action](sessionKey);
-      expect(history.mock.calls.map(call => call.slice(1))).toEqual([[80, 0], [40, 0]]);
+      expect(history.mock.calls.map(call => call.slice(1, 3))).toEqual([[80, 0], [40, 0]]);
       expect(state.messages).toEqual(review);
       expect(context.cursor.current).toBeNull();
       expect(context.setHistoryMessages).not.toHaveBeenCalled();
@@ -430,7 +484,7 @@ describe('latest history loading publication', () => {
       expect(state.messages).toEqual(review);
       expect(context.setHistoryMessages).not.toHaveBeenCalled();
       expect(context.cursor.current).toBeNull();
-      expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 80, 0);
+      expect(history).toHaveBeenCalledExactlyOnceWith(sessionKey, 80, 0, 'latest');
       expect(context.onDetail).toHaveBeenCalledWith('Latest page unavailable');
     });
   }
@@ -562,4 +616,273 @@ it('retires a queued remote-input reread when its session is deselected', async 
   release({ sessionKey, hasMore: false, messages: [] });
   await Promise.all([old, input]);
   expect(history).toHaveBeenCalledOnce();
+});
+
+describe('selected latest-history recovery', () => {
+  afterEach(() => vi.useRealTimers());
+  function recovering(mode: 'latest' | 'older' = 'latest') {
+    vi.useFakeTimers();
+    const test = setup(mode);
+    test.context.latestRecovery = new LatestHistoryRecovery();
+    test.history.mockReset().mockRejectedValue(new Error('chat.history timed out'));
+    return { ...test, recovery: test.context.latestRecovery, actions: createLatestHistoryActions(test.context) };
+  }
+  it('keeps a stale notice through an in-flight retry and clears it on canonical success', async () => {
+    const { actions, history, recovery } = recovering();
+    await actions.loadHistory(sessionKey);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toContain('retrying');
+    let finish!: (value: unknown) => void;
+    history.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toContain('retrying');
+    finish({ ...latest, hasMore: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recovery.snapshot()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('stops after three automatic retries and leaves a manual recovery notice', async () => {
+    const { actions, history, recovery } = recovering();
+    await actions.loadHistory(sessionKey);
+    for (const delay of [3_000, 10_000, 30_000]) await vi.advanceTimersByTimeAsync(delay);
+    expect(history).toHaveBeenCalledTimes(4);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toContain('tap to retry');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(history).toHaveBeenCalledTimes(4);
+  });
+  it.each(['scene', 'selection', 'generation', 'disconnect', 'dispose'] as const)('retires retries on %s', async kind => {
+    const { actions, context, history, recovery } = recovering();
+    await actions.loadHistory(sessionKey);
+    if (kind === 'scene') context.publicationAuthority.current!.suspend();
+    if (kind === 'selection') context.selectedRef.current = 'other';
+    if (kind === 'generation') { context.historySelectionRevision.current += 1; recovery.reset(); }
+    if (kind === 'disconnect') Object.assign(context.client, { status: 'idle' });
+    if (kind === 'dispose') recovery.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toBe('');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('does not replace an intentional older review when its hidden latest tail recovers', async () => {
+    const { actions, context, state, history } = recovering('older');
+    await actions.loadHistory(sessionKey);
+    history.mockResolvedValue({ ...latest, hasMore: false });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(context.windowMode.current).toBe('older');
+    expect(state.messages).toEqual(review);
+    expect(context.latestTailCache.current.restore(sessionKey)?.map(row => row.id)).toContain('answer');
+  });
+  it('retains thread-entry reveal intent across a failed initial read', async () => {
+    const { actions, context, history } = recovering('older');
+    context.reviewEntryIntent.current = 'fallback';
+    await actions.loadHistory(sessionKey, 'reveal-current');
+    history.mockResolvedValue({ ...latest, hasMore: false });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(context.windowMode.current).toBe('latest');
+  });
+  it('cancels a scheduled retry when another canonical refresh succeeds', async () => {
+    const { actions, history, recovery } = recovering();
+    await actions.loadHistory(sessionKey);
+    history.mockResolvedValue({ ...latest, hasMore: false });
+    await actions.loadHistory(sessionKey);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(recovery.snapshot()).toBeNull();
+  });
+  it('retries an explicit jump to latest as a jump, not a hidden refresh', async () => {
+    const { actions, context, history } = recovering('older');
+    await actions.restoreLatestHistory();
+    history.mockResolvedValue({ ...latest, hasMore: false });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(context.windowMode.current).toBe('latest');
+  });
+});
+
+describe('manual latest-history recovery', () => {
+  afterEach(() => vi.useRealTimers());
+  it('offers a fresh budget without hiding the stale notice during manual recovery', async () => {
+    vi.useFakeTimers();
+    const { context, history } = setup();
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValue(new Error('timeout'));
+    await actions.loadHistory(sessionKey);
+    for (const delay of [3_000, 10_000, 30_000]) await vi.advanceTimersByTimeAsync(delay);
+    recovery.retryNow();
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toContain('retrying');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(history).toHaveBeenCalledTimes(6);
+    recovery.dispose();
+  });
+});
+
+it('cannot rearm recovery when an in-flight request rejects after terminal disposal', async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, history } = setup();
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    let reject!: (reason: Error) => void;
+    history.mockReset().mockImplementation(() => new Promise((_resolve, failed) => { reject = failed; }));
+    const pending = createLatestHistoryActions(context).loadHistory(sessionKey);
+    await vi.advanceTimersByTimeAsync(0);
+    recovery.dispose();
+    reject(new Error('late timeout'));
+    await pending;
+    expect(recovery.snapshot()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+// Recovery lifetime is session/connection scoped, not the review page's RPC.
+describe('latest recovery across intervening history work', () => {
+  afterEach(() => vi.useRealTimers());
+  it.each(['entry', 'G'] as const)('retains failed %s reveal intent through a routine refresh', async kind => {
+    vi.useFakeTimers();
+    const { context, history, state } = setup('older');
+    context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValue(new Error('timeout'));
+    if (kind === 'G') await actions.restoreLatestHistory();
+    else await actions.loadHistory(sessionKey, 'reveal-current');
+    history.mockResolvedValue({ ...latest, hasMore: false });
+    await actions.loadHistory(sessionKey);
+    expect(context.windowMode.current).toBe('latest');
+    expect(state.messages.map(row => row.id)).toContain('answer');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('keeps failed latest recovery alive when a review page changes the RPC revision', async () => {
+    vi.useFakeTimers();
+    const { context, history } = setup('older');
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    history.mockReset().mockRejectedValue(new Error('timeout'));
+    await createLatestHistoryActions(context).loadHistory(sessionKey);
+    context.latestRequestRevision.current += 1;
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toContain('retrying');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(history).toHaveBeenCalledTimes(2);
+    recovery.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history).toHaveBeenCalledTimes(3);
+    recovery.dispose();
+  });
+  it('cannot regain recovery authority when a disconnected client reconnects', async () => {
+    vi.useFakeTimers();
+    const { context, history } = setup();
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    Object.assign(context.client, { connectionRevision: 10 });
+    history.mockReset().mockRejectedValue(new Error('timeout'));
+    await createLatestHistoryActions(context).loadHistory(sessionKey);
+    Object.assign(context.client, { status: 'idle', connectionRevision: 11 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    Object.assign(context.client, { status: 'connected', connectionRevision: 12 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toBe('');
+  });
+});
+
+it('defers recovery behind real review paging and lets explicit paging cancel a failed G intent', async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, history, state } = setup('older');
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValue(new Error('timeout'));
+    await actions.restoreLatestHistory();
+    context.cursor.current = historyCursorFromPayload(latest, sessionKey);
+    let finishPage!: (payload: unknown) => void;
+    history.mockImplementationOnce(() => new Promise(resolve => { finishPage = resolve; }));
+    const page = createOlderHistoryAction({ ...context, loadHistory: actions.loadHistory,
+      receiptAfterCommit: () => ({ publication: Promise.resolve({ committed: true, published: false, addedMessageCount: 0 }) }),
+      setCanLoadNewer: vi.fn(), missingBoundaries: { current: new MissingHistoryBoundaries() }, sessionGeneration: { current: null }, narrationHydration: { current: new SharedNarrationHydration() }, sharedNarration: { current: null },
+    })();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(history).toHaveBeenCalledTimes(2); // Timeout plus page. Retry is deferred.
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toContain('retrying');
+    history.mockResolvedValue({ ...latest, hasMore: false });
+    finishPage({ ...older, messages: [] });
+    await page;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history).toHaveBeenCalledTimes(3);
+    expect(context.windowMode.current).toBe('older');
+    expect(state.messages).toEqual(review);
+    expect(recovery.snapshot()).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+it('requeues an in-flight recovery superseded by a review page instead of leaving a perpetual retry notice', async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, history } = setup('older');
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValue(new Error('timeout'));
+    await actions.loadHistory(sessionKey);
+    let finishRetired!: (payload: unknown) => void;
+    history.mockImplementationOnce(() => new Promise(resolve => { finishRetired = resolve; }));
+    const refresh = actions.loadHistory(sessionKey);
+    await vi.advanceTimersByTimeAsync(0);
+    context.cursor.current = historyCursorFromPayload(latest, sessionKey);
+    history.mockResolvedValueOnce({ ...older, messages: [] }).mockResolvedValue({ ...latest, hasMore: false });
+    await createOlderHistoryAction({ ...context, loadHistory: actions.loadHistory,
+      receiptAfterCommit: () => ({ publication: Promise.resolve({ committed: true, published: false, addedMessageCount: 0 }) }),
+      setCanLoadNewer: vi.fn(), missingBoundaries: { current: new MissingHistoryBoundaries() }, sessionGeneration: { current: null }, narrationHydration: { current: new SharedNarrationHydration() }, sharedNarration: { current: null },
+    })();
+    await vi.advanceTimersByTimeAsync(0);
+    finishRetired({ ...latest, hasMore: false });
+    await refresh;
+    expect(history).toHaveBeenCalledTimes(4);
+    expect(recovery.snapshot()).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+describe('latest history read attribution', () => {
+  const done = { sessionKey, hasMore: false, nextOffset: null, totalMessages: 1, messages: [{ id: 'done', role: 'assistant', content: 'Done.' }] };
+
+  it('carries the originating owner to the latest page, its lookback and narration', async () => {
+    const { context, history, actions } = setup();
+    await actions.loadHistory(sessionKey, 'preserve-review', false, false, 'finalRecovery');
+    expect(history.mock.calls.map(call => [call[2], call[3]])).toEqual([[0, 'finalRecovery'], [80, 'finalRecovery']]);
+    expect(vi.mocked(context.hydrateSharedNarration).mock.calls.map(call => call[2])).toEqual(['finalRecovery']);
+  });
+
+  it('carries the originating owner to continuity bridge pages', async () => {
+    const { context, state, history, actions } = setup();
+    const wire = (seq: number) => ({ role: seq % 3 === 1 ? 'user' : 'assistant', content: `row ${seq}`, timestamp: 1_794_644_000_000 + seq,
+      __openclaw: { id: `native-${seq}`, transcriptPosition: { source: 'sqlite', rawSeq: seq } } });
+    const page = (seqs: number[], offset: number, nextOffset: number | null) => ({
+      sessionKey, sessionId: '00000000-0000-4000-8000-000000001118', offset, hasMore: nextOffset !== null, nextOffset, totalMessages: 7, messages: seqs.map(wire) });
+    state.messages = messagesFromPayload(page([1, 2, 3], 4, null));
+    context.historyCache.current.store(sessionKey, state.messages);
+    context.latestTailCache.current.store(sessionKey, state.messages);
+    history.mockReset().mockImplementation(async (_key, _limit, offset) => offset === 0 ? page([6, 7], 0, 2) : page([3, 4, 5], 2, 5));
+    await actions.loadHistory(sessionKey, 'reveal-current', false, false, 'runCompletion');
+    expect(history.mock.calls.map(call => call.slice(1))).toEqual([[80, 0, 'runCompletion'], [80, 2, 'runCompletion']]);
+  });
+
+  it('adds no read for a coalesced caller and attributes the shared request to its initiator', async () => {
+    const { context, history, actions } = setup();
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    history.mockReset().mockImplementation(async () => { await gate; return done; });
+    const first = actions.loadHistory(sessionKey);
+    const joined = actions.loadHistory(sessionKey, 'preserve-review', false, false, 'finalRecovery');
+    expect(joined).toBe(first);
+    release(); await Promise.all([first, joined]);
+    expect(history.mock.calls.map(call => call[3])).toEqual(['latest']);
+    expect(vi.mocked(context.hydrateSharedNarration).mock.calls.map(call => call[2])).toEqual(['latest']);
+  });
+
+  it('counts a fresh-snapshot continuation separately under the caller that required it', async () => {
+    const { history, actions } = setup();
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    history.mockReset().mockImplementationOnce(async () => { await gate; return done; }).mockResolvedValue(done);
+    const first = actions.loadHistory(sessionKey);
+    const continuation = actions.loadHistory(sessionKey, 'preserve-review', true, false, 'manual');
+    release(); await Promise.all([first, continuation]);
+    expect(history.mock.calls.map(call => call[3])).toEqual(['latest', 'manual']);
+  });
 });

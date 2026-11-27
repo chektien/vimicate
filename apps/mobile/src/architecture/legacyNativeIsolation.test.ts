@@ -71,8 +71,9 @@ describe('RN architecture isolation invariants', () => {
     const viewport = source('src/transcript/useTranscriptViewport.ts');
     expect(pane).toContain('<FlashList');
     expect(pane.match(/onLayout=/g)).toHaveLength(1);
-    expect(viewport).toContain('createTranscriptViewportDiagnostics');
-    expect(viewport).toContain('recordViewportDiagnostic');
+    const recorder = source('src/transcript/transcriptViewportRecorder.ts');
+    expect(viewport).toContain('diagnosticsFor = transcriptViewportRecorder');
+    expect(recorder).toContain('createTranscriptViewportDiagnostics(datasetKey, recordViewportDiagnostic');
     expect(pane).not.toContain('recordViewportDiagnostic');
     expect(row).not.toMatch(/onLayout|measure\(|Geometry/);
     expect(row).not.toContain('recordViewportDiagnostic');

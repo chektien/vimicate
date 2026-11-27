@@ -43,6 +43,8 @@ export class BoundedSessionCache<Value> {
 
   hasEntries() { return this.values.size > 0; }
 
+  keys() { return this.values.keys(); }
+
   clear() {
     if (this.onEvict) for (const value of this.values.values()) this.onEvict(value);
     this.values.clear();

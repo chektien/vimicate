@@ -74,13 +74,15 @@ export function useGatewayQueuedPrompts(options: QueuedPromptOptions) {
     void persist(() => ownsEndpoint() && scene.owns(sceneRevision));
   }, [loadedOwner, owner, ownsEndpoint, persist, scene, sceneRevision]);
   const observe = useCallback((runId: string, receipt: Awaited<ReturnType<typeof readGatewayQueuedInput>>) => {
-    if (receipt.state === 'unknown') { owner.update(runId, 'unknown', 'Queue status could not be confirmed. This message will not be resent automatically.'); return; }
+    // A local record can be read before its custody is staged, so absence is
+    // not release proof for it. Only the read-only server view uses `released`.
+    if (receipt.state === 'unknown' || receipt.state === 'released') { owner.update(runId, 'unknown', 'Queue status could not be confirmed. This message will not be resent automatically.'); return; }
     if (receipt.state === 'queued' && owner.get(runId)?.state === 'queued') return;
     owner.update(runId, receipt.state === 'interrupted' && receipt.reason === 'cancelled' ? 'cancelled' : receipt.state, undefined,
       receipt.state === 'consumed' ? receipt.consumedByEventId : undefined);
   }, [owner]);
-  const refresh = useCallback(async () => {
-    await refreshRemote();
+  const refresh = useCallback(async (explicit = false) => {
+    await refreshRemote(explicit);
     const current = latest.current.options;
     if (readBusy.current || loadedOwner !== owner || current.status !== 'connected' || !current.authority.current.isActive) return;
     const owns = capture(); const records = owner.pending(current.selectedSessionKey, current.selectedSessionId);
@@ -148,9 +150,9 @@ export function useGatewayQueuedPrompts(options: QueuedPromptOptions) {
       observe(runId, receipt);
       if (receipt.state !== 'queued') { owner.update(runId, 'unknown', 'This message is no longer confirmed in the queue. Check its status before taking action.'); return; }
       if (kind === 'cancel') {
-        const result = await cancelGatewayQueuedInput({ request: (method, params) => {
+        const result = await cancelGatewayQueuedInput({ request: (...args) => {
           if (!owns()) return Promise.reject(new Error('Queue action retired.'));
-          return current.client.request(method, params);
+          return current.client.request(...args);
         } }, record);
         if (!owns()) return;
         owner.update(runId, result.state === 'cancelled' ? 'cancelled' : 'queued', result.state === 'cancelled' ? undefined : 'Cancellation is unconfirmed. This message has not been resent.');

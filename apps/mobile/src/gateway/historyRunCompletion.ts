@@ -28,7 +28,7 @@ export function withHistoryRunCompletions(input: WorkspaceMessage[]) {
     }
     const turn = messages.slice(index, end);
     output.push(...turn);
-    const final = [...turn].reverse().find((message) => message.role !== 'run');
+    const final = [...turn].reverse().find((message) => message.role !== 'run' && !carriesNoAnswer(message));
     const alreadyCompleted = turn.some((message) => message.role === 'run' && message.state === 'complete');
     const startedAt = timestampMilliseconds(first.timestamp);
     const endedAt = final?.role === 'assistant' ? timestampMilliseconds(final.timestamp) : null;
@@ -52,6 +52,12 @@ export function withHistoryRunCompletions(input: WorkspaceMessage[]) {
     index = end;
   }
   return output;
+}
+
+/** A settled assistant row with nothing to read, such as one whose only content was reasoning. */
+function carriesNoAnswer(message: WorkspaceMessage) {
+  return message.role === 'assistant' && message.state !== 'streaming' && !message.asyncMessage && !message.asyncQuestion
+    && !message.text.trim() && !message.attachments?.length;
 }
 
 function timestampMilliseconds(value: string | undefined) {

@@ -98,7 +98,7 @@ it('classifies continuity bridge replies from retained facts without using those
         : [{ id: edge.id, role: 'assistant', content: edge.text, __openclaw: { transcriptPosition: edge.displayPosition } }] }),
   } as unknown as OpenClawClient;
   const completed = { messages: [fresh], cursor: { sessionKey: key, nextOffset: 80, totalMessages: 1000, hasMore: true } };
-  const result = await completedNativeHistoryContinuity(client, key, completed, [edge], '', () => true, true, () => questions.projectionContext());
+  const result = await completedNativeHistoryContinuity(client, key, completed, [edge], '', () => true, 'refresh', () => questions.projectionContext());
   expect(result?.messages.find(row => row.id === 'reply')?.text).not.toContain('/Users/fixture/a');
   expect(result?.messages.find(row => row.id === 'reply')?.asyncQuestionAnswerText).toContain('/Users/fixture/a');
   expect(result?.messages.some(row => row.id === question.id)).toBe(false);

@@ -5,12 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { awaitArchiveFixture as awaitRuntimeFixture } from './test-support/archive-fixture-lifecycle.mjs';
 
 // Native describe owns session activity. A run registered as hidden from it
 // (11.3 private completions, coordination, internal turns) must not become
 // Vimicate activity or a run identity through the reply-run registry.
 const target = process.env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT;
 const fixtures = {
+  '2026.11.4': { io: 'io.runtime-C1j7fVOZ.mjs', accessor: 'session-accessor-BhnibAH0.mjs', projection: 'session-row-projection-BMClqHMX.mjs',
+    projectionAccess: 'session-row-projection-access-BUm5f-cY.mjs', registry: 'reply-run-registry.registry-B3cxf6i3.mjs',
+    contexts: 'agent-run-registry-CNPBq0iu.mjs', caller: 'gateway-caller-context-BukIazdp.mjs', runs: 'runs-DERy5T6g.mjs',
+    command: 'agent-command-Cw6aC7z7.mjs' },
   '2026.11.3': { io: 'io.runtime-B2RjP7Ie.mjs', accessor: 'session-accessor-FPvTcdkh.mjs', projection: 'session-row-projection-CUMINbhN.mjs',
     projectionAccess: 'session-row-projection-access-BUm5f-cY.mjs', registry: 'reply-run-registry.registry-DjlsSV_e.mjs',
     contexts: 'agent-run-registry-gmaPgO-n.mjs', caller: 'gateway-caller-context-Be176_GV.mjs', runs: 'runs-Dfw2sm74.mjs',
@@ -32,17 +37,16 @@ if (process.env.VIMICATE_RUN_VISIBILITY_CHILD !== '1') {
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const child = fork(fileURLToPath(import.meta.url), [], { execArgv: [], stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: { ...process.env, VIMICATE_RUN_VISIBILITY_CHILD: '1', VIMICATE_RUN_VISIBILITY_ROOT: root } });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', data => { stdout += data; });
-    child.stderr.on('data', data => { stderr += data; });
-    const code = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('visibility child timed out')); }, 90_000);
-      child.on('close', value => { clearTimeout(timer); resolve(value); });
+    const { stdout, stderr, code, initializationMs, operationMs } = await awaitRuntimeFixture(child, {
+      label: 'native visibility', startupMs: 180_000, operationMs: 90_000,
+      readinessType: 'native-visibility-ready', operationLabel: 'visibility operations/disposal',
+      closedEvent: 'close', stop: () => child.kill('SIGKILL'),
     });
+    console.log(JSON.stringify({ packageVersion: version, fixture: 'native-visibility', initializationMs, operationMs }));
     assert.equal(code, 0, stderr);
     const report = JSON.parse(stdout.split('\n').find(line => line.startsWith('{')));
     const at = name => report.cases[name];
-    assert.equal(report.privateCompletionHiddenByNative, version === '2026.11.3');
+    assert.equal(report.privateCompletionHiddenByNative, ['2026.11.3', '2026.11.4'].includes(version));
     assert.equal(report.coordinationHiddenByNative, true);
     for (const name of ['private-completion', 'coordination']) {
       const observed = at(name);
@@ -167,6 +171,11 @@ if (process.env.VIMICATE_RUN_VISIBILITY_CHILD !== '1') {
       contexts.clearAgentRunContext(runId);
     }
   }
+  // Preserve the original 90-second allowance for all visibility cases and
+  // disposal after native imports, configuration and projection setup finish.
+  if (!process.send) throw new Error('native visibility fixture requires an IPC parent');
+  await new Promise((resolve, reject) => process.send({ type: 'native-visibility-ready' },
+    error => error ? reject(error) : resolve()));
   const cases = {};
   try {
     cases['private-completion'] = await embedded('private-completion', PRIVATE);

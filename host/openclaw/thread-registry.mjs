@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as yieldToGateway, setTimeout as delay } from 'node:timers/promises';
 import { registryFindThreadIndex, registryMergeThread, registryNormalizedRevision as revision } from './thread-registry-merge.mjs';
 
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -27,7 +27,7 @@ export async function updateThreadRegistryWhenReady(registry, params, signal) {
 
 /** Existing host-current-v1 policy with injected native current-session
  * authority. Neither the plugin nor clients write OpenClaw session rows. */
-export function createThreadRegistry({ vimicateDir, readCurrent, readCurrentGenerations, capabilities = () => ({}) }) {
+export function createThreadRegistry({ vimicateDir, readCurrent, readCurrentAsync, readCurrentGenerations, capabilities = () => ({}) }) {
   check(path.isAbsolute(vimicateDir) && fs.realpathSync(vimicateDir) === vimicateDir, 'fixed directory required');
   const root = fs.statSync(vimicateDir);
   check(root.isDirectory() && root.uid === process.getuid(), 'unsafe directory owner');
@@ -62,9 +62,9 @@ export function createThreadRegistry({ vimicateDir, readCurrent, readCurrentGene
     check(object(registry) && Array.isArray(registry.threads) && registry.threads.length <= 4096, 'invalid thread registry');
     return registry;
   }
-  function hostBinding(existing, key, stamp = true) {
+  function hostBinding(existing, key, stamp = true, current) {
     check(/^agent:[A-Za-z0-9_-]+:[^\r\n]+$/.test(key) && key.length <= 1024, 'invalid stable session key');
-    const current = readCurrent(key);
+    current ??= readCurrent(key);
     check(current?.sessionId && Number.isSafeInteger(current.sessionStartedAtMs) && current.sessionStartedAtMs > 0, 'current OpenClaw session is unavailable');
     return { ...(existing ?? { backend: 'openclaw', state: 'current' }), stableSessionKey: key,
       sessionID: current.sessionId, sessionStartedAtSeconds: current.sessionStartedAtMs / 1000,
@@ -86,24 +86,63 @@ export function createThreadRegistry({ vimicateDir, readCurrent, readCurrentGene
     const established = prior?.backend === 'openclaw' && !newerRecreation ? prior : proposed;
     return withBinding(incoming, hostBinding(established, text(established.stableSessionKey)));
   }
-  function read(params = {}) {
+  // Whole registry reads (census plus exact fallback) run one at a time, so a
+  // projects-only read cannot start worker calls while a full read's fallback runs.
+  // The 15 s budget starts when the read is requested, so time spent queued
+  // behind another read counts against the app's 20 s registry timeout.
+  let readTail = Promise.resolve();
+  function read(params = {}, signal, deadline = performance.now() + 15_000) {
+    const prior = readTail;
+    let timer;
+    const queued = Promise.race([prior, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('vimicate registry: read exceeded its deadline while queued')), Math.max(0, deadline - performance.now()));
+    })]).finally(() => clearTimeout(timer));
+    const run = queued.then(() => readOnce(params, signal, deadline));
+    // The next read waits for both this one and the one before it, so a read
+    // that gave up while queued never lets the following read overlap the prior.
+    readTail = Promise.allSettled([prior, run]).then(() => {});
+    return run;
+  }
+  async function readOnce(params = {}, signal, deadline) {
+    active();
+    signal?.throwIfAborted();
+    // One budget for queueing, the census and its fallback, under the app's 20 s registry timeout.
+    const generations = await readCurrentGenerations?.(signal, deadline);
+    signal?.throwIfAborted();
     const projects = readFile('projects.md', true);
     let threads = null;
     if (params.includeThreads !== false) {
       const file = readFile('threads.json', false), registry = parse(file);
       // Read-time projection repairs no files and never revives removed entries.
-      registry.threads = registry.threads.map(entry => {
-        if (entry.state !== 'active' || entry.currentBinding?.backend !== 'openclaw') return entry;
+      const fallback = new Map();
+      for (const [index, entry] of registry.threads.entries()) {
+        if (entry.state !== 'active' || entry.currentBinding?.backend !== 'openclaw') continue;
         const key = text(entry.currentBinding.stableSessionKey);
-        if (!readCurrent(key)) return entry;
-        return withBinding(entry, hostBinding(entry.currentBinding, key, false));
-      });
+        if (!Object.hasOwn(generations ?? {}, key) && !fallback.has(key)) {
+          if (fallback.size % 8 === 0) await yieldToGateway(undefined, { signal });
+          active();
+          fallback.set(key, readCurrentAsync ? await readCurrentAsync(key, signal, deadline) : readCurrent(key));
+        }
+        const current = Object.hasOwn(generations ?? {}, key) ? generations[key] : fallback.get(key);
+        if (current) registry.threads[index] = withBinding(entry, hostBinding(entry.currentBinding, key, false, current));
+        // A session the exact read found gone must not be offered as current from the stored binding.
+        else if (fallback.has(key) && fallback.get(key) === null) registry.threads[index] = { ...entry, currentBinding: { ...entry.currentBinding, state: 'unavailable' },
+          bindings: (entry.bindings ?? []).map(prior => prior.stableSessionKey === key && prior.state === 'current' ? { ...prior, state: 'unavailable' } : prior) };
+      }
+      if (fallback.size) {
+        check(readFile('threads.json', false).sha256 === file.sha256
+          && readFile('projects.md', true).sha256 === projects.sha256, 'registry files changed during projection');
+      }
       const body = file.exists ? JSON.stringify(registry) : '';
       threads = wire('threads.json', 'json', { ...file, body, sha256: file.exists ? sha(body) : '', byteCount: Buffer.byteLength(body) });
     }
+    signal?.throwIfAborted();
+    // File reads and projection run after the last worker check, so the whole
+    // read is checked once more: a late success would race the app's timeout.
+    check(performance.now() <= deadline, 'vimicate registry: read exceeded its deadline');
     return { schemaVersion: 2, capabilities: { threadSessionReconcile: 'host-current-v1', threadRegistryProbe: 'nonmutating-v1', projectRemoval: 'projects-md-v1', ...capabilities() },
       projects: wire('projects.md', 'markdown', projects), threads,
-      ...(readCurrentGenerations ? { currentSessionGenerations: readCurrentGenerations() } : {}) };
+      ...(generations ? { currentSessionGenerations: generations } : {}) };
   }
   function update(params) {
     active();

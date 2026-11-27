@@ -1,14 +1,20 @@
 import type { GatewayStatus } from './OpenClawClient';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
+import type { BillingSelection } from './billingAccount';
+import type { SessionPins } from './sessionBilling';
 
 export type ProviderUsageSnapshot = {
   payload: Record<string, unknown>;
+  /** Configured billing order read just before this usage, independently of it; null when unreadable. */
+  billing?: BillingSelection[] | null;
   receivedAt: number;
 };
 
 export type ProviderUsageState = {
   phase: 'idle' | 'loading' | 'ready' | 'error';
   snapshot: ProviderUsageSnapshot | null;
+  /** Threads' own billing pins by session key; absent keys are unknown. */
+  pins?: SessionPins;
 };
 
 export type ProviderQuotaPresentation = {
@@ -111,7 +117,7 @@ export function compactCountdown(milliseconds: number) {
 }
 
 function unavailableQuota(provider: string, text: string): ProviderQuotaPresentation { return { provider, text, tone: 'unavailable' }; }
-function normalizedProvider(value: string) {
+export function normalizedProvider(value: string) {
   const normalized = value.trim().toLocaleLowerCase();
   if (!normalized) return '';
   if (normalized === 'openai-codex' || normalized === 'codex') return 'openai';

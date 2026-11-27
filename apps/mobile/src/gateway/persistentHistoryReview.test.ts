@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ArchivedHistoryState } from './archivedHistory';
+import { EARLIER_HISTORY_NOT_FOUND } from './olderHistoryBoundary';
 import { parsedHistoryReview, serializedHistoryReview } from './persistentHistoryReview';
 import { restoredHistorySelection, restoredPersistedHistorySelection, type SessionHistoryView } from './sessionHistoryView';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
@@ -44,6 +45,12 @@ function message(index: number): WorkspaceMessage {
 }
 
 describe('persistent archived review', () => {
+  it('saves neither the settled boundary message nor its failure, and keeps other failures', () => {
+    const save = (historyProblem: string) => parsedHistoryReview(serializedHistoryReview({ ...view, historyFailure: 'older', historyProblem }, [message(0)]))!.view;
+    expect(save(EARLIER_HISTORY_NOT_FOUND)).toMatchObject({ historyFailure: null, historyProblem: '' });
+    expect(save('offline')).toMatchObject({ historyFailure: 'older', historyProblem: 'offline' });
+  });
+
   it('keeps current notice projections distinct from legacy stored older-page previews', () => {
     const notice: WorkspaceMessage = { ...message(1), role: 'error', state: 'error',
       text: 'Message saved. Refresh to check the response.\nTechnical details\nA fixture failure.' };

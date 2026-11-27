@@ -22,6 +22,7 @@ export function createNewerHistoryAction(context: Context) {
     const sessionKey = selectedRef.current;
     if (!sessionKey || client.status !== 'connected' || !publicationAuthority.current?.isActive
       || windowMode.current !== 'older' || olderRequest.current.isActive()) return;
+    if (context.latestRecovery?.preserveReview()) context.deferredLatestRefresh.current.request(sessionKey);
     const selectionRevision = historySelectionRevision.current;
     const requestRevision = ++latestRequestRevision.current;
     const activityRevision = publicationAuthority.current.capture();

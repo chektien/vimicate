@@ -20,6 +20,7 @@ vi.mock('./useTranscriptViewport', () => ({ useTranscriptViewport: () => ({ list
   retireUnchangedOlderHistoryAnchor: () => undefined, onOlderHistoryLayoutCommit: () => undefined }) }));
 vi.mock('../../modules/vimicate-diagnostics', () => ({ recordViewportDiagnostic: () => undefined }));
 vi.mock('./GatewayImage', () => ({ GatewayImage: () => null }));
+vi.mock('./TranscriptArtifactFileCard', () => ({ TranscriptArtifactFileCard: () => null }));
 vi.mock('./TranscriptMarkdownLine', () => ({ TranscriptMarkdownLine: ({ line }: { line: { source: string } }) => <span>{line.source}</span> }));
 import { TranscriptPane } from './TranscriptPane';
 import { transcriptChronology } from './transcriptChronology';

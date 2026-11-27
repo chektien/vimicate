@@ -45,7 +45,7 @@ function setup() {
   const client = {
     status: 'connected',
     providerUsage: vi.fn(() => {
-      const request = deferred(); requests.push(request); return request.promise;
+      const request = deferred(); requests.push(request); return request.promise.then(payload => ({ payload, billing: null }));
     }),
   };
   let status = 'connected';

@@ -1,6 +1,7 @@
-// Test-only lifecycle owner. Cold native capture is not archive read latency.
+// Test-only lifecycle owner. Cold native setup/capture is not operation latency.
 export function awaitArchiveFixture(child, {
-  label, startupMs, operationMs = 30_000, closedEvent, stop,
+  label, startupMs, operationMs = 30_000, readinessType = 'archive-reader-ready',
+  operationLabel = 'paging/disposal', closedEvent, stop,
 }) {
   return new Promise((resolve, reject) => {
     let phase = 'initialization';
@@ -33,11 +34,11 @@ export function awaitArchiveFixture(child, {
     const out = data => append('stdout', data);
     const err = data => append('stderr', data);
     const message = value => {
-      if (failure || value?.type !== 'archive-reader-ready') return;
+      if (failure || value?.type !== readinessType) return;
       if (ready) return fail(new Error(`${label} duplicate reader readiness`));
       ready = true;
       initialized = performance.now();
-      phase = 'paging/disposal';
+      phase = operationLabel;
       arm(operationMs);
     };
     const error = value => fail(value);
@@ -52,8 +53,15 @@ export function awaitArchiveFixture(child, {
       child.stdout?.off('data', out);
       child.stderr?.off('data', err);
       if (failure || code !== 0 || signal || !ready) {
-        reject(new Error(`${failure?.message ?? `${label} exited before successful completion (${code}, ${signal ?? 'no signal'}, ready=${ready})`}\n${stderr}`, { cause: failure }));
-      } else resolve({ stdout, stderr, initializationMs: initialized - started,
+        const error = new Error(`${failure?.message ?? `${label} exited before successful completion (${code}, ${signal ?? 'no signal'}, ready=${ready})`}
+${stderr}`, { cause: failure });
+        // A native nonzero exit can prove a broken control only after readiness.
+        // Timeouts, duplicate readiness and other lifecycle faults never become
+        // that expected native error, even if an exit-code race also reports 1.
+        Object.assign(error, { code: failure || !ready ? undefined : code,
+          nativeExitCode: code, signal, stdout, stderr, ready, phase });
+        reject(error);
+      } else resolve({ stdout, stderr, code, signal, initializationMs: initialized - started,
         operationMs: performance.now() - initialized });
     });
     arm(startupMs);

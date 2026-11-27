@@ -30,13 +30,26 @@ function harness() {
     status: (next: typeof status) => { status = next; }, local: () => { local = true; } };
 }
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); });
+it('reads eight remote prompts once and matches receipts by identity rather than position', async () => {
+  const test = harness(); const base = payload.pendingInputs.items[0]!;
+  const items = Array.from({ length: 8 }, (_, index) => ({ ...base, id: `item-${index}`, runId: `run-${index}`,
+    message: { ...base.message, idempotencyKey: `run-${index}` } }));
+  const rows = messagesFromPayload({ ...payload, pendingInputs: { total: items.length, items } });
+  expect(rows).toHaveLength(8); test.messages(rows); await test.render();
+  test.client.request.mockResolvedValue({ ...payload, pendingInputs: { total: 0, items: [] },
+    inputReceipts: [...items].reverse().map(item => ({ runId: item.runId, state: 'consumed', consumedByEventId: item.id })) });
+  await act(async () => test.value().refresh());
+  expect(test.client.request).toHaveBeenCalledExactlyOnceWith('chat.history', { sessionKey: 'route', inputRunIds: rows.map(row => row.inputReceiptRunId), limit: 1 }, undefined, 'queue');
+  for (const row of rows) expect(test.value().view(row)?.state).toBe('consumed');
+  await test.unmount();
+});
 it('shows exact server custody without a local preparation or predecessor and only reads history', async () => {
   const test = harness(); await test.render();
   expect(test.value().view(test.row())).toMatchObject({ readOnly: true, state: 'unknown', canCancel: false, canRunNow: false });
   await act(async () => test.value().refresh());
   expect(test.value().view(test.row())).toMatchObject({ state: 'queued', runId: 'receipt', sessionId: generation });
   expect(test.value().view(test.row())?.predecessorRunId).toBeUndefined();
-  expect(test.client.request).toHaveBeenCalledExactlyOnceWith('chat.history', { sessionKey: 'route', inputRunIds: ['receipt'], limit: 1 });
+  expect(test.client.request).toHaveBeenCalledExactlyOnceWith('chat.history', { sessionKey: 'route', inputRunIds: ['receipt'], limit: 1 }, undefined, 'queue');
   test.client.request.mockResolvedValue(receipt('consumed')); await act(async () => test.value().refresh());
   expect(test.value().view(test.row())?.state).toBe('consumed');
   await test.unmount();
@@ -145,4 +158,78 @@ it('rejects foreign or malformed custody at the raw pending-input boundary', () 
   }
   expect(messagesFromPayload({ ...payload, pendingInputs: { items: [{ ...item, runId: undefined,
     message: { ...item.message, __openclaw: { runId: 'running-task' } } }] } })).toEqual([]);
+});
+const pickedUp = () => ({ ...payload, pendingInputs: { items: [], total: 0 }, inputReceipts: [] });
+it('resolves the server queue notice after the Gateway drops picked-up custody, then stops polling it', async () => {
+  const test = harness(); await test.render();
+  await act(async () => test.value().refresh());
+  expect(test.value().view(test.row())?.state).toBe('queued');
+  test.client.request.mockResolvedValue(pickedUp());
+  await act(async () => test.value().refresh());
+  expect(test.value().view(test.row())).toMatchObject({ state: 'released', readOnly: true, canCancel: false, canRunNow: false });
+  const reads = test.client.request.mock.calls.length;
+  await act(async () => test.value().refresh()); await act(async () => test.value().refresh(true));
+  expect(test.client.request).toHaveBeenCalledTimes(reads);
+  expect(test.value().view(test.row())?.detail).toBeUndefined();
+  await test.unmount();
+});
+it('answers Check status with a visible outcome while background polling stays quiet', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 15, 17, 52, 30));
+  try {
+    const test = harness(); await test.render();
+    await act(async () => test.value().refresh());
+    expect(test.value().view(test.row())).toMatchObject({ state: 'queued', busy: false });
+    expect(test.value().view(test.row())?.detail).toBeUndefined();
+    await act(async () => test.value().refresh(true));
+    expect(test.value().view(test.row())).toMatchObject({ state: 'queued', busy: false, detail: 'Still waiting in the server queue. Checked at 17:52.' });
+    test.client.request.mockRejectedValueOnce(new Error('chat.history timed out'));
+    await act(async () => test.value().refresh(true));
+    expect(test.value().view(test.row())).toMatchObject({ state: 'unknown', detail: 'Status check failed. The message has not been resent. Try again in a moment.' });
+    test.client.request.mockResolvedValue({ ...payload, inputReceipts: [] });
+    await act(async () => test.value().refresh(true));
+    expect(test.value().view(test.row())?.detail).toBe('Status is still unconfirmed. Checked at 17:52.');
+    await test.unmount();
+  } finally { vi.useRealTimers(); }
+});
+it('answers a check requested during a background read from a read that starts afterwards', async () => {
+  const test = harness(); await test.render();
+  let resolve!: (value: unknown) => void;
+  test.client.request.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  let background!: Promise<void>; await act(async () => { background = test.value().refresh(); });
+  expect(test.value().view(test.row())?.busy).toBe(false);
+  await act(async () => test.value().refresh(true));
+  expect(test.value().view(test.row())?.busy).toBe(true);
+  test.client.request.mockResolvedValueOnce(pickedUp()).mockResolvedValueOnce(pickedUp());
+  await act(async () => { resolve(receipt()); await background; });
+  expect(test.client.request).toHaveBeenCalledTimes(3);
+  expect(test.value().view(test.row())).toMatchObject({ state: 'released', busy: false });
+  await test.unmount();
+});
+it('never gives a row that arrives after a check that check\'s outcome', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 15, 17, 52, 30));
+  try {
+    const test = harness(); await test.render();
+    test.value().view(test.row());
+    await act(async () => test.value().refresh(true));
+    expect(test.value().view(test.row())?.detail).toBe('Still waiting in the server queue. Checked at 17:52.');
+    vi.setSystemTime(new Date(2026, 10, 15, 17, 53, 0));
+    const later = messagesFromPayload({ ...payload, pendingInputs: { total: 1, items: [
+      { id: 'later-item', runId: 'later', state: 'queued', queued: true, acceptedAt: 2000, message: { role: 'user', content: 'One more thing', idempotencyKey: 'later' } },
+    ] } })[0]!;
+    test.messages([test.row(), later]); await test.render();
+    expect(test.value().view(later)).toMatchObject({ busy: false });
+    expect(test.value().view(later)?.detail).toBeUndefined();
+    await test.unmount();
+  } finally { vi.useRealTimers(); }
+});
+it('explains a requested check that had nothing to read instead of silently clearing', async () => {
+  const test = harness(); await test.render();
+  await act(async () => test.value().refresh());
+  // The rendered row can be absent from the latest rows the owner reads.
+  test.value().view(test.row()); // The reader taps a row that is already presented.
+  test.messages([]); await test.render();
+  await act(async () => test.value().refresh(true));
+  test.messages(messagesFromPayload(payload)); await test.render();
+  expect(test.value().view(test.row())).toMatchObject({ state: 'unknown', detail: 'Status could not be checked from here. The message has not been resent.' });
+  await test.unmount();
 });

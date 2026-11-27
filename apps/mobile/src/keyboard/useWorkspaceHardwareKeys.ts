@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { HardwareKeyEvent } from '../../modules/vimicate-editor';
 import type { WorkspaceFocus } from '../workspace/focusRouting';
+import { noteStallActivity } from '../diagnostics/stallRecorder';
 import { isWorkspaceNavigationKey, shouldAcceptSynthesizedRepeat } from './workspaceRepeatPolicy';
 
-type KeyContext = { pane: WorkspaceFocus | 'files'; pending: string; commandLineActive: boolean; scope: string };
+type KeyContext = { pane: WorkspaceFocus | 'files' | 'notice'; pending: string; commandLineActive: boolean; scope: string };
 
 /** Coalesces held motions only while the same pane/session still owns them. */
 export function useWorkspaceHardwareKeys(dispatch: (event: HardwareKeyEvent) => void, context: () => KeyContext, owner: string) {
@@ -27,6 +28,7 @@ export function useWorkspaceHardwareKeys(dispatch: (event: HardwareKeyEvent) => 
   const onHardwareKey = useCallback((event: HardwareKeyEvent) => {
     if (!active.current) return;
     const current = callbacks.current.context();
+    noteStallActivity(`key ${current.pane}`);
     if (!shouldAcceptSynthesizedRepeat(event, current.pane, current.pending, current.commandLineActive)) return;
     if (!event.isRepeat || !isWorkspaceNavigationKey(event) || current.commandLineActive) {
       callbacks.current.dispatch(event);

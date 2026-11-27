@@ -6,12 +6,14 @@ import { reconcileMessageToolProgress, retainingMessageToolProgress } from '../w
 import { sharedNarrationDisplayOrder } from '../workspace/historyDisplayOrder';
 import { coalesceTranscriptIdentities, convergedTranscriptRepresentation, retainingAbsorbedLiveIdentity, transcriptPublicationIdentity } from './transcriptIdentityWall';
 import { pruneUnownedRestoredLiveRows } from './transcriptChronology';
-import { correlateLiveAssistantsToCanonicalTurns, embeddedTimestampMilliseconds, liveAssistantHistoryPlacement, richerLiveAssistant, sameRunAssistant } from './liveAssistantHistoryPlacement';
+import { correlateAcceptedRequestFinals, correlateLiveAssistantsToCanonicalTurns, embeddedTimestampMilliseconds, liveAssistantHistoryPlacement, richerLiveAssistant, sameRunAssistant } from './liveAssistantHistoryPlacement';
 import { reconcileCompletePendingInputSnapshot, type PendingInputSnapshotReconciliation } from './pendingInputSnapshot';
 import { provenClaudeNativeLive, reconcileClaudeNativeLive } from './claudeNativeLiveConvergence';
 import { assistantTextIsGatewayIncomplete } from './messageCompleteness';
 import { retainedHistoryRecords } from './retainedHistoryRecords';
 import { reconcileRunFailureNotices } from './runFailureConvergence';
+import { withoutCoveredSilencedFinals } from './silencedFinalConvergence';
+import { withoutAmbiguousAcceptedAliases } from './acceptedRequestFinal';
 import { insertAtPreviousPublicationPosition, livePublicationFollowsRunText, previousPublicationIndex, sameMeaning, sameSubmissionIdentity } from './publicationAnchors';
 
 export type HistoryCursor = {
@@ -54,17 +56,13 @@ export function mergeLatestHistory(latest: WorkspaceMessage[], current: Workspac
   const structuredLiveCandidates = current.filter((message) => message.source === 'live' && message.sessionKey === sessionKey && message.role !== 'assistant');
   const liveAssistants = current.filter((message) => message.source === 'live' && message.sessionKey === sessionKey && message.role === 'assistant');
   const livePlacements = new Map<WorkspaceMessage, WorkspaceMessage>();
-  const canonicalHistory = authoritativeHistoryChronology(
+  const canonicalHistory = withoutAmbiguousAcceptedAliases(authoritativeHistoryChronology(
     [...retainedHistoryRecords(earlier, presentedLatest), ...presentedLatest].filter((message) => !richerLiveAssistant(message, liveAssistants, livePlacements)),
     (message) => message.source === 'history',
-  );
+  ));
   const savedToolResults = savedToolResultIndex(canonicalHistory);
-  // Live agent events collapse one tool execution into one row, while Codex
-  // history persists the same execution as separate call/result rows. Once
-  // the durable result exists, retaining the live aggregate duplicates every
-  // completed tool and turns one terminal refresh into a large overlapping
-  // list mutation. Both projections expose the exact tool-call id; reconcile
-  // only that explicit identity and keep unmatched/streaming live detail.
+  // Codex saves separate call/result rows for a live aggregate. Only an exact
+  // tool-call identity settles that aggregate; unmatched live detail stays.
   const structuredLive = structuredLiveCandidates.filter((message) => !savedToolResults.settles(message));
   // A refresh can re-derive a Claude run's footer from its live answer; that
   // projection is still the proof the run completed.
@@ -81,16 +79,9 @@ export function mergeLatestHistory(latest: WorkspaceMessage[], current: Workspac
     return contentIsRepresented && runIdentityIsRepresented;
   }));
   const withLocalPrompts = insertLocalPromptsAtPublishedPositions(correlated.messages, local, current, localReconciliation.replacements);
-  // Gateway history does not currently expose runId on canonical assistant
-  // rows. Converge the live assistant into its durable history position first
-  // so lifecycle/tool detail can anchor to the final turn after a reload.
-  // An unmatched live assistant is not necessarily the newest row. Canonical
-  // protocol cleanup, truncation recovery, or a missing run identity can make
-  // the same older answer unsafe to coalesce by text. Appending every such row
-  // after the canonical page moved that older answer below a later completed
-  // turn on refresh. Prefer its authoritative embedded timestamp so this pass
-  // also repairs caches already corrupted by an older app version; only fall
-  // back to its prior publication slot when no comparable timestamp exists.
+  // Missing canonical run IDs can leave older live answers unmatched. Place
+  // them by authoritative timestamp, or prior slot if none, before anchoring
+  // lifecycle/tool detail. Appending them would reorder completed turns.
   const withLiveAssistants = insertLiveAssistantsAtChronologicalPositions(
     withLocalPrompts,
     assistantLive,
@@ -98,7 +89,7 @@ export function mergeLatestHistory(latest: WorkspaceMessage[], current: Workspac
     localReconciliation.replacements,
     presentedLatest,
   );
-  return reconcileClaudeNativeLive(sharedNarrationDisplayOrder(deduplicated(insertLiveDetailAtRunFinals(withLiveAssistants.map(row => livePlacements.get(row) ?? row), structuredLive, current, localReconciliation.replacements))), claudeMatches);
+  return withoutCoveredSilencedFinals(reconcileClaudeNativeLive(sharedNarrationDisplayOrder(deduplicated(insertLiveDetailAtRunFinals(withLiveAssistants.map(row => livePlacements.get(row) ?? row), structuredLive, current, localReconciliation.replacements))), claudeMatches));
 }
 
 /** A fresh history page can still carry a Gateway display cap after message.get succeeded. */
@@ -130,10 +121,14 @@ export function mergeOlderHistory(older: WorkspaceMessage[], current: WorkspaceM
   });
   const retained = retainedHistoryRecords(current.filter(row => row.source === 'history'), fresh);
   const retainedSet = new Set(retained);
-  return reconcileClaudeNativeLive(authoritativeHistoryChronology(
+  const merged = withoutAmbiguousAcceptedAliases(authoritativeHistoryChronology(
     deduplicated([...fresh, ...current.filter(row => row.source !== 'history' || retainedSet.has(row))].filter((message) => !isSyntheticHistoryCompletion(message))),
     (message) => message.source === 'history',
   ));
+  // Older paging may restore an orphan's exact saved proof. Do not run the
+  // broader display-adjacency fallback or mutate the separate latest tail.
+  const correlated = correlateAcceptedRequestFinals(merged, merged.filter(row => row.source === 'live'));
+  return reconcileClaudeNativeLive(correlated.messages.filter(row => !correlated.consumed.has(row)));
 }
 
 function deduplicated(messages: WorkspaceMessage[]) {
@@ -189,6 +184,11 @@ function reconcileLatestLocalRows(latest: WorkspaceMessage[], durable: Workspace
       // colon-command spelling from an earlier local convergence. Preserve
       // that presentation while the newest Gateway row refreshes metadata.
       const refreshed = convergedTranscriptRepresentation(message, published);
+      // Authored spelling may survive, but explicitly refreshed saved lineage
+      // must win over the cached receipt used to prove a live-final alias.
+      for (const key of ['runId', 'transcriptSessionId', 'inputReceiptRunId', 'inputAcceptedAtMs'] as const) {
+        if (message[key] !== undefined) Object.assign(refreshed, { [key]: message[key] });
+      }
       if (message.stagedImagePlaceholder) refreshed.stagedImagePlaceholder = true;
       else delete refreshed.stagedImagePlaceholder;
       // The fresh page owns the submitted media snapshot. The retained copy

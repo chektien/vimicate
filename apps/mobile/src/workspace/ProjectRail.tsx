@@ -1,18 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View, type ViewToken } from 'react-native';
+import { useCommitActivity } from '../diagnostics/useCommitActivity';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewToken } from 'react-native';
 import { colors, type } from '../theme/tokens';
 import type { WorkspaceProject } from './workspaceTypes';
 import { tintForWorkspaceGroup, workspaceGroupTintMap } from './workspaceGroupTint';
-import { projectRunGlyph, projectRunLabel } from './runProjectPresentation';
+import { projectRunGlyph } from './runProjectPresentation';
 import { projectRevealPosition, shouldRevealProjectIndex, type ProjectRailVisibleRange } from './projectRailViewport';
 import { workspaceFontMetrics } from '../ui/workspaceTypography';
 import { projectHierarchyMeta, projectParentLabel } from './projectHierarchyPresentation';
-import { PROJECT_CARD_LEFT_INSET, PROJECT_RAIL_LIST_LEFT_INSET, projectCardRightInset } from '../layout/projectRailGeometry';
+import { PROJECT_RAIL_LIST_LEFT_INSET } from '../layout/projectRailGeometry';
 import { PROJECT_RAIL_HEADER_ICON_SIZES, projectSortIconColor } from './projectRailHeaderPresentation';
 import { useActiveInterval } from '../lifecycle/useActiveInterval';
-import { ProjectRunDot } from './ProjectRunDot';
+import { workspaceThreadsFolded } from './workspacePresentation';
+import { ProjectRailCard } from './ProjectRailCard';
 import { useProjectRunPulse } from './useProjectRunPulse';
-import { questionDeliveryLabel, pendingQuestionLabel } from '../questions/pendingQuestionPresentation';
 
 type ProjectRailProps = {
   projects: WorkspaceProject[];
@@ -34,8 +35,12 @@ type ProjectRailProps = {
   onClose?: (() => void) | undefined;
 };
 
+const projectKey = (project: WorkspaceProject) => project.id;
+
 export function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focused, fontScale, reflowSuppressed, sortMode, collapsedRootKeys, onToggleSort, onSelect, onToggleFold, onToggleStar, onRefresh, compactDrawer = false, visible = true, onClose }: ProjectRailProps) {
+  useCommitActivity('commit rail');
   const list = useRef<FlatList<WorkspaceProject>>(null);
+  const { fontScale: systemFontScale, scale: pixelScale } = useWindowDimensions();
   const visibleRange = useRef<ProjectRailVisibleRange>(null);
   const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(new Set());
   const pulse = useProjectRunPulse(visible && projects.some(project => visibleKeys.has(project.sessionKey) && projectRunGlyph(project.runPhase)?.tone === 'running'));
@@ -62,6 +67,40 @@ export function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focus
   useActiveInterval(() => { if (!reflowSuppressed) setClock(Date.now()); }, 30_000, true, true);
   useEffect(() => { if (!reflowSuppressed) setClock(Date.now()); }, [reflowSuppressed]);
 
+  // The shell renders on every keystroke with new closures. FlatList is pure and
+  // repaints every mounted card for a new renderItem, so its props change only
+  // with what the rail shows and reach the closures through committed actions.
+  const latestActions = { onSelect, onToggleFold, onToggleStar };
+  const actions = useRef(latestActions);
+  useLayoutEffect(() => { actions.current = latestActions; });
+  const select = useCallback((key: string) => actions.current.onSelect(key), []);
+  const toggleFold = useCallback((key: string) => actions.current.onToggleFold(key), []);
+  const toggleStar = useCallback((key: string) => actions.current.onToggleStar(key), []);
+  const onScrollToIndexFailed = useCallback(({ index, averageItemLength }: { index: number; averageItemLength: number }) => {
+    list.current?.scrollToOffset({ offset: Math.max(0, index * Math.max(34, averageItemLength)), animated: false });
+    requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 }));
+  }, []);
+  const listHeader = useMemo(() => sortMode === 'activity' ? <ActivityHeader count={projects.length} fontScale={fontScale} /> : <ManualHeader starredCount={starredRootCount} fontScale={fontScale} />, [fontScale, projects.length, sortMode, starredRootCount]);
+  const listEmpty = useMemo(() => <Text accessibilityRole="text" style={[styles.emptyProjects, workspaceFontMetrics(9, fontScale, 14)]}>~ {emptyLabel}</Text>, [emptyLabel, fontScale]);
+  const allHeaderTrails = sortMode === 'manual' && firstAllProjectIndex < 0;
+  const listFooter = useMemo(() => allHeaderTrails ? <ManualAllHeader count={allRootCount} fontScale={fontScale} /> : null, [allHeaderTrails, allRootCount, fontScale]);
+  const cursorKey = focused ? focusedKey : null;
+  // Only activity order shows ages, so a clock tick leaves manual order alone.
+  const ageClock = sortMode === 'activity' ? clock : null;
+  const renderCard = useCallback(({ item: project, index }: { item: WorkspaceProject; index: number }) => {
+    const active = project.sessionKey === activeKey;
+    const card = <ProjectRailCard project={project} index={index} sortMode={sortMode} active={active} activeFamily={active || project.sessionKey === activeRootKey}
+      cursor={project.sessionKey === cursorKey} collapsed={collapsedRootKeys.has(project.sessionKey)}
+      threadsFolded={project.kind !== 'thread' && workspaceThreadsFolded(project.sessionKey, sortMode, collapsedRootKeys)}
+      parentLabel={projectParentLabel(project, projects)} hierarchyMeta={projectHierarchyMeta(project, projects)}
+      tint={tintForWorkspaceGroup(project.group || project.projectName || project.name, groupTints)}
+      age={ageClock !== null && project.updatedAt ? relativeAge(project.updatedAt, ageClock) : ''}
+      fontScale={fontScale} systemFontScale={systemFontScale} pixelScale={pixelScale} pulse={pulse} onSelect={select} onToggleFold={toggleFold} onToggleStar={toggleStar} />;
+    return sortMode === 'manual' && index === firstAllProjectIndex
+      ? <View><ManualAllHeader count={allRootCount} fontScale={fontScale} />{card}</View>
+      : card;
+  }, [activeKey, activeRootKey, ageClock, allRootCount, collapsedRootKeys, cursorKey, firstAllProjectIndex, fontScale, groupTints, pixelScale, projects, pulse, select, sortMode, systemFontScale, toggleFold, toggleStar]);
+
   return (
     <View accessibilityLabel={`Projects pane, ${focused ? 'focused' : 'not focused'}`} style={[styles.root, compactDrawer && styles.rootCompact, focused && styles.rootFocused]}>
       <View style={styles.header}>
@@ -75,57 +114,15 @@ export function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focus
         ref={list}
         style={styles.scrollViewport}
         data={projects}
-        keyExtractor={(project) => project.id}
+        keyExtractor={projectKey}
         contentContainerStyle={styles.list}
         keyboardShouldPersistTaps="always"
         onViewableItemsChanged={onViewableItemsChanged}
-        onScrollToIndexFailed={({ index, averageItemLength }) => {
-          list.current?.scrollToOffset({ offset: Math.max(0, index * Math.max(34, averageItemLength)), animated: false });
-          requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 }));
-        }}
-        ListHeaderComponent={sortMode === 'activity' ? <ActivityHeader count={projects.length} fontScale={fontScale} /> : <ManualHeader starredCount={starredRootCount} fontScale={fontScale} />}
-        ListEmptyComponent={<Text accessibilityRole="text" style={[styles.emptyProjects, workspaceFontMetrics(9, fontScale, 14)]}>~ {emptyLabel}</Text>}
-        ListFooterComponent={sortMode === 'manual' && firstAllProjectIndex < 0 ? <ManualAllHeader count={allRootCount} fontScale={fontScale} /> : null}
-        renderItem={({ item: project, index }) => {
-          const active = project.sessionKey === activeKey;
-          const cursor = focused && project.sessionKey === focusedKey;
-          const parentLabel = projectParentLabel(project, projects);
-          const questionLabel = pendingQuestionLabel(project);
-          const deliveryLabel = questionDeliveryLabel(project);
-          const card = (
-            <View style={[styles.row, sortMode === 'manual' && project.kind === 'thread' && styles.threadRow, active && styles.rowActive, cursor && styles.rowCursor]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={`${project.name}, ${parentLabel ? `thread in ${parentLabel}` : 'project'}, ${projectRunLabel(project.runPhase)}${!projectRunGlyph(project.runPhase) && project.unread ? ', unread output' : ''}${questionLabel ? `, ${questionLabel}` : ''}${deliveryLabel ? `, ${deliveryLabel}` : ''}`}
-                onPress={() => onSelect(project.sessionKey)}
-                style={[styles.rowSelect, { paddingRight: projectCardRightInset(project.kind === 'thread') }, sortMode === 'manual' && project.kind === 'thread' && styles.threadRowSelect]}
-              >
-                <Text numberOfLines={1} style={[styles.ordinal, workspaceFontMetrics(10, fontScale), { minWidth: 18 * fontScale }, cursor && styles.cursorText]}>{index + 1}</Text>
-                {sortMode === 'manual' && project.kind !== 'thread' && project.threadCount > 1 ? <Pressable accessibilityRole="button" accessibilityLabel={`${collapsedRootKeys.has(project.sessionKey) ? 'Expand' : 'Collapse'} ${project.name} threads`} hitSlop={8} onPress={(event) => { event.stopPropagation(); onToggleFold(project.sessionKey); }}><Text style={[styles.disclosure, workspaceFontMetrics(11, fontScale), cursor && styles.cursorMuted]}>{collapsedRootKeys.has(project.sessionKey) ? '›' : '⌄'}</Text></Pressable> : <Text style={[styles.disclosure, workspaceFontMetrics(11, fontScale), project.kind === 'thread' && styles.threadDisclosure, cursor && styles.cursorMuted]}>{project.kind === 'thread' ? sortMode === 'activity' ? '↳' : '└' : active || project.sessionKey === activeRootKey ? '⌄' : '›'}</Text>}
-                <View style={[styles.rowBody, project.kind !== 'thread' && styles.rootRowBody]}>
-                  <View style={styles.nameLine}>
-                    <Text numberOfLines={1} style={[styles.name, workspaceFontMetrics(11, fontScale), project.kind === 'thread' && styles.threadName, cursor && styles.cursorText]}>{project.name.toLowerCase()}</Text>
-                    <ProjectRunDot project={project} opacity={pulse} />
-                    {project.questionDelivery?.failed ? <Text accessible={false} style={[styles.questionGlyph, workspaceFontMetrics(type.sizeSm, fontScale)]}>!</Text> : null}
-                    {questionLabel ? <Text accessible={false} style={[styles.questionGlyph, workspaceFontMetrics(type.sizeSm, fontScale), cursor && styles.cursorText]}>{'↩\uFE0E'}</Text> : null}
-                  </View>
-                  {project.path && !project.path.endsWith(project.name) && sortMode === 'manual' ? <Text numberOfLines={1} style={[styles.detail, workspaceFontMetrics(8, fontScale), cursor && styles.cursorMuted]}>{project.path}</Text> : null}
-                  <View style={styles.metaLine}>
-                    {sortMode === 'activity' || project.group ? <Text style={[styles.groupPill, workspaceFontMetrics(7.5, fontScale), groupPillStyle(project.group || project.projectName || project.name, groupTints), cursor && styles.groupPillCursor]}>{(project.group || project.projectName || project.name).toLowerCase()}</Text> : null}
-                    <Text numberOfLines={1} style={[styles.meta, workspaceFontMetrics(8, fontScale), cursor && styles.cursorMuted]}>{parentLabel ? projectHierarchyMeta(project, projects) : sortMode === 'activity' ? 'root' : `${project.threadCount} thread${project.threadCount === 1 ? '' : 's'}`}</Text>
-                    <View style={styles.metaSpacer} />
-                    {sortMode === 'activity' && project.updatedAt ? <Text style={[styles.age, workspaceFontMetrics(8, fontScale), cursor && styles.cursorMuted]}>{relativeAge(project.updatedAt, clock)}</Text> : null}
-                  </View>
-                </View>
-              </Pressable>
-              {project.kind !== 'thread' ? <Pressable accessibilityRole="button" accessibilityLabel={`${project.starred ? 'Unstar' : 'Star'} ${project.name}`} hitSlop={5} style={styles.starButton} onPress={() => onToggleStar(project.sessionKey)}><Text style={[styles.star, workspaceFontMetrics(15, fontScale, 20), cursor && styles.cursorMuted]}>{project.starred ? '★' : '☆'}</Text></Pressable> : null}
-            </View>
-          );
-          return sortMode === 'manual' && index === firstAllProjectIndex
-            ? <View><ManualAllHeader count={allRootCount} fontScale={fontScale} />{card}</View>
-            : card;
-        }}
+        onScrollToIndexFailed={onScrollToIndexFailed}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ListFooterComponent={listFooter}
+        renderItem={renderCard}
       />
       {!focused ? <View pointerEvents="none" style={styles.dim} /> : null}
     </View>
@@ -152,24 +149,23 @@ function relativeAge(timestamp: number, now: number) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
-function groupPillStyle(group: string, tints: ReadonlyMap<string, string>) {
-  const tint = tintForWorkspaceGroup(group, tints);
-  return { color: tint, borderColor: `${tint}73`, backgroundColor: `${tint}2e` };
-}
-
 const styles = StyleSheet.create({
-  questionGlyph: { flexShrink: 0, marginLeft: 4, color: colors.purple, fontFamily: type.mono, fontWeight: '800', textAlign: 'center' },
-  root: { flex: 1, width: '100%', minHeight: 0, overflow: 'hidden', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, minWidth: 0 }, rootFocused: { borderWidth: 2, borderColor: colors.activeAccent },
+  root: { flex: 1, width: '100%', minHeight: 0, overflow: 'hidden', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, minWidth: 0 },
+  rootFocused: { borderWidth: 2, borderColor: colors.activeAccent },
   rootCompact: { width: '100%', height: '100%' },
   header: { minHeight: 42, paddingLeft: 6, paddingRight: 7, flexDirection: 'row', alignItems: 'center', gap: 3 },
-  heading: { color: colors.ink, fontFamily: type.mono, fontSize: 12, fontWeight: '700', flex: 1 }, close: { color: colors.ink, fontWeight: '700' },
+  heading: { color: colors.ink, fontFamily: type.mono, fontSize: 12, fontWeight: '700', flex: 1 },
+  close: { color: colors.ink, fontWeight: '700' },
   headerAction: { minWidth: 34, minHeight: 34, alignItems: 'center', justifyContent: 'center' },
   headerActionGlyph: { color: colors.inkMuted, fontFamily: type.mono, fontSize: 15, lineHeight: 21, textAlign: 'center' },
-  scrollViewport: { flex: 1, minHeight: 0, overflow: 'hidden' }, list: { paddingLeft: PROJECT_RAIL_LIST_LEFT_INSET, paddingRight: 6, paddingBottom: 8 }, section: { height: 29, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2 }, activityHeader: { height: 31, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2 }, activityTitle: { flex: 1, color: colors.activeAccent, fontFamily: type.mono, fontSize: 11, fontWeight: '800' }, sectionTitle: { flex: 1, color: colors.faint, fontFamily: type.mono, fontSize: 11, fontWeight: '700' }, sectionCount: { color: colors.faint, fontFamily: type.mono, fontSize: 9, fontWeight: '700' }, emptyStarred: { color: colors.faint, fontFamily: type.mono, fontSize: 9, lineHeight: 13, paddingLeft: 3, paddingRight: 5, paddingBottom: 6 },
-  row: { minHeight: 46, overflow: 'hidden', flexDirection: 'row', alignItems: 'stretch', marginBottom: 4, borderWidth: 1, borderColor: colors.border, borderRadius: 5, backgroundColor: '#242525' }, rowActive: { borderColor: colors.yellow, backgroundColor: colors.canvas }, rowCursor: { borderWidth: 2, borderColor: colors.activeAccent, backgroundColor: colors.activeAccent },
+  scrollViewport: { flex: 1, minHeight: 0, overflow: 'hidden' },
+  list: { paddingLeft: PROJECT_RAIL_LIST_LEFT_INSET, paddingRight: 6, paddingBottom: 8 },
+  section: { height: 29, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2 },
+  activityHeader: { height: 31, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2 },
+  activityTitle: { flex: 1, color: colors.activeAccent, fontFamily: type.mono, fontSize: 11, fontWeight: '800' },
+  sectionTitle: { flex: 1, color: colors.faint, fontFamily: type.mono, fontSize: 11, fontWeight: '700' },
+  sectionCount: { color: colors.faint, fontFamily: type.mono, fontSize: 9, fontWeight: '700' },
+  emptyStarred: { color: colors.faint, fontFamily: type.mono, fontSize: 9, lineHeight: 13, paddingLeft: 3, paddingRight: 5, paddingBottom: 6 },
   emptyProjects: { color: colors.faint, fontFamily: type.mono, fontSize: 9, lineHeight: 14, paddingHorizontal: 3, paddingTop: 5 },
-  threadRow: { minHeight: 32, marginLeft: 12, backgroundColor: colors.canvas }, threadDisclosure: { color: colors.borderStrong }, threadName: { fontSize: 11, fontWeight: '600' },
-  rowSelect: { flex: 1, minWidth: 0, overflow: 'hidden', flexDirection: 'row', alignItems: 'flex-start', paddingLeft: PROJECT_CARD_LEFT_INSET, paddingVertical: 7 }, threadRowSelect: { paddingVertical: 4 }, ordinal: { flexShrink: 0, paddingTop: 1, color: colors.faint, fontFamily: type.mono, fontSize: 10, fontWeight: '700', textAlign: 'right' }, disclosure: { width: 14, color: colors.faint, fontFamily: type.mono, fontSize: 11, textAlign: 'center' }, rowBody: { flex: 1, minWidth: 0, overflow: 'hidden' }, rootRowBody: { paddingRight: 30 },
-  nameLine: { flexDirection: 'row', alignItems: 'center', minWidth: 0, overflow: 'hidden' }, name: { flex: 1, minWidth: 0, color: colors.ink, fontFamily: type.mono, fontSize: 11, fontWeight: '700' }, cursorText: { color: colors.canvas }, cursorMuted: { color: '#353733' }, starButton: { position: 'absolute', right: 1, top: 1, width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }, star: { color: colors.orange, fontFamily: type.mono, fontSize: 15, lineHeight: 20, textAlign: 'center' }, detail: { flexShrink: 1, minWidth: 0, color: colors.inkMuted, fontFamily: type.mono, fontSize: 8, marginTop: 2 }, metaLine: { minHeight: 13, minWidth: 0, overflow: 'hidden', marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 5 }, metaSpacer: { flex: 1, minWidth: 0 }, groupPill: { maxWidth: 74, flexShrink: 1, overflow: 'hidden', paddingHorizontal: 5, borderWidth: 1, borderRadius: 7, fontFamily: type.mono, fontSize: 7.5, fontWeight: '700' }, groupPillCursor: { color: colors.canvas, borderColor: colors.canvas, backgroundColor: colors.activeAccent }, meta: { flexShrink: 1, minWidth: 0, color: colors.yellow, fontFamily: type.mono, fontSize: 8, fontWeight: '700' }, age: { flexShrink: 0, color: colors.faint, fontFamily: type.mono, fontSize: 8, fontWeight: '700' },
   dim: { position: 'absolute', inset: 0, backgroundColor: 'rgba(29,32,33,0.18)' },
 });

@@ -233,3 +233,23 @@ it('reconciles a forward-trimmed review before paging older and keeps G on its o
   expect(history.mock.calls[beforeOlder]?.[2]).toBe(80);
   assertContiguous();
 }, 15_000); // Twenty-six mounted page transitions, not a latency benchmark.
+
+it.each(['suspend', 'switch', 'generation', 'unmount'] as const)('cancels pending latest recovery on real-owner %s', async reason => {
+  vi.useFakeTimers();
+  try {
+    const history = vi.fn().mockRejectedValue(new Error('history timeout'));
+    const client = { status: 'connected', history, followSession: async () => {}, decorateMessages: (rows: WorkspaceMessage[]) => rows } as unknown as OpenClawClient;
+    await mount(client);
+    await act(async () => { owner.resetHistory(project, null); await owner.loadHistory(key); });
+    expect(owner.latestHistoryRecovery.snapshot()).not.toBeNull();
+    await act(async () => {
+      if (reason === 'suspend') owner.suspendHistoryPublication();
+      if (reason === 'switch') { selected.current = 'other'; owner.resetHistory({ ...project, sessionKey: 'other' }, null); }
+      if (reason === 'generation') owner.configureArchive({ ...project, sessionId: '00000000-0000-4000-8000-000000000001', sessionStartedAtMs: 100 }, null);
+      if (reason === 'unmount') root.unmount();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(owner.latestHistoryRecovery.snapshot()).toBeNull();
+  } finally { vi.useRealTimers(); }
+});

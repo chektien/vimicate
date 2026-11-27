@@ -5,7 +5,7 @@ import { explicitSessionActivityTimestamp, sessionActivityTimestamp } from './se
 import { isHiddenWorkspaceSession } from './workspaceSessionVisibility';
 import { arrayAt, stringAt, numberAt, isRecord } from './workspacePayloadFields';
 export { semanticWorkspaceRole, workspaceRole } from './workspaceRole';
-export type WorkspaceRunPhase = 'submitting' | 'accepted' | 'running' | 'waiting' | 'needs-user' | 'completed' | 'failed' | 'uncertain';
+export type WorkspaceRunPhase = 'submitting' | 'accepted' | 'running' | 'waiting' | 'needs-user' | 'completed' | 'failed' | 'background-failed' | 'uncertain';
 export type WorkspaceProject = {
   id: string;
   sessionKey: string;
@@ -23,8 +23,8 @@ export type WorkspaceProject = {
   rootSessionKey?: string;
   projectName?: string;
   unread?: boolean;
-  /** Derived broker/observed-async presentation, never persisted or run authority. */
-  questionDelivery?: { sending: number; unconfirmed: number; failed: number; threads: number };
+  /** Derived broker/observed-async presentation, never persisted or run authority. `threads` counts child threads per state. */
+  questionDelivery?: Record<'own' | 'total' | 'threads', { sending: number; unconfirmed: number; failed: number }>;
   pendingQuestions?: { own: number; total: number; threads: number };
   markedUnreadAt?: number;
   modelProvider?: string;
@@ -58,10 +58,11 @@ export type WorkspaceMessage = TranscriptMessageMetadata & {
   cachedNotice?: true;
   /** Ephemeral original Gateway chat envelope before item-preamble convergence. */
   chatCumulativeText?: string;
+  controlSilenced?: true; // Ephemeral: terminal text ended in a stripped control sentinel.
   /** Ephemeral exact terminal reply from the run lifecycle, not chat's aggregate. */
   terminalReplyText?: string;
   /** One proven terminal live identity absorbed by this canonical assistant. */
-  absorbedLiveIdentity?: { messageId: string; runId: string };
+  absorbedLiveIdentity?: { messageId: string; runId: string; canonicalRunId?: string; transcriptSessionId?: string };
   /** Ephemeral bounded-window omission, never a canonical record. */
   historyOmission?: { promptMessageId?: string; firstTailMessageId: string };
   toolGroup?: { count: number; lastMessageId: string }; // Ephemeral display header, never canonical.

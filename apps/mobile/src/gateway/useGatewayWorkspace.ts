@@ -7,7 +7,7 @@ import * as SecureStore from 'expo-secure-store';
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { saveValue, setWorkspacePersistenceActive } from '../storage/workspaceStore';
-import { applyStarOverrides, updatedStarOverrides, type StarOverrides } from '../workspace/workspacePresentation';
+import type { StarOverrides } from '../workspace/workspacePresentation';
 import { offlineProjects, startupMessages, type WorkspaceMessage, type WorkspaceProject } from '../workspace/workspaceTypes';
 import { OpenClawClient, type GatewayStatus } from './OpenClawClient';
 import { pendingApprovalMessages, projectRegisteredGatewayEvent, upsertLiveMessage } from './gatewayEventProjection';
@@ -40,13 +40,13 @@ import { PendingFinalAnswerRegistry } from './pendingFinalAnswerRegistry';
 import { useGatewayApprovalDecision } from './useGatewayApprovalDecision';
 import { useGatewayMessageRecovery } from './useGatewayMessageRecovery';
 import { useGatewayFinalAnswerRecovery } from './useGatewayFinalAnswerRecovery';
-import { useProviderUsage } from './useProviderUsage';
+import { useProviderUsage } from './useProviderUsage'; import { useHostHealth } from './useHostHealth'; import { useGatewayStarToggle } from './useGatewayStarToggle';
 import { resetLocalDeviceIdentityIfSimulator } from './deviceIdentity';
 import { sessionOwnsDetailPublication } from './sessionPublicationOwnership';
 import { guardedBackgroundTaskDetail, launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
 import { scheduleSharedNarrationRefresh } from './sharedNarrationLiveRefresh';
-import { gatewayFrameHasSilentAssistant } from './gatewaySilentTerminal';
-import { ACTIVE_RUNS_KEY, LEGACY_LAB_PROFILE_KEY, PENDING_FINAL_ANSWERS_KEY, PROFILE_KEY, SELECTED_SESSION_KEY, STARRED_SESSION_KEYS, WORKSPACE_ACTIVITY_KEY, WORKSPACE_ATTENTION_KEY } from './gatewayWorkspaceStorageKeys';
+import { gatewayFrameEndedWithoutReply, gatewayFrameHasSilentAssistant } from './gatewaySilentTerminal';
+import { ACTIVE_RUNS_KEY, LEGACY_LAB_PROFILE_KEY, PENDING_FINAL_ANSWERS_KEY, PROFILE_KEY, SELECTED_SESSION_KEY, WORKSPACE_ACTIVITY_KEY, WORKSPACE_ATTENTION_KEY } from './gatewayWorkspaceStorageKeys';
 import { acknowledgeSelectedSessionRead } from './sessionReadAcknowledgement';
 import { useSelectedSessionRunTruth } from './useSelectedSessionRunTruth';
 import { useTranscriptRunTruth } from './useTranscriptRunTruth';
@@ -90,18 +90,20 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
   const selectedProjectIDRef = useRef('');
   const [profile, setProfile] = useState<GatewayProfile | null>(null);
   const [status, setStatus] = useState<GatewayStatus>('idle');
-  const providerUsage = useProviderUsage(client, profile, status, scenePublicationAuthority); const [detail, setDetail] = useState('offline');
+  const [detail, setDetail] = useState('offline');
   const [projects, setProjects] = useState<WorkspaceProject[]>(offlineProjects); const [projectsReady, setProjectsReady] = useState(false);
   const projectsRef = useRef(projects); projectsRef.current = projects;
   const historyFreshness = useRef(new CanonicalHistoryFreshness());
   historyFreshness.current.tokenFor = key => canonicalHistoryToken(client.sessionEventRevision(key), projectsRef.current.find(project => project.sessionKey === key), registrySnapshot.current);
   const [selectedKey, setSelectedKey] = useState(offlineProjects[0]?.sessionKey ?? '');
+  const providerUsage = useProviderUsage(client, profile, status, scenePublicationAuthority, selectedKey);
+  const hostHealth = useHostHealth(client, status, scenePublicationAuthority);
   const [commands, setCommands] = useState<GatewayCommand[]>([]); const [modelChoices, setModelChoices] = useState<ModelChoice[]>([]);
-  const [sending, setSending] = useState(false); const chatStreams = useRef(new ChatStreamAccumulator()); useEffect(() => { if (status !== 'connected') chatStreams.current.clear(); }, [status]); // no stale deltaText baseline after a drop
+  const [sending, setSending] = useState(false); const chatStreams = useRef(new ChatStreamAccumulator()); useEffect(() => { if (status !== 'connected') chatStreams.current.clear(); }, [status]);
   const questionProjectionContext = useRef<() => WorkspaceMessage[]>(() => []);
   const retainedQuestionContext = useCallback(() => questionProjectionContext.current(), []);
   const observeApprovals = useCallback((key: string, rows: WorkspaceMessage[]) => { runRegistry.current.approvals.observe(key, rows); }, []);
-  const { historyLoading, subscribeLatestHistory, hasNewerHistory, messages: rawMessages, latestMessages: rawLatestMessages, messageSessionKey, updateSessionMessages, preparePromptSubmission, rejectPromptSubmission, sessionMessages, visibleSessionMessages, loadingOlder, canLoadOlder, historyProblem, configureArchive, resetHistory, ownsSession, loadHistory, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refreshSharedNarration, suspendHistoryPublication, resumeHistoryPublication } = useGatewayHistory(client, selectedRef, setDetail, selectedKey, appActive.current, historyFreshness.current, observeApprovals, retainedQuestionContext);
+  const { latestHistoryRecovery, historyLoading, subscribeLatestHistory, hasNewerHistory, messages: rawMessages, latestMessages: rawLatestMessages, messageSessionKey, updateSessionMessages, preparePromptSubmission, rejectPromptSubmission, sessionMessages, visibleSessionMessages, loadingOlder, canLoadOlder, historyProblem, configureArchive, resetHistory, ownsSession, loadHistory, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refreshSharedNarration, suspendHistoryPublication, resumeHistoryPublication } = useGatewayHistory(client, selectedRef, setDetail, selectedKey, appActive.current, historyFreshness.current, observeApprovals, retainedQuestionContext);
   const messages = useStoppedRunNotices(rawMessages, runRegistry.current); const latestMessages = useStoppedRunNotices(rawLatestMessages, runRegistry.current);
   const recordLocalInteraction = useCallback((sessionKey: string, timestamp = Date.now(), unread = false, source: 'activity' | 'compatibility' = 'activity') => {
     const activityAt = source === 'compatibility' ? activityLedger.current.recordCompatibility(sessionKey, timestamp) : activityLedger.current.record(sessionKey, timestamp); if (activityAt === undefined) return;
@@ -175,7 +177,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
       if (lifecycleChanged) { persistRuns(); publishSelectedRun(sessionKey); }
     } catch (error) { if (scenePublicationAuthority.current.owns(activityRevision) && sessionOwnsDetailPublication(sessionKey, selectedRef.current)) setDetail(error instanceof Error ? error.message : 'pending approvals failed'); }
   }, [client, persistRuns, publishSelectedRun, updateSessionMessages]);
-  const { startRunMonitor, recoverActiveRuns } = useGatewayRunMonitor({ client, selectedRef, runRegistry, recoveryTasks, pendingFinalAnswers, silentTerminalRuns, hasPublishedFinalForRun, loadHistory, updateSessionMessages, persistPendingFinalAnswers, persistRuns, publishSelectedRun, settleVisibleCompletion, startFinalAnswerRecovery, setDetail, scenePublicationAuthority: scenePublicationAuthority });
+  const { startRunMonitor, recoverActiveRuns } = useGatewayRunMonitor({ client, selectedRef, runRegistry, recoveryTasks, pendingFinalAnswers, silentTerminalRuns, hasPublishedFinalForRun, loadHistory, updateSessionMessages, persistPendingFinalAnswers, persistRuns, publishSelectedRun, settleVisibleCompletion, startFinalAnswerRecovery, setDetail, scenePublicationAuthority });
   const establishConnection = useCallback(async (target: GatewayProfile) => {
     if (!scenePublicationAuthority.current.isActive) return;
     const activityRevision = scenePublicationAuthority.current.capture();
@@ -330,6 +332,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
       const terminalRunId = terminalPhase ? lifecycle!.runId : '';
       const publicationSessionKey = projection?.sessionKey ?? (terminalPhase ? lifecycle!.sessionKey : '');
       const terminalLifecycle = Boolean(lifecycle && (lifecycle.phase === 'completed' || lifecycle.phase === 'failed'));
+      if (terminalLifecycle) providerUsage.noteTurnEnded(lifecycle!);
       const publicationMode = liveMessagePublicationMode(projectedMessage, Boolean(terminalPhase));
       const flushLiveMessages = (urgent = false) => {
         livePublicationTimers.current.cancel(publicationSessionKey);
@@ -341,7 +344,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
           if (terminalPhase) next = settleRunToolMessages(next, terminalSessionKey, terminalRunId, terminalPhase);
           if (incompleteTerminal) next = reconcileCompletedRunMessage(next, incompleteApprovalRunMessage(terminalSessionKey, terminalRunId, runRegistry.current.elapsedMsFor(terminalSessionKey, terminalRunId)));
           if (terminal) next = !hasRenderedAssistantFinalForRun(next, terminalRunId)
-            ? silentTerminal ? removeUnansweredRunLifecycle(next, terminalSessionKey, terminalRunId) : reconcileOwnedPendingFinal(next, terminalSessionKey, terminalRunId, runRegistry.current.ownsRun(terminalSessionKey, terminalRunId))
+            ? silentTerminal || gatewayFrameEndedWithoutReply(frame) ? removeUnansweredRunLifecycle(next, terminalSessionKey, terminalRunId) : reconcileOwnedPendingFinal(next, terminalSessionKey, terminalRunId, runRegistry.current.ownsRun(terminalSessionKey, terminalRunId))
             : reconcileCompletedRunMessage(next, completedRunMessage(terminalSessionKey, terminalRunId, runRegistry.current.elapsedMsFor(terminalSessionKey, terminalRunId)));
           return latestPresentationWindow(next);
         });
@@ -352,7 +355,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
         if (gatewayAllowsLivePublication(appActive.current, suspendedByBackground.current)) setDetail('live transcript publication failed; canonical history will recover it');
       });
       if (terminal && !silentTerminal && !incompleteTerminal && rawProjection?.message.role !== 'assistant' && !hasRenderedAssistantFinalForRun(messagesRef.current, terminalRunId)) {
-        pendingFinalAnswers.current.register(terminalSessionKey, terminalRunId); persistPendingFinalAnswers(); startFinalAnswerRecovery(terminalSessionKey, terminalRunId);
+        pendingFinalAnswers.current.register(terminalSessionKey, terminalRunId, undefined, gatewayFrameEndedWithoutReply(frame)); persistPendingFinalAnswers(); startFinalAnswerRecovery(terminalSessionKey, terminalRunId);
       }
       const intent = refreshIntentForGatewayEvent(frame, selectedRef.current);
       if (intent.detail && (!projectedMessage || terminal || lifecycleChanged || requiresImmediateLivePublication(projectedMessage))) setDetail(intent.detail);
@@ -459,26 +462,19 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
       });
     }
   }, [client, loadHistory, loadPendingApprovals, loadSessions, projects, publishSelectedRun, recoverPendingFinalAnswers, refreshRunTruth, resetHistory, updateSessionMessages]);
-  const toggleStar = useCallback((sessionKey: string) => {
-    const selected = projects.find((project) => project.sessionKey === sessionKey);
-    if (!selected) return;
-    const next = updatedStarOverrides(starOverrides.current, selected);
-    starOverrides.current = next;
-    setProjects((current) => applyStarOverrides(current, next));
-    launchGuardedBackgroundTask(() => saveValue(STARRED_SESSION_KEYS, JSON.stringify(next)));
-  }, [projects]);
+  const toggleStar = useGatewayStarToggle(projects, starOverrides, setProjects);
 
   const reconnect = useCallback(async () => { const target = profileRef.current; if (!target) throw new Error('No paired Gateway is saved.'); reconnectLadder.current.reset(); client.disconnect(); connectionTask.current = null; await establishConnection(target); }, [client, establishConnection]);
 
   const acceptThreadRegistryMutation = useGatewayThreadRegistryMutation({ projectsRef, registrySnapshot, selectedRef, selectedProjectIDRef, activityLedger, attentionLedger, starOverrides, runRegistry, setProjects, setProjectsReady, setSelectedKey, resetHistory, publishSelectedRun });
 
   const decideApproval = useGatewayApprovalDecision({ client, selectedRef, runRegistry, updateSessionMessages, loadPendingApprovals, persistRuns, publishSelectedRun, setDetail, scenePublicationAuthority });
-  const submit = useGatewaySubmission({ client, status, commands, projects, messages, selectedRef, registrySnapshot, runRegistry, setDetail, updateSessionMessages, preparePromptSubmission, publishSelectedRun, persistRuns, loadHistory, loadPendingApprovals, decideApproval, loadSessions, acceptThreadRegistryMutation, startRunMonitor, reconnect, repair: forget, recordLocalInteraction, scenePublicationAuthority, queuedPrompts, rejectPromptSubmission });
+  const submit = useGatewaySubmission({ client, status, commands, projects, messages, selectedRef, registrySnapshot, runRegistry, setDetail, updateSessionMessages, preparePromptSubmission, publishSelectedRun, persistRuns, loadHistory, loadPendingApprovals, decideApproval, loadSessions, acceptThreadRegistryMutation, startRunMonitor, reconnect, repair: forget, recordLocalInteraction, scenePublicationAuthority, queuedPrompts, rejectPromptSubmission, billingEndpoint: profile?.endpoint });
 
   asyncSubmit.current = submit; const abort = useGatewayAbort(client, selectedRef, runRegistry, scenePublicationAuthority, setDetail, publishSelectedRun);
 
   const fileLocations = useGatewayFileLocations(client); const recoverMessage = useGatewayMessageRecovery({ client, selectedRef, messagesRef, messageSessionKey, projectsRef, updateSessionMessages, setDetail, scenePublicationAuthority }); const listProjectFiles = useCallback((projectId: string, path = '') => client.listProjectFiles(projectId, path), [client]); const readProjectFile = useCallback((projectId: string, path: string) => client.readProjectFile(projectId, path), [client]); const resolveSharedFile = useCallback((sourcePath: string) => client.resolveSharedFile(sourcePath), [client]); const listSharedFiles = useCallback((projectId: string, path = '') => client.listSharedFiles(projectId, path), [client]); const readSharedFile = useCallback((projectId: string, path: string) => client.readSharedFile(projectId, path), [client]);
   const refresh = useCallback(() => Promise.all([loadSessions(true, '', true), providerUsage.refresh()]).then(() => { discoverQuestions.current(); }), [loadSessions, providerUsage]);
   const resolveProjectImage = useGatewayProjectImage(client, projectsRef);
-  return { resolveProjectImage, historyLoading, queuedPrompts, asyncQuestions, questions: questions.ui, questionNotice: questions.notice, ...fileLocations, hasNewerHistory, resolveArtifact: client.resolveArtifact, listProjectFiles, readProjectFile, resolveSharedFile, listSharedFiles, readSharedFile, profile, status, detail, projects: questions.projects, projectsReady, selectedKey, latestMessages, messages: questions.messages, messageSessionKey, commands, modelChoices, sending, loadingOlder, canLoadOlder, historyProblem, providerUsage: providerUsage.state, refreshProviderUsage: providerUsage.refresh, pair, connect, forget, selectProject, toggleStar, submit, abort, decideApproval, recoverMessage, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refresh };
+  return { latestHistoryRecovery, resolveProjectImage, historyLoading, queuedPrompts, asyncQuestions, questions: questions.ui, questionNotice: questions.notice, ...fileLocations, hasNewerHistory, resolveArtifact: client.resolveArtifact, listProjectFiles, readProjectFile, resolveSharedFile, listSharedFiles, readSharedFile, profile, status, detail, projects: questions.projects, projectsReady, selectedKey, latestMessages, messages: questions.messages, messageSessionKey, commands, modelChoices, sending, loadingOlder, canLoadOlder, historyProblem, providerUsage: providerUsage.state, refreshProviderUsage: providerUsage.refresh, hostHealth, pair, connect, forget, selectProject, toggleStar, submit, abort, decideApproval, recoverMessage, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refresh };
 }

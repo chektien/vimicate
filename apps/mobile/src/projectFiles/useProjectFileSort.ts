@@ -41,5 +41,5 @@ export function useProjectFileSort(entries: ProjectFileEntry[], showHidden: bool
     }
     return true;
   };
-  return { order, orderRef, visible, label: fileSortLabel(order), choose, reverse, toggle, dismiss, handleKey };
+  return { order, orderRef, visible, label: fileSortLabel(order), choose, reverse, toggle, dismiss, handleKey, isOpen: () => visibleRef.current };
 }

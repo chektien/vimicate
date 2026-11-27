@@ -40,6 +40,36 @@ function connectedClient() {
 }
 
 describe('gateway request transport', () => {
+  it('accepts a slow latest page on the original socket request', async () => {
+    const { client, socket } = connectedClient();
+    vi.useFakeTimers();
+    try {
+      const payload = { messages: [{ role: 'assistant', content: 'saved reply' }] };
+      const result = client.history('marketing', 80, 0, 'latest').catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(47_572);
+      const { id } = JSON.parse(socket.sent[0]!);
+      (socket.onmessage as (event: { data: string }) => void)({ data: JSON.stringify({ type: 'res', id, ok: true, payload }) });
+      expect(await result).toEqual(payload);
+      expect(socket.sent).toHaveLength(1);
+    } finally { client.disconnect(); vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['latest', 0, 60_000], ['finalRecovery', 0, 60_000], ['latest', 80, 10_000], ['discovery', 0, 10_000],
+  ] as const)('bounds %s history offset %i at %i ms', async (origin, offset, deadline) => {
+    const { client } = connectedClient();
+    vi.useFakeTimers();
+    try {
+      const failed = vi.fn();
+      const request = client.history('marketing', 80, offset, origin).catch(failed);
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await request;
+      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'chat.history timed out' }));
+    } finally { client.disconnect(); vi.useRealTimers(); }
+  });
+
   it('marks a request the reconnect discarded as one that reached the Gateway', async () => {
     const { client, socket } = connectedClient();
     const pending = client.request('chat.send', { message: 'ship it' });

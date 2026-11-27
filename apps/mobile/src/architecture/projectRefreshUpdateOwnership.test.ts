@@ -7,9 +7,12 @@ describe('project refresh update ownership', () => {
     const shell = readFileSync(new URL('../app/AppShell.tsx', import.meta.url), 'utf8');
     const updates = readFileSync(new URL('../updates/useAppUpdateNotice.ts', import.meta.url), 'utf8');
     const rail = readFileSync(new URL('../workspace/ProjectRail.tsx', import.meta.url), 'utf8');
+    const refresh = readFileSync(new URL('../workspace/refreshProjectsAndUpdates.ts', import.meta.url), 'utf8');
 
-    expect(shell).toContain("setVimStatus('refreshing projects and checking updates…')");
-    expect(shell).toContain('await gateway.refresh(); setVimStatus(`projects refreshed · ${await appUpdateNotice.check()}`);');
+    expect(shell).toContain('refreshProjectsAndUpdates(gateway.refresh, appUpdateNotice.check, setVimStatus)');
+    expect(shell).not.toContain('await gateway.refresh();');
+    expect(refresh).toContain('Promise.resolve().then(refreshProjects)');
+    expect(refresh).toContain('Promise.resolve().then(checkUpdate)');
     expect(updates).not.toContain("return 'projects refreshed");
     expect(updates).toContain('await Updates.checkForUpdateAsync()');
     expect(updates).toContain('await Updates.fetchUpdateAsync()');

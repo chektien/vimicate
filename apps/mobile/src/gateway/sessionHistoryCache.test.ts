@@ -45,7 +45,7 @@ describe('session history ownership', () => {
 
   it('lets the selected persisted transcript replace stale startup rows from the previous session', () => {
     const previousStartup = [{ id: 'startup-1', role: 'system' as const, text: 'MVP terminal chat ready.' }];
-    const persisted = [{ id: 'r3cap-history', role: 'assistant' as const, text: 'Restored R3CAP history', source: 'history' as const }];
+    const persisted = [{ id: 'sample-project-history', role: 'assistant' as const, text: 'Restored sample project history', source: 'history' as const }];
 
     expect(persistedTranscriptRestorePublication(previousStartup, [], persisted)).toEqual({
       publish: true,
@@ -54,8 +54,8 @@ describe('session history ownership', () => {
   });
 
   it('never lets a delayed persisted read overwrite a newer selected-session tail', () => {
-    const live = [{ id: 'live-r3cap', role: 'assistant' as const, text: 'New live answer', source: 'live' as const }];
-    const stalePersisted = [{ id: 'old-r3cap', role: 'assistant' as const, text: 'Older persisted answer', source: 'history' as const }];
+    const live = [{ id: 'live-sample-project', role: 'assistant' as const, text: 'New live answer', source: 'live' as const }];
+    const stalePersisted = [{ id: 'old-sample-project', role: 'assistant' as const, text: 'Older persisted answer', source: 'history' as const }];
 
     expect(persistedTranscriptRestorePublication(live, live, stalePersisted)).toEqual({
       publish: false,

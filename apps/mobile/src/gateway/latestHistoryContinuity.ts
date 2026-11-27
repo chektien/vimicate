@@ -1,11 +1,18 @@
-import { recordHistoryTransport } from './historyTransport';
-import { transcriptPublicationIdentity } from './transcriptIdentityWall';
+import { HistoryTraversalChanged, recordHistoryTransport } from './historyTransport';
+import { absorbedLiveMessageMatches, transcriptPublicationIdentity } from './transcriptIdentityWall';
+import { canonicalIndexForFirstLiveFinal } from './liveAssistantHistoryPlacement';
 import type { OpenClawClient } from './OpenClawClient';
 import { historyCursorFromPayload, mergeOlderHistory, type HistoryCursor } from './historyPagination';
 import { type WorkspaceMessage } from '../workspace/workspaceTypes';
 import { messagesFromPayload } from '../workspace/historyMessageProjection';
+import { MAX_VISIBLE_HISTORY_ROWS, transcriptPresentationRowCost } from './historyWindow';
+import { withHistoryRunCompletions } from './historyRunCompletion';
+import type { HistoryReadOrigin } from '../diagnostics/historyReadLedger';
 
 const MAX_CONTINUITY_PAGES = 6;
+/** Thread entry trades a short bounded wait for an unbroken tail; a longer gap still opens on the newest window. */
+const MAX_ENTRY_CONTINUITY_PAGES = 2;
+export type NativeContinuityMode = 'refresh' | 'entry';
 
 type CompletedLatestHistory<T> = T & {
   cursor: HistoryCursor;
@@ -22,6 +29,12 @@ type CompletedLatestHistory<T> = T & {
  * Bridge reads are deliberately non-consuming: the public cursor still names
  * the first latest page, so rows omitted by the presentation budget remain
  * reachable through ordinary older-history loading.
+ *
+ * Thread entry bridges too, with a smaller page budget. Publishing only the
+ * newest page there replaced every mounted row of a busy thread with one raw
+ * page (about a dozen display rows for tool-heavy Codex work), detached older
+ * live rows above it, and left the reader to page manually. When the bridge
+ * cannot join, the contiguous pages already read still fill the fresh window.
  */
 export async function completedNativeHistoryContinuity<T>(
   client: OpenClawClient,
@@ -30,41 +43,54 @@ export async function completedNativeHistoryContinuity<T>(
   retained: WorkspaceMessage[],
   workspacePath: string,
   owns: () => boolean,
-  bridgeRetainedTail = true,
+  mode: NativeContinuityMode = 'refresh',
   projectionContext?: (() => WorkspaceMessage[]) | undefined,
+  origin: HistoryReadOrigin = 'latest',
 ): Promise<CompletedLatestHistory<T> | null> {
   if (!owns()) return null;
   const edge = nativeContinuityEdge(retained, completed.messages, sessionKey);
   if (!edge) return completed;
-  // Explicit thread entry asks for the newest window, not an invisible walk
-  // back to an old cache. Use the same scoped replacement as budget exhaustion;
-  // the unchanged cursor keeps every omitted page reachable by older loading.
-  if (!bridgeRetainedTail) return freshNativeWindow(completed, sessionKey, edge);
 
   let messages = completed.messages;
   let pageCursor = completed.cursor;
   let transport = completed.cursor.transport;
-  for (let pageCount = 0; pageCount < MAX_CONTINUITY_PAGES && pageCursor.hasMore && pageCursor.nextOffset !== null; pageCount += 1) {
+  const bridged = () => ({ ...completed, messages, cursor: { ...completed.cursor, transport } });
+  const pageBudget = mode === 'entry' ? MAX_ENTRY_CONTINUITY_PAGES : MAX_CONTINUITY_PAGES;
+  for (let pageCount = 0; pageCount < pageBudget && pageCursor.hasMore && pageCursor.nextOffset !== null; pageCount += 1) {
     const offset = pageCursor.nextOffset;
-    const payload = await client.history(sessionKey, 80, offset);
+    const payload = await client.history(sessionKey, 80, offset, origin);
     if (!owns()) return null;
     const older = client.decorateMessages(messagesFromPayload(payload, workspacePath, [...retained, ...messages, ...(projectionContext?.() ?? [])]), sessionKey);
-    const next = recordHistoryTransport(historyCursorFromPayload(payload, sessionKey), offset, older, payload, { ...pageCursor, transport });
+    let next: HistoryCursor;
+    try {
+      next = recordHistoryTransport(historyCursorFromPayload(payload, sessionKey), offset, older, payload, { ...pageCursor, transport });
+    } catch (error) {
+      // A running thread can append between entry reads. Offsets counted from
+      // the old tail no longer prove contiguity, so this page is discarded;
+      // entry still reveals the verified newest page rather than an error.
+      if (mode === 'entry' && error instanceof HistoryTraversalChanged) return freshNativeWindow(completed, sessionKey, edge);
+      throw error;
+    }
     transport = next.transport;
     messages = mergeOlderHistory(older, messages, sessionKey);
-    if (nativeEdgeReached(messages, edge)) return { ...completed, messages, cursor: { ...completed.cursor, transport } };
-    if (!next.hasMore || next.nextOffset === null) return freshNativeWindow({ ...completed, messages, cursor: { ...completed.cursor, transport } }, sessionKey, edge);
+    if (nativeEdgeReached(messages, edge)) return bridged();
+    if (!next.hasMore || next.nextOffset === null) return freshNativeWindow(bridged(), sessionKey, edge);
     if (next.nextOffset <= offset) throw new Error('history continuity page did not advance');
+    // The presentation window would discard the retained edge anyway.
+    if (exceedsPresentationBudget(messages)) return freshNativeWindow(bridged(), sessionKey, edge);
     pageCursor = next;
   }
-  if (!nativeEdgeReached(messages, edge)) {
-    // A device may be days behind. The budget bounds catch-up work, not the
-    // age of a usable cache: publish a fresh window rather than retrying the
-    // same impossible bridge forever. Do not join the disconnected old edge.
-    // Keep the original cursor so the omitted span remains pageable.
-    return freshNativeWindow(completed, sessionKey, edge);
-  }
-  return { ...completed, messages, cursor: { ...completed.cursor, transport } };
+  // A device may be days behind. The budget bounds catch-up work, not the
+  // age of a usable cache: publish a fresh window rather than retrying the
+  // same impossible bridge forever. Do not join the disconnected old edge.
+  // Contiguous pages already read stay in that window; their transport
+  // receipts keep the omitted older span pageable.
+  return freshNativeWindow(bridged(), sessionKey, edge);
+}
+
+function exceedsPresentationBudget(messages: WorkspaceMessage[]) {
+  return withHistoryRunCompletions(messages)
+    .reduce((cost, message) => cost + transcriptPresentationRowCost(message), 0) >= MAX_VISIBLE_HISTORY_ROWS;
 }
 
 function freshNativeWindow<T>(completed: CompletedLatestHistory<T>, sessionKey: string, edge: NativeContinuityEdge): CompletedLatestHistory<T> {
@@ -104,9 +130,26 @@ export type NativeHistoryFloor = { source: string; transcriptSessionId: string; 
 /** Applied to the current tail at publication time, never by clearing a cache. */
 export function retainedNativeHistoryWindow(messages: WorkspaceMessage[], sessionKey: string, floor?: NativeHistoryFloor) {
   if (!floor) return messages;
-  return messages.filter(message => !(message.source === 'history' && message.sessionKey === sessionKey
+  const removed = new Set(messages.filter(message => message.source === 'history' && message.sessionKey === sessionKey
     && message.transcriptSessionId === floor.transcriptSessionId && message.displayPosition?.source === floor.source
     && (floor.members ? !floor.members.includes(transcriptPublicationIdentity(message)) : message.displayPosition.rawSeq < floor.rawSeq)));
+  if (!removed.size) return messages;
+  return messages.filter(message => !removed.has(message) && !liveCopyOfRemovedCanonical(messages, message, removed));
+}
+
+/**
+ * Latest merges always carry live finals, so a terminal live copy whose saved
+ * pair falls below the floor would otherwise outlive it as an orphan above the
+ * page. Retire it only when exact identity proof (an absorbed alias or the
+ * first-live-final owner) binds it to a canonical row being removed here. The
+ * durable reply remains reachable through older history; unproven, pending or
+ * failure rows are never inferred from age or text.
+ */
+function liveCopyOfRemovedCanonical(messages: WorkspaceMessage[], message: WorkspaceMessage, removed: Set<WorkspaceMessage>) {
+  if (message.source !== 'live' || message.role !== 'assistant' || message.state !== 'complete') return false;
+  const absorbed = messages.findIndex(candidate => absorbedLiveMessageMatches(candidate, message));
+  const index = absorbed >= 0 ? absorbed : canonicalIndexForFirstLiveFinal(messages, message);
+  return index >= 0 && removed.has(messages[index]!);
 }
 
 /** Native position is a scoped record witness, never a transport offset. */

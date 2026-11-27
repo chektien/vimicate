@@ -2,13 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { QueuedPromptOptions } from './useGatewayQueuedPrompts';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { remoteQueuedInputScope as remoteScope } from './remoteQueuedInputScope';
-import { readGatewayQueuedInput, type GatewayQueuedInputState } from './gatewayQueuedInput';
+import { readRemoteQueueBatch, type GatewayQueuedInputState } from './gatewayQueuedInput';
 
 export type RemoteQueuedInputView = {
   readOnly: true; runId: string; sessionKey: string; sessionId: string;
-  state: 'queued' | 'unknown' | 'consumed' | 'interrupted' | 'cancelled';
+  state: 'queued' | 'unknown' | 'consumed' | 'released' | 'interrupted' | 'cancelled';
   predecessorRunId?: never; detail?: string; canCancel: false; canRunNow: false; busy: boolean;
 };
+
+/** One completed read for one row. `startedAt` orders it against a check the
+ * reader asked for, so an older background result never answers that request. */
+type RemoteCheck = { receipt: GatewayQueuedInputState; startedAt: number; failed: boolean };
+/** `seenAt` records when each row was first presented, so a row that arrives after a check never inherits that check's outcome. */
+type RemoteOwner = { receipts: Map<string, RemoteCheck>; seenAt: Map<string, number>; busy: boolean; recheck: boolean; requestedAt?: number; settledAt?: number };
+const SEEN_ROW_LIMIT = 128;
 
 /** Server custody is visible without inventing a local preparation or granting
  * mutation authority. Reads and their results retire with the exact scene. */
@@ -19,7 +26,7 @@ export function useRemoteQueuedInputs(options: QueuedPromptOptions, localRecord:
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const scene = options.authority.current; const epoch = scene.capture();
   const connectionRevision = options.client.connectionRevision;
-  const owner = useMemo(() => ({ receipts: new Map<string, GatewayQueuedInputState>(), busy: false }),
+  const owner = useMemo((): RemoteOwner => ({ receipts: new Map(), seenAt: new Map(), busy: false, recheck: false }),
     [options.endpoint, options.client, options.client.connectionRevision, options.status, options.selectedSessionKey, options.selectedSessionId, scene, epoch]);
   const currentOwner = useRef(owner); currentOwner.current = owner;
   const eligible = (message: WorkspaceMessage) => {
@@ -27,29 +34,42 @@ export function useRemoteQueuedInputs(options: QueuedPromptOptions, localRecord:
     return remoteScope(message) && message.sessionKey === current.selectedSessionKey
       && message.transcriptSessionId === current.selectedSessionId && !latest.current.localRecord(message);
   };
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (explicit = false) => {
     const current = latest.current.options; const authority = current.authority.current; const revision = authority.capture();
     const connection = current.client.connectionRevision;
     const owns = () => mounted.current && currentOwner.current === owner && authority.owns(revision)
       && latest.current.options.status === 'connected' && latest.current.options.client === current.client
       && current.client.connectionRevision === connection;
-    if (owner.busy || currentOwner.current !== owner || current.status !== 'connected' || !authority.owns(epoch)
+    if (currentOwner.current !== owner || current.status !== 'connected' || !authority.owns(epoch)
       || current.client.connectionRevision !== connectionRevision) return;
-    const rows = (current.messages ?? []).filter(eligible).slice(-16);
-    if (!rows.length) return;
-    const keys = new Set(rows.map(receiptKey));
-    for (const key of owner.receipts.keys()) if (!keys.has(key)) owner.receipts.delete(key);
+    if (explicit) owner.requestedAt = Date.now();
+    // A requested check during a background pass runs once more afterwards,
+    // so its answer comes from a read that started after the request.
+    if (owner.busy) { if (explicit) { owner.recheck = true; publish(value => value + 1); } return; }
+    const unread = () => {
+      const rows = (latest.current.options.messages ?? []).filter(eligible).slice(-16);
+      const keys = new Set(rows.map(receiptKey));
+      for (const key of owner.receipts.keys()) if (!keys.has(key)) owner.receipts.delete(key);
+      // Custody that has left the queue cannot return. Stop polling it.
+      return rows.filter(message => !terminal(owner.receipts.get(receiptKey(message))?.receipt));
+    };
+    let rows = unread();
+    if (!rows.length) {
+      if (explicit) { owner.settledAt = Date.now(); publish(value => value + 1); }
+      return;
+    }
     owner.busy = true; publish(value => value + 1);
     try {
-      for (const message of rows) {
+      do {
+        owner.recheck = false;
         if (!owns()) return;
-        const scope = remoteScope(message)!;
-        let receipt: GatewayQueuedInputState;
-        try { receipt = await readGatewayQueuedInput(current.client, scope, current.messages); }
-        catch { receipt = { state: 'unknown' }; }
+        const startedAt = Date.now();
+        const results = await readRemoteQueueBatch(current.client, rows.map(message => remoteScope(message)!), current.messages ?? [], owns);
         if (!owns()) return;
-        owner.receipts.set(receiptKey(message), receipt);
-      }
+        rows.forEach((message, index) => owner.receipts.set(receiptKey(message), { ...results[index]!, startedAt }));
+        rows = owner.recheck && owns() ? unread() : [];
+        if (!rows.length && owner.requestedAt !== undefined) owner.settledAt = Date.now();
+      } while (rows.length);
     } finally {
       owner.busy = false;
       if (owns()) publish(value => value + 1);
@@ -60,12 +80,46 @@ export function useRemoteQueuedInputs(options: QueuedPromptOptions, localRecord:
     const scope = remoteScope(message)!;
     const connected = mounted.current && currentOwner.current === owner && options.status === 'connected'
       && scene.owns(epoch) && options.client.connectionRevision === connectionRevision;
-    const receipt = connected ? owner.receipts.get(receiptKey(message)) : undefined;
+    const check = connected ? owner.receipts.get(receiptKey(message)) : undefined;
+    const receipt = check?.receipt;
     const state = !connected ? 'unknown' : receipt?.state === 'interrupted' && receipt.reason === 'cancelled' ? 'cancelled'
       : receipt?.state ?? 'unknown';
-    return { ...scope, readOnly: true, state, canCancel: false, canRunNow: false, busy: owner.busy };
+    const key = receiptKey(message);
+    if (!owner.seenAt.has(key)) {
+      owner.seenAt.set(key, Date.now());
+      if (owner.seenAt.size > SEEN_ROW_LIMIT) owner.seenAt.delete(owner.seenAt.keys().next().value!);
+    }
+    const requested = owner.requestedAt !== undefined && owner.seenAt.get(key)! <= owner.requestedAt;
+    const detail = connected && requested ? checkOutcome(owner, state, check) : undefined;
+    // Background polling stays quiet. Only a check the reader asked for shows progress, on the rows it covered.
+    const checking = requested && owner.requestedAt !== undefined && (owner.settledAt === undefined || owner.settledAt < owner.requestedAt);
+    return { ...scope, readOnly: true, state, ...(detail ? { detail } : {}), canCancel: false, canRunNow: false, busy: owner.busy && checking };
   };
   return { refresh, view };
+}
+
+function terminal(receipt: GatewayQueuedInputState | undefined) {
+  return receipt?.state === 'consumed' || receipt?.state === 'released';
+}
+
+/** The answer to a check the reader asked for. A resolved state is its own
+ * answer. An unchanged one says so, with the time of the read. */
+function checkOutcome(owner: RemoteOwner, state: RemoteQueuedInputView['state'], check: RemoteCheck | undefined) {
+  const requestedAt = owner.requestedAt;
+  if (requestedAt === undefined || state !== 'queued' && state !== 'unknown') return;
+  if (check && check.startedAt >= requestedAt) {
+    if (check.failed) return 'Status check failed. The message has not been resent. Try again in a moment.';
+    return state === 'queued' ? `Still waiting in the server queue. Checked at ${clock(check.startedAt)}.`
+      : `Status is still unconfirmed. Checked at ${clock(check.startedAt)}.`;
+  }
+  if (!owner.busy && owner.settledAt !== undefined && owner.settledAt >= requestedAt) {
+    return 'Status could not be checked from here. The message has not been resent.';
+  }
+}
+
+function clock(at: number) {
+  const time = new Date(at);
+  return `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`;
 }
 
 function receiptKey(message: WorkspaceMessage) {

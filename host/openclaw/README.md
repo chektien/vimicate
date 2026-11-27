@@ -50,6 +50,19 @@ lifecycle. The plugin does not keep a second transcript or use a JSONL fallback.
 Its registry, import proof, history secret and bounded progress sidecar stay
 in the selected private state directory.
 
+Shared narration uses one owned Node worker for its file reads, whole-state
+JSON validation, atomic writes and page snapshots. This keeps that work off
+the Gateway event loop. The worker keeps the existing file authority checks
+and data format. Read admission is bounded, a single coalesced health probe
+and the serialized writer have reserved capacity, and service shutdown drains
+admitted writes before terminating the worker. A terminal worker failure
+removes narration readiness. A temporary read-capacity refusal does not.
+
+The registry uses one set of verified native session generations for each
+read. Concurrent reads with the same options share that work. The census
+yields between batches of exact SQLite lookups so history and send requests
+can make progress during a registry refresh.
+
 ## Compatibility
 
 Runtime adapters verify exact package fingerprints before importing OpenClaw

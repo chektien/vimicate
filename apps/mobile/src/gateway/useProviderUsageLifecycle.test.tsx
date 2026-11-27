@@ -92,7 +92,7 @@ describe('mounted provider usage lifecycle', () => {
       providerUsage: vi.fn(() => {
         const request = deferred();
         requests.push(request);
-        return request.promise;
+        return request.promise.then(payload => ({ payload, billing: null }));
       }),
     };
     owner = null;

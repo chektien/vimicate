@@ -7,7 +7,6 @@ import { questionScopeNotice } from './questionScopeNotice';
 import { serializedGatewayFrame } from './gatewayOutboundFrame';
 import { sessionApprovalReplayFrames } from './sessionApprovalEvents';
 import * as Crypto from 'expo-crypto';
-import * as Device from 'expo-device';
 import { recordGatewayDiagnostic } from '../../modules/vimicate-diagnostics';
 import { buildDeviceAuth, loadOrCreateIdentity } from './deviceIdentity';
 import { operatorScopesForProfile, profileHasOperatorScope } from './gatewayAuthorization';
@@ -15,16 +14,17 @@ import type { GatewayProfile } from './setupCode';
 import type { GatewayPromptAttachment } from '../prompt/promptAttachments';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { decorateGatewayMedia } from './gatewayMedia';
-import { gatewayArtifactDownloadSource } from './gatewayArtifactDownload';
+import { requestGatewayArtifact, type GatewayArtifactResolver } from './gatewayArtifactDownload';
 import { assertThreadRegistryUpdate, createdGatewaySession, type ThreadRegistryWireEntry } from './threadRegistryMutation';
 import { bootstrapMobileOperator } from './mobileBootstrap';
-import { gatewayDeviceFamilyForProfile } from './gatewayDeviceFamily';
+import { gatewayDeviceRegistration } from './gatewayDeviceRegistration';
 import { dispatchGatewayEventSafely } from './gatewayEventDispatch';
 import { gatewayRequestFailure, gatewayResponseFailure } from './gatewayRequestDelivery';
 import { GatewayInputRefusalEcho, gatewayInputRefusalScope } from './gatewayInputRefusalEcho';
 import { FencedSteerSupport, type GatewaySendControl, chatSendAckTimeoutMs, chatSendParams } from './gatewaySendControl';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
 import { projectFileContentFromPayload, projectFileListFromPayload, sharedFileResolutionFromPayload, sharedProjectFileContentFromPayload, sharedProjectFileListFromPayload } from './projectFiles';
+import { HistoryReadAccounting, type HistoryReadOrigin } from './historyReadAccounting';
 
 type Frame = Record<string, unknown>;
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; reachedGateway: boolean; refusalScope: ReturnType<typeof gatewayInputRefusalScope> };
@@ -46,9 +46,9 @@ export type AgentWaitResult = {
 export class OpenClawClient {
   private socket: WebSocket | null = null;
   private pending = new Map<string, Pending>();
+  private reads = new HistoryReadAccounting();
   private refusalEchoes = new GatewayInputRefusalEcho();
   private sessionCensus = new SessionCensus();
-  // Census activity recovers missed events across reconnects.
   private eventRevisions = new SessionEventRevisions();
   private generation = 0;
   private fencedSteer = new FencedSteerSupport();
@@ -69,6 +69,7 @@ export class OpenClawClient {
   });
   private questionsDisabled = false;
   private questionUpgradeGeneration = 0;
+  serverVersion: unknown;
   questionScopeNotice = '';
   status: GatewayStatus = 'idle';
   onStatus: (status: GatewayStatus, detail?: string) => void = () => undefined;
@@ -80,9 +81,7 @@ export class OpenClawClient {
     this.questionsDisabled = questionsDisabled;
     this.disconnect(); const generation = ++this.generation; this.setStatus('connecting', profile.endpoint);
     recordGatewayDiagnostic('connect.start');
-    const physicalDevice = Device.isDevice !== false;
-    const physicalDeviceFamily = Device.deviceType === Device.DeviceType.PHONE ? 'iphone' as const : 'ipad' as const;
-    const deviceFamily = gatewayDeviceFamilyForProfile(profile, physicalDeviceFamily);
+    const { physicalDevice, deviceFamily } = gatewayDeviceRegistration(profile);
     let activeProfile = profile;
     if (profile.credentialKind === 'bootstrapToken') {
       try {
@@ -117,7 +116,7 @@ export class OpenClawClient {
     socket.onerror = () => { if (generation === this.generation) { recordGatewayDiagnostic('connect.failed WebSocket transport error'); recordRuntimeEvent('socket-error', `while ${this.status}`); this.setStatus('error', 'WebSocket transport error'); } };
     socket.onclose = (event) => {
       if (generation !== this.generation) return;
-      // Close code separates network loss (1006) from server or proxy closes.
+      // Code 1006 indicates network loss.
       recordRuntimeEvent('socket-closed', `code=${event?.code ?? '?'} clean=${event?.wasClean ?? '?'} while ${this.status}${event?.reason ? ` reason=${event.reason}` : ''}`);
       if (this.status !== 'idle' && this.status !== 'error') { recordGatewayDiagnostic('connect.closed'); this.setStatus('disconnected', 'socket closed'); }
     };
@@ -136,23 +135,21 @@ export class OpenClawClient {
   }
   disconnect() {
     this.sessionCensus.clear();
+    this.serverVersion = undefined;
     this.refusalEchoes.clear();
     this.generation += 1; this.socket?.close(); this.socket = null;
     this.sessionSubscription.clear();
     this.finishConnect(new Error('Gateway disconnected'));
-    this.pending.forEach((entry) => { clearTimeout(entry.timer); entry.reject(gatewayRequestFailure('Gateway disconnected', entry.reachedGateway)); }); this.pending.clear();
+    this.pending.forEach((entry) => { clearTimeout(entry.timer); entry.reject(gatewayRequestFailure('Gateway disconnected', entry.reachedGateway)); }); this.pending.clear(); this.reads.dropAll();
     this.setStatus('idle');
   }
-  // Whether the frame was written is the one fact only this transport holds.
-  // A request still queued here never reached the Gateway and may be reported
-  // as a refusal; once it is on the wire the Gateway may have accepted and run
-  // it, so a later timeout or reconnect leaves the outcome unknown instead.
-  async request<T = unknown>(method: string, params?: Record<string, unknown>, timeoutMs = 10000): Promise<T> {
-    if (!this.socket) throw gatewayRequestFailure('Gateway is not connected', false);
+  // After socket handoff, Gateway receipt is unknown until a response arrives.
+  async request<T = unknown>(method: string, params?: Record<string, unknown>, timeoutMs = 10000, origin: HistoryReadOrigin = 'other'): Promise<T> {
+    if (!this.socket || typeof this.socket.readyState === 'number' && this.socket.readyState !== 1 || this.status === 'error' || this.status === 'disconnected') throw gatewayRequestFailure('Gateway is not connected', false);
     const id = Crypto.randomUUID(); const frame: Frame = { type: 'req', id, method }; if (params) frame.params = params;
     let pending!: Pending;
-    const result = new Promise<T>((resolve, reject) => { const timer = setTimeout(() => { this.pending.delete(id); reject(gatewayRequestFailure(`${method} timed out`, pending.reachedGateway)); }, timeoutMs); pending = { resolve: (value) => resolve(value as T), reject, timer, reachedGateway: false, refusalScope: gatewayInputRefusalScope(method, params) }; this.pending.set(id, pending); });
-    try { this.socket.send(serializedGatewayFrame(frame)); pending.reachedGateway = true; }
+    const result = new Promise<T>((resolve, reject) => { const timer = setTimeout(() => { this.pending.delete(id); this.reads.timedOut(id); reject(gatewayRequestFailure(`${method} timed out`, pending.reachedGateway)); }, timeoutMs); pending = { resolve: (value) => resolve(value as T), reject, timer, reachedGateway: false, refusalScope: gatewayInputRefusalScope(method, params) }; this.pending.set(id, pending); });
+    try { this.socket.send(serializedGatewayFrame(frame)); pending.reachedGateway = true; this.reads.sent(id, method, origin); }
     catch (error) {
       const entry = this.pending.get(id); if (entry) { this.pending.delete(id); clearTimeout(entry.timer); entry.reject(gatewayRequestFailure(error instanceof Error ? error.message : 'Gateway send failed', false)); }
     }
@@ -163,7 +160,7 @@ export class OpenClawClient {
   async readRegistry() { const payload = await this.request<Record<string, unknown>>('vimicate.registry.read', {}, 20000); recordGatewayDiagnostic('registry.read-ok'); return payload; }
   listCommands() { return this.request<Record<string, unknown>>('commands.list'); }
   listModels() { return this.request<Record<string, unknown>>('models.list', { view: 'default' }, 20000); }
-  providerUsage() { return readUsage(this.request.bind(this), this.profile?.endpoint); }
+  providerUsage(owns?: () => boolean, agentId?: string) { return readUsage(this.request.bind(this), this.profile?.endpoint, undefined, Date.now(), undefined, owns, agentId); }
   health() { return this.request<Record<string, unknown>>('health'); }
   describeSession(sessionKey: string) { return this.request<Record<string, unknown>>('sessions.describe', { key: sessionKey }); }
   /** `model: null` asks the Gateway to reset the thread to its configured default. */
@@ -185,10 +182,13 @@ export class OpenClawClient {
     return this.request<Record<string, unknown>>('vimicate.registry.removeProject', { contract: 'projects-md-v1', projectID, expectedSha256 }, 15000);
   }
   resetSession(sessionKey: string) { return this.request<Record<string, unknown>>('sessions.reset', { key: sessionKey, reason: 'new' }, 15000); }
-  history(sessionKey: string, limit = 80, offset = 0) { return this.request<Record<string, unknown>>('chat.history', { sessionKey, limit, offset }); }
+  history(sessionKey: string, limit: number, offset: number, origin: HistoryReadOrigin) {
+    const timeoutMs = origin !== 'discovery' && offset === 0 ? 60_000 : 10_000;
+    return this.request<Record<string, unknown>>('chat.history', { sessionKey, limit, offset }, timeoutMs, origin);
+  }
   getMessage(sessionKey: string, messageId: string, maxChars = 65_536) { return this.request<Record<string, unknown>>('chat.message.get', { sessionKey, messageId, maxChars }, 20000); }
   archivedHistoryRequest(params: Record<string, unknown>) { return this.request<Record<string, unknown>>('vimicate.history.family', params, 30000); }
-  sharedNarrationRequest(params: Record<string, unknown>) { return this.request<Record<string, unknown>>('vimicate.narration.page', params, 30000); }
+  sharedNarrationRequest(params: Record<string, unknown>, origin: HistoryReadOrigin) { return this.request<Record<string, unknown>>('vimicate.narration.page', params, 30000, origin); }
   async listProjectFiles(projectId: string, path = '') {
     return projectFileListFromPayload(
       await this.request('vimicate.projectFiles.list', { projectId, path, includeUnsupported: true, includeDocuments: true }, 20000), projectId, path,
@@ -212,13 +212,11 @@ export class OpenClawClient {
     const profile = this.profile; if (!profile) return messages;
     return decorateGatewayMedia(messages, profile.endpoint, profile.credential, sessionKey);
   }
-  resolveArtifact = async (artifactId: string, sessionKey: string, signal: AbortSignal) => {
-    const profile = this.profile; const generation = this.generation;
-    if (!profile || this.status !== 'connected' || signal.aborted) throw new Error('Image connection unavailable');
-    const payload = await this.request('artifacts.download', { artifactId, sessionKey }, 15000);
-    if (generation !== this.generation || signal.aborted) throw new Error('Image request retired');
-    return gatewayArtifactDownloadSource(payload, profile.endpoint, artifactId, sessionKey);
-  }
+  resolveArtifact: GatewayArtifactResolver = (artifactId, sessionKey, signal, expected) => {
+    const generation = this.generation;
+    return requestGatewayArtifact({ endpoint: this.profile?.endpoint, current: () => generation === this.generation && this.status === 'connected',
+      request: () => this.request('artifacts.download', { artifactId, sessionKey }, 15000) }, artifactId, sessionKey, signal, expected);
+  };
   get imageConnectionKey() { return JSON.stringify([this.profile?.endpoint, this.profile?.credential, this.generation]); }
   send(sessionKey: string, message: string, attachments: GatewayPromptAttachment[] = [], idempotencyKey = Crypto.randomUUID(), control?: 'steer' | GatewaySendControl, replyToId?: string) {
     return this.fencedSteer.send(this.profile?.endpoint, control, fields => this.request<Record<string, unknown>>('chat.send', chatSendParams(sessionKey, message, attachments, idempotencyKey, fields, replyToId), chatSendAckTimeoutMs(fields)));
@@ -240,9 +238,7 @@ export class OpenClawClient {
       try {
         recordGatewayDiagnostic('connect.challenge');
         const credential = this.profile.credential; const scopes = operatorScopesForProfile(this.profile).filter(scope => !this.questionsDisabled || scope !== 'operator.questions');
-        const physicalDevice = Device.isDevice !== false;
-        const physicalDeviceFamily = Device.deviceType === Device.DeviceType.PHONE ? 'iphone' as const : 'ipad' as const;
-        const deviceFamily = gatewayDeviceFamilyForProfile(this.profile, physicalDeviceFamily);
+        const { physicalDevice, deviceFamily } = gatewayDeviceRegistration(this.profile);
         const identity = await loadOrCreateIdentity(this.profile.authoritySource === 'sharedKeychain' && physicalDevice, physicalDevice);
         if (generation !== this.generation) return;
         const device = await buildDeviceAuth(identity, credential, nonce, scopes, { deviceFamily });
@@ -252,6 +248,7 @@ export class OpenClawClient {
         const caps = scopes.some(scope => scope === 'operator.approvals' || scope === 'operator.admin') ? ['tool-events', 'plugin-approvals'] : ['tool-events'];
         const payload = await this.request<Record<string, unknown>>('connect', { minProtocol: 3, maxProtocol: 4, client: { id: 'openclaw-ios', displayName: 'Vimicate', version: '0.1.0', platform: 'ios', deviceFamily, mode: 'ui' }, role: 'operator', scopes, caps, commands: [], permissions: {}, locale: 'en', userAgent: 'vimicate-rn/0.1.0', ...(credential ? { auth: { [authKey]: credential } } : {}), device }, 12000);
         if (generation !== this.generation || payload.type !== 'hello-ok') return;
+        this.serverVersion = (payload.server as { version?: unknown } | undefined)?.version;
         recordGatewayDiagnostic('connect.hello-ok');
         if (this.hasOperatorScope('operator.questions')) this.questionScopeNotice = '';
         const auth = payload.auth as { deviceToken?: string; scopes?: string[] } | undefined;
@@ -264,7 +261,7 @@ export class OpenClawClient {
         recordGatewayDiagnostic('connect.sessions-subscribed');
         await this.request('health', undefined, 5000);
         if (generation !== this.generation) return;
-        recordGatewayDiagnostic('connect.health-ok'); this.setStatus('connected', 'protocol hello-ok + health');
+        recordGatewayDiagnostic('connect.health-ok'); this.reads.connected(); this.setStatus('connected', 'protocol hello-ok + health');
         if (!this.hasOperatorScope('operator.questions') && this.profile.credentialKind === 'deviceToken' && this.questionUpgradeGeneration !== generation) {
           this.questionUpgradeGeneration = generation;
           this.questionScopeNotice = questionScopeNotice.required;
@@ -274,6 +271,7 @@ export class OpenClawClient {
       return;
     }
     if (frame.type === 'res' && typeof frame.id === 'string') {
+      this.reads.responded(frame.id, raw, frame.ok);
       const entry = this.pending.get(frame.id); if (!entry) return; this.pending.delete(frame.id); clearTimeout(entry.timer);
       this.refusalEchoes.record(entry.refusalScope, frame);
       if (frame.ok === true) entry.resolve(frame.payload); else entry.reject(gatewayResponseFailure(frame.error));
@@ -290,7 +288,7 @@ export class OpenClawClient {
     });
   }
   private setStatus(status: GatewayStatus, detail?: string) {
-    if (status === 'error' || status === 'disconnected') this.refusalEchoes.clear();
+    if (status === 'error' || status === 'disconnected') { this.reads.dropAll(); this.refusalEchoes.clear(); }
     this.status = status;
     try { this.onStatus(status, detail); }
     catch (error) { this.reportEventFailure(error, 'status.publication-failed'); }
@@ -301,7 +299,7 @@ export class OpenClawClient {
       if (status === 'error') {
         this.socket?.close(); this.socket = null;
         this.pending.forEach((entry) => { clearTimeout(entry.timer); entry.reject(new Error(detail ?? 'Gateway connection failed')); });
-        this.pending.clear();
+        this.pending.clear(); this.reads.dropAll();
       }
       this.finishConnect(new Error(detail ?? 'Gateway connection failed'));
     }

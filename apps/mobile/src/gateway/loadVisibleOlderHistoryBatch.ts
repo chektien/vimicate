@@ -1,4 +1,5 @@
-import { HistoryTraversalChanged, continueHistoryScan, recordHistoryTransport, revalidateHistoryCursor } from './historyTransport';
+import { HistoryTraversalChanged, continueHistoryScan, historyBoundary, recordHistoryTransport, revalidateHistoryCursor } from './historyTransport';
+import type { MissingBoundary } from './olderHistoryBoundary';
 import { transcriptPublicationIdentity } from './transcriptIdentityWall';
 import type { OpenClawClient } from './OpenClawClient';
 import { loadNextArchivedSegment, type ArchivedHistoryState } from './archivedHistory';
@@ -11,7 +12,7 @@ import { messagesFromPayload } from '../workspace/historyMessageProjection';
 
 const readLimit = Symbol('older history read limit');
 type Batch = { older: WorkspaceMessage[]; cursor: HistoryCursor | null; archive: ArchivedHistoryState | null;
-  addedVisibleRowCount: number; outcome: 'extension' | 'overlap' | 'scan' | 'partial' | 'exhausted' | 'budget'; problem?: unknown };
+  addedVisibleRowCount: number; missingBoundary?: MissingBoundary; outcome: 'extension' | 'overlap' | 'scan' | 'partial' | 'exhausted' | 'budget'; problem?: unknown };
 
 /** Stage one bounded user-visible increment before publishing any cursor or row. */
 export async function loadVisibleOlderHistoryBatch(input: {
@@ -25,6 +26,8 @@ export async function loadVisibleOlderHistoryBatch(input: {
   let reads = 0;
   let problem: unknown;
   let revalidating = Boolean(cursor?.transport?.scan?.revalidate);
+  let fromNewest = Boolean(cursor?.transport?.scan?.fromNewest);
+  let missingBoundary: MissingBoundary | undefined;
   let scanning = false;
   let rebase = false;
   let revalidatedGeneration: string | undefined;
@@ -55,7 +58,7 @@ export async function loadVisibleOlderHistoryBatch(input: {
         const payload = await loadPresentationBoundedOlderPage(80, async limit => {
           if (reads >= OLDER_READ_LIMIT) throw readLimit;
           reads++;
-          return input.client.history(input.sessionKey, limit, currentOffset);
+          return input.client.history(input.sessionKey, limit, currentOffset, 'olderPaging');
         }, input.owns, value => fits(input.client.decorateMessages(messagesFromPayload(value, input.path, [...input.visible, ...older, ...(input.projectionContext?.() ?? [])]), input.sessionKey)));
         if (!payload) break;
         const next = historyCursorFromPayload(payload, input.sessionKey);
@@ -74,6 +77,7 @@ export async function loadVisibleOlderHistoryBatch(input: {
           revalidatedGeneration = cursor?.transport?.receipts.find(receipt => receipt.sessionId)?.sessionId;
           cursor = revalidateHistoryCursor(cursor, review([], true), input.sessionKey);
           revalidating = true;
+          fromNewest = true;
           continue;
         }
         if (revalidatedGeneration && recorded.transport?.receipts.at(-1)?.sessionId !== revalidatedGeneration) {
@@ -86,7 +90,14 @@ export async function loadVisibleOlderHistoryBatch(input: {
           cursor = recorded;
           if (at < 0) {
             cursor = continueHistoryScan(cursor, review([], true), true);
-            if (!next.hasMore) throw new Error('Older history boundary is no longer available.');
+            if (!next.hasMore) {
+              // Every record of this session was read, so another scan finds nothing new.
+              // A row from an earlier generation was never expected here and proves nothing.
+              const sessionId = recorded.transport?.receipts.at(-1)?.sessionId;
+              const edge = historyBoundary(review([], true), input.sessionKey);
+              if (fromNewest && boundary && sessionId && edge?.transcriptSessionId === sessionId) missingBoundary = { identity: boundary, sessionId };
+              throw new Error('Older history boundary is no longer available.');
+            }
             continue;
           }
           // Only the witnessed older side is eligible. Newer scanned pages
@@ -122,12 +133,13 @@ export async function loadVisibleOlderHistoryBatch(input: {
   const retained = review([], true);
   if (cursor && (scanning || revalidating || rebase)) cursor = rebase
     ? revalidateHistoryCursor(cursor, retained, input.sessionKey)
-    : continueHistoryScan(cursor, retained, revalidating);
+    : continueHistoryScan(cursor, retained, revalidating, fromNewest);
   const visibleCount = addedOlderVisibleRowCount(input.visible, retained, input.context);
   const outcome: Batch['outcome'] = problem ? 'partial' : visibleCount ? 'extension'
     : reads >= OLDER_READ_LIMIT ? 'budget' : scanning && !older.length ? 'scan'
     : older.length ? 'overlap' : 'exhausted';
   return { older, cursor, archive, outcome,
     addedVisibleRowCount: visibleCount,
+    ...(missingBoundary ? { missingBoundary } : {}),
     ...(problem ? { problem } : {}) };
 }

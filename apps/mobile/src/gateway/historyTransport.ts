@@ -13,7 +13,8 @@ export type HistoryTransportReceipt = {
 export type HistoryTransport = {
   receipts: HistoryTransportReceipt[];
   boundary?: string;
-  scan?: { offset: number; revalidate: boolean };
+  /** `fromNewest` is set while a revalidation has read every page since the newest record. */
+  scan?: { offset: number; revalidate: boolean; fromNewest?: true };
 };
 /** A stale tail-relative offset must be re-witnessed, never arithmetically adjusted. */
 export class HistoryTraversalChanged extends Error {
@@ -78,12 +79,12 @@ export function reconcileHistoryCursor(cursor: HistoryCursor | null, rows: reado
 export function revalidateHistoryCursor(cursor: HistoryCursor | null, rows: readonly WorkspaceMessage[], sessionKey: string): HistoryCursor {
   const edge = historyBoundary(rows, sessionKey);
   return { sessionKey, hasMore: true, nextOffset: 0, totalMessages: cursor?.totalMessages ?? 0,
-    transport: { receipts: [], ...(edge ? { boundary: transcriptPublicationIdentity(edge) } : {}), scan: { offset: 0, revalidate: Boolean(edge) } } };
+    transport: { receipts: [], ...(edge ? { boundary: transcriptPublicationIdentity(edge) } : {}), scan: { offset: 0, revalidate: Boolean(edge), ...(edge ? { fromNewest: true as const } : {}) } } };
 }
 
-export function continueHistoryScan(cursor: HistoryCursor, rows: readonly WorkspaceMessage[], revalidate: boolean): HistoryCursor {
+export function continueHistoryScan(cursor: HistoryCursor, rows: readonly WorkspaceMessage[], revalidate: boolean, fromNewest = false): HistoryCursor {
   const edge = historyBoundary(rows, cursor.sessionKey);
   return { ...cursor, transport: { receipts: cursor.transport?.receipts ?? [],
     ...(edge ? { boundary: transcriptPublicationIdentity(edge) } : {}),
-    ...(cursor.hasMore && cursor.nextOffset !== null ? { scan: { offset: cursor.nextOffset, revalidate } } : {}) } };
+    ...(cursor.hasMore && cursor.nextOffset !== null ? { scan: { offset: cursor.nextOffset, revalidate, ...(revalidate && fromNewest ? { fromNewest: true as const } : {}) } } : {}) } };
 }

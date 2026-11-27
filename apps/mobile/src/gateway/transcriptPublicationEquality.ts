@@ -12,7 +12,7 @@ function sameWorkspaceMessage(left: WorkspaceMessage, right: WorkspaceMessage) {
   return left === right || (left.text === right.text
     && left.chatCumulativeText === right.chatCumulativeText
     && left.claudeNativeFullText === right.claudeNativeFullText
-    && left.cliEndTurn === right.cliEndTurn
+    && left.cliEndTurn === right.cliEndTurn && left.cliToolUse === right.cliToolUse
     && left.terminalReplyText === right.terminalReplyText
     && sameWorkspaceMessageExceptText(left, right));
 }
@@ -48,6 +48,8 @@ export function sameWorkspaceMessageExceptText(left: WorkspaceMessage, right: Wo
     && left.idempotencyKey === right.idempotencyKey
     && left.absorbedLiveIdentity?.messageId === right.absorbedLiveIdentity?.messageId
     && left.absorbedLiveIdentity?.runId === right.absorbedLiveIdentity?.runId
+    && left.absorbedLiveIdentity?.canonicalRunId === right.absorbedLiveIdentity?.canonicalRunId
+    && left.absorbedLiveIdentity?.transcriptSessionId === right.absorbedLiveIdentity?.transcriptSessionId
     && left.historyOmission?.firstTailMessageId === right.historyOmission?.firstTailMessageId
     && left.historyOmission?.promptMessageId === right.historyOmission?.promptMessageId
     && left.toolGroup?.count === right.toolGroup?.count

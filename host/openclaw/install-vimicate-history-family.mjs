@@ -25,8 +25,10 @@ const sourceModules = [
   "vimicate-history-chain-witness.mjs",
   "vimicate-history-family-plugin-runtime.mjs",
   "vimicate-narration-record-contract.mjs",
+  "vimicate-narration-validation.mjs",
   "vimicate-narration-page-views.mjs",
   "vimicate-narration-state-store.mjs",
+  "vimicate-narration-worker.mjs",
   "vimicate-narration-plugin-runtime.mjs"
 ];
 

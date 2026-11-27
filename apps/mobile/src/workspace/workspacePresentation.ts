@@ -47,7 +47,12 @@ export function presentWorkspaceProjects(projects: WorkspaceProject[], mode: 'ma
 
 export function visibleWorkspaceProjects(projects: WorkspaceProject[], mode: 'manual' | 'activity', collapsedRootKeys: ReadonlySet<string>) {
   if (mode === 'activity' || collapsedRootKeys.size === 0) return projects;
-  return projects.filter((project) => project.kind !== 'thread' || !collapsedRootKeys.has(project.rootSessionKey || ''));
+  return projects.filter((project) => project.kind !== 'thread' || !workspaceThreadsFolded(project.rootSessionKey || '', mode, collapsedRootKeys));
+}
+
+/** Whether a root's child threads are folded out of the listed rail rows. */
+export function workspaceThreadsFolded(rootSessionKey: string, mode: 'manual' | 'activity', collapsedRootKeys: ReadonlySet<string>) {
+  return mode === 'manual' && collapsedRootKeys.has(rootSessionKey);
 }
 
 function compareActivity(left: WorkspaceProject, right: WorkspaceProject) {

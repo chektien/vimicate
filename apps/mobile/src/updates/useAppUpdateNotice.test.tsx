@@ -6,10 +6,12 @@ const expo = vi.hoisted(() => ({ state: {} as Record<string, unknown>, reload: v
 vi.mock('expo-updates', () => ({ useUpdates: () => expo.state, UpdateInfoType: { NEW: 'new' }, isEnabled: true,
   reloadAsync: expo.reload, checkForUpdateAsync: expo.check, fetchUpdateAsync: expo.fetch }));
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1.0' }));
+const store = vi.hoisted(() => ({ values: new Map<string, string>(), load: vi.fn(), save: vi.fn() }));
+vi.mock('../storage/workspaceStore', () => ({ loadValue: store.load, saveValue: store.save }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   const Host = ({ children, testID }: { children?: React.ReactNode; testID?: string }) => createElement('div', { 'data-testid': testID }, children);
-  return { View: Host, Text: Host, StyleSheet: { create: (styles: unknown) => styles },
+  return { View: Host, Text: Host, ScrollView: Host, useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }), StyleSheet: { create: (styles: unknown) => styles },
     Pressable: ({ children, onPress, accessibilityLabel, disabled }: { children?: React.ReactNode; onPress?: () => void; accessibilityLabel?: string; disabled?: boolean }) => createElement('button', { onClick: onPress, 'aria-label': accessibilityLabel, disabled }, children) };
 });
 import { AppUpdateNotice } from './AppUpdateNotice';
@@ -20,9 +22,13 @@ let root: Root;
 let container: HTMLDivElement;
 const persistDraft = vi.fn(async () => {});
 function Harness({ hold = null }: { hold?: 'submission' | 'attachments' | null }) { notice = useAppUpdateNotice(hold, persistDraft); return <AppUpdateNotice notice={notice} />; }
+const settle = async () => { await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); }); };
 const click = async (label: string) => { await act(async () => { (container.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement).click(); }); };
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('React', React); vi.clearAllMocks(); persistDraft.mockResolvedValue(undefined);
+  store.values.clear();
+  store.load.mockImplementation(async (key: string) => store.values.get(key) ?? null);
+  store.save.mockImplementation(async (key: string, value: string) => { store.values.set(key, value); });
   expo.state = { currentlyRunning: { updateId: 'installed', manifest: manifest('Installed notes') }, restartCount: 1,
     isUpdatePending: false, isRestarting: false };
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
@@ -42,9 +48,59 @@ describe('reopening update notes', () => {
     }
     expect(expo.reload).not.toHaveBeenCalled(); expect(expo.check).not.toHaveBeenCalled(); expect(expo.fetch).not.toHaveBeenCalled();
   });
-  it('can show currently installed notes after a cold launch, without an automatic notification', async () => {
+  it('announces a newly running update once after a cold launch, however it was applied', async () => {
     expo.state.restartCount = 0;
-    await act(async () => root.render(<Harness />)); expect(container.textContent).toBe('');
+    await act(async () => root.render(<Harness />)); await settle();
+    expect(container.textContent).toContain('UPDATED');
+    expect(container.textContent).toContain('Installed notes');
+    expect(store.save).toHaveBeenCalledWith('updates.announcedRunningUpdate', 'installed');
+    await click('Dismiss update notification'); expect(container.textContent).toBe('');
+    await act(async () => root.unmount()); root = createRoot(container);
+    await act(async () => root.render(<Harness />)); await settle();
+    expect(container.textContent).toBe('');
+  });
+  it('does not consume an announcement hidden behind a pending update', async () => {
+    expo.state.restartCount = 0; expo.state.isUpdatePending = true;
+    expo.state.downloadedUpdate = { type: 'new', updateId: 'next', manifest: manifest('Next notes') };
+    await act(async () => root.render(<Harness />)); await settle();
+    expect(container.textContent).toContain('UPDATE READY'); expect(store.save).not.toHaveBeenCalled();
+    await click('Dismiss update notification');
+    expo.state.isUpdatePending = false; delete expo.state.downloadedUpdate;
+    await act(async () => root.unmount()); root = createRoot(container);
+    await act(async () => root.render(<Harness />)); await settle();
+    expect(container.textContent).toContain('Installed notes');
+    expect(store.save).toHaveBeenCalledWith('updates.announcedRunningUpdate', 'installed');
+  });
+  it('records notes viewed and dismissed before storage finishes loading', async () => {
+    expo.state.restartCount = 0;
+    let resolveLoad: (value: string | null) => void = () => {};
+    store.load.mockImplementationOnce(() => new Promise<string | null>((resolve) => { resolveLoad = resolve; }));
+    await act(async () => root.render(<Harness />));
+    await act(async () => { notice.showNotes(); });
+    await click('Dismiss update notification'); expect(container.textContent).toBe('');
+    await act(async () => { resolveLoad(null); }); await settle();
+    expect(container.textContent).toBe('');
+    expect(store.save).toHaveBeenCalledWith('updates.announcedRunningUpdate', 'installed');
+  });
+  it('lets the durable record, not the restart count, decide automatic notices', async () => {
+    expo.state.restartCount = 1; store.values.set('updates.announcedRunningUpdate', 'installed');
+    await act(async () => root.render(<Harness />)); await settle();
+    expect(container.textContent).toBe('');
+  });
+  it('stays quiet for an embedded launch or unreadable storage', async () => {
+    expo.state.restartCount = 0;
+    expo.state.currentlyRunning = { updateId: 'embedded-build', isEmbeddedLaunch: true, manifest: manifest('Embedded notes') };
+    await act(async () => root.render(<Harness />)); await settle();
+    expect(container.textContent).toBe(''); expect(store.load).not.toHaveBeenCalled();
+    expo.state.currentlyRunning = { updateId: 'installed', manifest: manifest('Installed notes') };
+    store.load.mockRejectedValueOnce(new Error('database unavailable'));
+    await act(async () => root.render(<Harness />)); await settle();
+    expect(container.textContent).toBe(''); expect(store.save).not.toHaveBeenCalled();
+  });
+  it('can show already announced installed notes after a cold launch, without an automatic notification', async () => {
+    expo.state.restartCount = 0;
+    store.values.set('updates.announcedRunningUpdate', 'installed');
+    await act(async () => root.render(<Harness />)); await settle(); expect(container.textContent).toBe('');
     await act(async () => { notice.showNotes(); });
     expect(container.textContent).toContain('Installed notes detail');
     expect(container.textContent).toContain('installed · ready to use');

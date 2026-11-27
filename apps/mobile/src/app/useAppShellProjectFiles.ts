@@ -137,5 +137,10 @@ export function useAppShellProjectFiles(options: GatewayFileLocations & {
   const open = () => { linkRequest.current += 1; selectLocation(location); if (!browser.open) browser.openBrowser(); };
   const requestFocus = () => { options.hidePromptKeyboard(); publishFocused(true); };
   const releaseFocus = () => publishFocused(false);
-  return { browser, rootLabel: location === 'shared' ? 'iCloud Downloads' : location === 'located' ? located.rootLabel : 'Project', rootPath: location === 'shared' ? '~/icloud/Downloads' : location === 'located' ? located.rootPath : projectPath, focused, focusedRef, open, requestFocus, releaseFocus, linkOpener };
+  /** What C-j in Files would leave: the thread it belongs to, and whether nothing in Files lies below. Null unless Files owns keys. */
+  const aboveNotice = () => focusedRef.current ? { scope: linkScope, atBottomEdge: options.isPad && browser.atBottomEdge() } : null;
+  /** Leaving a notice returns to the Files that entered it, never another thread's or a closed pane. */
+  const canReturn = (scope: string) => scope === linkScope && browser.isOpen();
+  const returnFocus = (scope: string) => { if (canReturn(scope)) requestFocus(); };
+  return { browser, rootLabel: location === 'shared' ? 'iCloud Downloads' : location === 'located' ? located.rootLabel : 'Project', rootPath: location === 'shared' ? '~/icloud/Downloads' : location === 'located' ? located.rootPath : projectPath, focused, focusedRef, open, requestFocus, releaseFocus, aboveNotice, canReturn, returnFocus, linkOpener };
 }

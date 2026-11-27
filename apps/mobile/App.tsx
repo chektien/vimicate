@@ -53,6 +53,7 @@ const interactionUpdateFixture: AppUpdateNoticeController = {
     ],
     updateLabel: '01a04799-fixture',
   }),
+  updateKey: '01a04799-fixture',
   expanded: false,
   toggleNotes: () => undefined,
   showNotes: () => 'update notes opened',

@@ -8,6 +8,8 @@ export type AppUpdateNoticeInput = {
   releaseTitle?: string | undefined;
   fixes?: string[] | undefined;
   updateLabel?: string | undefined;
+  /** The update running now, shown beside a downloaded one that is waiting. */
+  runningLabel?: string | undefined;
 };
 
 export type AppUpdateNoticePresentation =
@@ -23,10 +25,20 @@ export type AppUpdateNoticePresentation =
       releaseTitle?: string | undefined;
       fixes: string[];
       updateLabel?: string | undefined;
+      /** What runs now, for a waiting update's detail line. Status messages keep the plain detail. */
+      running?: string | undefined;
     };
 
 export function appUpdateNoticePresentation(input: AppUpdateNoticeInput): AppUpdateNoticePresentation {
   if ((!input.pending && !input.applied) || input.dismissed) return { visible: false };
+  const presentation = waitingPresentation(input);
+  // A waiting update names what runs now in its detail line, so the one-line summary keeps its width.
+  if (!presentation.visible || presentation.applied || !input.runningLabel) return presentation;
+  // A rollback carries no id. Where restart leads matters most, so it reads first.
+  return { ...presentation, running: input.updateLabel ? `running ${input.runningLabel}` : `restart returns to the built-in build · running ${input.runningLabel}` };
+}
+
+function waitingPresentation(input: AppUpdateNoticeInput): AppUpdateNoticePresentation {
   const release = {
     releaseTitle: input.releaseTitle,
     fixes: input.fixes ?? [],

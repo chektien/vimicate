@@ -10,6 +10,7 @@ vi.mock('react-native', async () => {
   return { View: Host, Text: Host, Pressable: Host, StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 } };
 });
 vi.mock('./GatewayImage', () => ({ GatewayImage: () => <span>thumbnail</span> }));
+vi.mock('./TranscriptArtifactFileCard', () => ({ TranscriptArtifactFileCard: () => null }));
 vi.mock('./TranscriptMarkdownLine', () => ({ TranscriptMarkdownLine: ({ line }: { line: { source: string } }) => <span>{line.source}</span> }));
 import { TranscriptSourceRow } from './TranscriptSourceRow';
 import { buildVisibleTranscriptRenderRows } from './transcriptVisibleRows';

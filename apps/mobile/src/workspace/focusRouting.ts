@@ -4,8 +4,11 @@ import { normalizedHardwareKey } from '../keyboard/hardwareKey';
 export type TerminalSurface = 'prompt' | 'transcript';
 export type WorkspaceFocus = 'projects' | TerminalSurface;
 export type FocusRouting = { target: WorkspaceFocus; rememberedTerminal: TerminalSurface };
-export type PaneShortcutContext = { filesOpen: boolean; filesFocused: boolean };
+/** `noticeEnterable`: a visible update notice directly below the focused Normal-mode prompt or
+ * the bottom of Files. `noticeFromFiles`: the focused notice was entered from Files that can still take focus. */
+export type PaneShortcutContext = { filesOpen: boolean; filesFocused: boolean; noticeEnterable?: boolean; noticeFocused?: boolean; noticeFromFiles?: boolean };
 export type FileFocusDisposition = 'preserve' | 'open' | 'acquire' | 'release';
+export type NoticeFocusDisposition = 'preserve' | 'acquire' | 'release';
 
 export function resolvePaneShortcutPrefix(pending: boolean, input: HardwareKeyEvent, enabled: boolean) {
   const key = input.key.toLowerCase();
@@ -38,10 +41,24 @@ export function applyPaneShortcut(
   state: FocusRouting,
   input: HardwareKeyEvent,
   context: PaneShortcutContext = { filesOpen: false, filesFocused: false },
-): { state: FocusRouting; handled: boolean; fileFocus: FileFocusDisposition } {
+): { state: FocusRouting; handled: boolean; fileFocus: FileFocusDisposition; noticeFocus?: NoticeFocusDisposition } {
   const preserve = { state, handled: false, fileFocus: 'preserve' as const };
   if (!input.control) return preserve;
   const key = input.key.toLowerCase();
+  const down = key === 'j' || key === 'down';
+  if (context.noticeFocused) {
+    // The notice is the bottom-most surface; the pane that entered it is above it.
+    if (down) return { state, handled: true, fileFocus: 'preserve', noticeFocus: 'preserve' };
+    const up = key === 'k' || key === 'up';
+    const routed = up && context.noticeFromFiles
+      ? { state, handled: true, fileFocus: 'acquire' as const }
+      : up ? { state: focusWorkspaceTarget(state, 'prompt'), handled: true, fileFocus: 'preserve' as const }
+      : applyPaneShortcut(state, input, { filesOpen: context.filesOpen, filesFocused: false });
+    return routed.handled ? { ...routed, noticeFocus: 'release' } : routed;
+  }
+  if (down && context.noticeEnterable && (context.filesFocused ? !input.command && !input.option : state.target === 'prompt')) {
+    return { state, handled: true, fileFocus: context.filesFocused ? 'release' : 'preserve', noticeFocus: 'acquire' };
+  }
   if (context.filesFocused) {
     if (key === 'h' || key === 'left') return { state: focusWorkspaceTarget(state, state.rememberedTerminal), handled: true, fileFocus: 'release' };
     if (key === 'l' || key === 'right') return { state, handled: true, fileFocus: 'preserve' };

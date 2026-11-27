@@ -24,7 +24,7 @@ function fixture(identity: unknown = auth(), target = endpoint, policy: unknown 
     }
     return payload;
   });
-  return { payload, request, load: () => readUsage(request, target, policy, now) };
+  return { payload, request, load: async () => (await readUsage(request, target, policy, now)).payload };
 }
 function quota(payload: Record<string, unknown>) {
   return providerQuotaForProject({ phase: 'ready', snapshot: { payload, receivedAt: now } }, { modelProvider: 'claude-cli' } as never, now);
@@ -76,11 +76,11 @@ describe('account-scoped weekly-only quota policy', () => {
   });
   it.each(['wss://other.example', 'wss://home.example:1234', 'ws://home.example', 'invalid'])('does not apply HOME policy to another Gateway %s', async (target) => {
     const test = fixture(auth(), target); expect(await test.load()).toEqual(test.payload);
-    expect(test.request).toHaveBeenCalledTimes(1);
+    expect(test.request.mock.calls.filter(call => call[0] === 'usage.status')).toHaveLength(1);
   });
   it.each([null, {}, [], [{ ...policies[0], profileId: '' }]])('ignores absent or malformed policy %#', async (policy) => {
     const test = fixture(auth(), endpoint, policy); expect(await test.load()).toEqual(test.payload);
-    expect(test.request).toHaveBeenCalledTimes(1);
+    expect(test.request.mock.calls.filter(call => call[0] === 'usage.status')).toHaveLength(1);
   });
   it('preserves other providers, weekly warnings, provider errors and missing weekly data', async () => {
     const test = fixture(); test.payload.providers[0]!.windows[1]!.usedPercent = 95;
@@ -92,12 +92,27 @@ describe('account-scoped weekly-only quota policy', () => {
     const failed = fixture(); Object.assign(failed.payload.providers[0]!, { error: 'HTTP 429' });
     expect(quota(await failed.load())?.text).toBe('quota rate-limited');
   });
-  it('does not suppress a work-account reading when selection changes during the usage read', async () => {
+  it('accepts that a switch between selection and usage can filter one reading, corrected by the next read', async () => {
     const payload = usage(); let selected = 'anthropic:home';
     const request = vi.fn(async (method: string) => {
       if (method === 'models.authStatus') return auth([selected]);
       selected = 'anthropic:work'; return payload;
     });
-    expect(await readUsage(request, endpoint, policies, now)).toEqual(payload);
+    // No trailing auth read: it would refresh the shared Gateway usage slot under another key on every read.
+    expect(quota((await readUsage(request, endpoint, policies, now)).payload)?.text).toBe('last known 2m · Week 80%');
+    expect(request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status']);
+    expect((await readUsage(request, endpoint, policies, now)).payload).toEqual(payload);
+  });
+  it('reads selection once, before usage, when no weekly-only policy applies', async () => {
+    const test = fixture(auth(['anthropic:work']));
+    await test.load();
+    // A trailing auth read would refresh the Gateway usage cache under another key.
+    expect(test.request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status']);
+  });
+  it('sends nothing further once its owner retires', async () => {
+    let owned = true;
+    const request = vi.fn(async (method: string) => { if (method === 'models.authStatus') { owned = false; return auth(); } return usage(); });
+    await expect(readUsage(request, endpoint, policies, now, undefined, () => owned)).rejects.toThrow('retired');
+    expect(request.mock.calls.map(call => call[0])).toEqual(['models.authStatus']);
   });
 });

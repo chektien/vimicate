@@ -11,8 +11,11 @@ import type { PendingFinalAnswerRegistry } from './pendingFinalAnswerRegistry';
 import { sessionOwnsDetailPublication } from './sessionPublicationOwnership';
 import type { SessionRunMonitorOwners } from './sessionRunMonitorOwners';
 import type { SessionRunRegistry } from './sessionRunRegistry';
+import { endedWithoutReply } from './gatewaySilentTerminal';
 import { latestPresentationWindow } from './historyWindow';
 import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
+import type { ThreadEntryHistoryPresentation } from './sessionHistoryView';
+import type { HistoryReadOrigin } from '../diagnostics/historyReadLedger';
 
 type GatewayRunMonitorDependencies = {
   client: OpenClawClient;
@@ -22,7 +25,7 @@ type GatewayRunMonitorDependencies = {
   pendingFinalAnswers: { current: PendingFinalAnswerRegistry };
   silentTerminalRuns: { current: Set<string> };
   hasPublishedFinalForRun: (sessionKey: string, runId: string) => boolean;
-  loadHistory: (sessionKey: string) => Promise<WorkspaceMessage[] | undefined>;
+  loadHistory: (sessionKey: string, presentation?: ThreadEntryHistoryPresentation, requireFreshSnapshot?: boolean, reuseUnchanged?: boolean, origin?: HistoryReadOrigin) => Promise<WorkspaceMessage[] | undefined>;
   updateSessionMessages: (sessionKey: string, action: SetStateAction<WorkspaceMessage[]>) => void;
   persistPendingFinalAnswers: () => void;
   persistRuns: () => void;
@@ -81,7 +84,7 @@ export function useGatewayRunMonitor(dependencies: GatewayRunMonitorDependencies
     if (applied) { persistRuns(); publishSelectedRun(sessionKey); if (selectedRef.current === sessionKey) setDetail(runTerminalDetail(terminal)); }
     let latest: WorkspaceMessage[] | undefined;
     try {
-      latest = await loadHistory(sessionKey);
+      latest = await loadHistory(sessionKey, 'preserve-review', false, false, 'runCompletion');
     } finally {
       // A late Gateway failure after the saved answer is not a crashed thread.
       if (settledPhase === 'failed' && ownsContinuation() && latest && runAnsweredBeforeFailure(latest, acceptedRunId)) {
@@ -99,8 +102,9 @@ export function useGatewayRunMonitor(dependencies: GatewayRunMonitorDependencies
     else if ((latest && hasRenderedAssistantFinalForRun(latest, acceptedRunId))
       || hasPublishedFinalForRun(sessionKey, acceptedRunId)) settleVisibleCompletion(sessionKey, acceptedRunId);
     else {
-      pendingFinalAnswers.current.register(sessionKey, acceptedRunId); persistPendingFinalAnswers();
-      settleVisibleCompletion(sessionKey, acceptedRunId, true); startFinalAnswerRecovery(sessionKey, acceptedRunId);
+      const withoutReply = endedWithoutReply(terminal);
+      pendingFinalAnswers.current.register(sessionKey, acceptedRunId, undefined, withoutReply); persistPendingFinalAnswers();
+      settleVisibleCompletion(sessionKey, acceptedRunId, !withoutReply); startFinalAnswerRecovery(sessionKey, acceptedRunId);
     }
   }, [client, hasPublishedFinalForRun, loadHistory, pendingFinalAnswers, persistPendingFinalAnswers, persistRuns, publishSelectedRun, runRegistry, scenePublicationAuthority, selectedRef, setDetail, settleVisibleCompletion, silentTerminalRuns, startFinalAnswerRecovery, updateSessionMessages]);
 

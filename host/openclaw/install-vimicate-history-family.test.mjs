@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createOpenClawHistoryFamilyLedgerWriter } from "./vimicate-history-family-ledger.mjs";
 import { VIMICATE_ARCHIVED_FAMILY_PROOF } from "./vimicate-history-family-contract.mjs";
@@ -19,8 +20,10 @@ const sourceModules = [
   "vimicate-history-chain-witness.mjs",
   "vimicate-history-family-plugin-runtime.mjs",
   "vimicate-narration-record-contract.mjs",
+  "vimicate-narration-validation.mjs",
   "vimicate-narration-page-views.mjs",
   "vimicate-narration-state-store.mjs",
+  "vimicate-narration-worker.mjs",
   "vimicate-narration-plugin-runtime.mjs"
 ];
 
@@ -320,24 +323,30 @@ function spawnRun(packageDir, environment = {}) {
   };
 }
 
-async function waitForFile(file) {
-  const deadline = Date.now() + 10_000;
+async function waitForInstallerReady(file, signal) {
+  // Only test-owned pause markers include cold process/staging initialization.
+  assert.match(file, /\.ready$/);
+  const deadline = Date.now() + 180_000;
   while (true) {
+    signal?.throwIfAborted();
     if (await fs.stat(file).then(() => true, () => false)) return;
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await delay(10, undefined, { signal });
   }
 }
 
-async function waitForFileWhileRunning(file, running) {
-  await Promise.race([
-    waitForFile(file),
-    running.completed.then((result) => {
-      throw new Error(
-        `installer exited before ${file}: code=${result.code} stderr=${result.stderr}`
-      );
-    })
-  ]);
+async function waitForInstallerReadyWhileRunning(file, running) {
+  const controller = new AbortController();
+  try {
+    await Promise.race([
+      waitForInstallerReady(file, controller.signal),
+      running.completed.then((result) => {
+        throw new Error(`installer exited before ${file}: code=${result.code} stderr=${result.stderr}`);
+      })
+    ]);
+  } finally {
+    controller.abort();
+  }
 }
 
 function validAuthority(overrides = {}) {
@@ -661,7 +670,7 @@ test("retargeting a symlinked ancestor cannot redirect an accepted transaction",
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "after-initial-generation-before-validation"
   });
-  await waitForFileWhileRunning(`${control}.ready`, running);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   const replacementAlias = `${alias}.replacement`;
   await fs.symlink(protectedParent, replacementAlias);
   await fs.rename(replacementAlias, alias);
@@ -964,7 +973,7 @@ test("exclusive advisory lock blocks a second installer and reuses an unlocked l
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "before-source-revalidation"
   });
-  await waitForFileWhileRunning(`${control}.ready`, running);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   assert.throws(() => run(files.packageDir), /another installer holds the advisory lock/);
   await fs.writeFile(`${control}.continue`, "continue\n");
   const completed = await running.completed;
@@ -993,7 +1002,7 @@ test("source generation mutation aborts before package replacement", async (t) =
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "before-source-revalidation"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   const manifest = path.join(files.packageDir, "package.json");
   const value = JSON.parse(await fs.readFile(manifest, "utf8"));
   value.concurrentMutation = true;
@@ -1015,7 +1024,7 @@ test("version and native-support validation remain bound to the initial generati
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "after-initial-generation-before-validation"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   const schema = path.join(files.packageDir, "dist", "schema-fixture.js");
   await fs.appendFile(schema, "\n// concurrent generation\n");
   await fs.writeFile(`${control}.continue`, "continue\n");
@@ -1035,7 +1044,7 @@ test("commit-boundary mutation is restored and never leaves the target absent", 
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "after-target-move-before-backup-validation"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   assert.equal(await fs.stat(files.packageDir).then(() => true, () => false), false);
   const backupName = (await fs.readdir(files.root)).find((name) => name.includes("vimicate-backup"));
   assert.ok(backupName);
@@ -1069,7 +1078,7 @@ test("managed extension child symlink is rejected without touching its victim", 
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "after-stage-copy-before-patch"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   const stageName = (await fs.readdir(files.root)).find((name) => name.includes("vimicate-stage"));
   assert.ok(stageName);
   const extension = path.join(
@@ -1098,7 +1107,7 @@ test("atomic package-directory replacement invalidates the bound authority", asy
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "after-package-authority"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   const replacement = path.join(files.root, "replacement-package");
   const displaced = path.join(files.root, "displaced-package");
   await fs.cp(files.packageDir, replacement, { recursive: true, preserveTimestamps: true });
@@ -1130,7 +1139,7 @@ test("installer source modules are copied from one snapshot and revalidated", as
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "before-source-revalidation"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   await fs.appendFile(
     path.join(installerSource, sourceModules[0]),
     "\n// concurrent installer source mutation\n"
@@ -1151,7 +1160,7 @@ test("post-install atomic replacement is preserved and never reported as accepte
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "after-stage-install-before-validation"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, running);
   const backupName = (await fs.readdir(files.root)).find((name) => name.includes("vimicate-backup"));
   assert.ok(backupName);
   const replacement = path.join(files.root, "post-install-replacement");
@@ -1188,7 +1197,7 @@ test("advisory lock admits one of three installers without stale-lock ABA", asyn
     VIMICATE_INSTALLER_TEST_CONTROL: control,
     VIMICATE_INSTALLER_TEST_PAUSE_AT: "before-source-revalidation"
   });
-  await waitForFile(`${control}.ready`);
+  await waitForInstallerReadyWhileRunning(`${control}.ready`, winner);
   const contenders = [spawnRun(files.packageDir), spawnRun(files.packageDir)];
   const rejected = await Promise.all(contenders.map((entry) => entry.completed));
   assert.deepEqual(rejected.map((entry) => entry.code), [1, 1]);

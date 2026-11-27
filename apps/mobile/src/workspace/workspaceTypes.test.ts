@@ -285,7 +285,7 @@ describe('workspace gateway adapters', () => {
   });
 
   it('restores embedded event chronology when Gateway appends delayed run records after newer steering prompts', () => {
-    const messages = messagesFromPayload({ sessionKey: 'agent:main:r3cap', messages: [
+    const messages = messagesFromPayload({ sessionKey: 'agent:main:sample-project', messages: [
       { id: 'prompt-1', role: 'user', timestamp: 1787764659052, content: 'edit the saved document' },
       { id: 'prompt-2', role: 'user', timestamp: 1787764680778, content: 'ask ccwork to check formatting' },
       { id: 'prompt-3', role: 'user', timestamp: 1787764692019, content: 'use ccwork where possible' },

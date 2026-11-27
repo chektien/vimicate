@@ -5,6 +5,7 @@ import { AppShell } from './AppShell';
 import { HistoryPublicationAuthority } from '../gateway/historyPublicationAuthority';
 import type { GatewayStatus, OpenClawClient } from '../gateway/OpenClawClient';
 import { providerQuotaForProject } from '../gateway/providerQuota';
+import type { ProviderUsageRead } from '../gateway/providerUsagePolicy';
 import type { GatewayProfile } from '../gateway/setupCode';
 import { useGatewayMessageRecovery } from '../gateway/useGatewayMessageRecovery';
 import { useProviderUsage } from '../gateway/useProviderUsage';
@@ -36,13 +37,15 @@ class SimulatorFakeGatewayIO {
 
   providerUsage() {
     const attempt = ++this.usageAttempt;
-    return this.schedule<Record<string, unknown>>(attempt === 1 ? 10_000 : attempt === 2 ? 13_000 : 5_000, (resolve, reject) => {
+    return this.schedule<ProviderUsageRead>(attempt === 1 ? 10_000 : attempt === 2 ? 13_000 : 5_000, (resolve, reject) => {
       if (attempt === 3) { reject(new Error('simulator quota unavailable')); return; }
       const usedPercent = attempt === 1 ? 25 : attempt === 2 ? 95 : 40;
-      resolve({
-        updatedAt: attempt === 1 ? Date.now() - 120_000 : Date.now(),
-        providers: [{ provider: 'openai', windows: [{ label: '5h', usedPercent }] }],
-      });
+      // The first reading is two minutes old at its provider, not a stale
+      // Gateway cache, so it renders `last known` without a revalidation read.
+      resolve({ billing: null, clockOffsetMs: 0, payload: {
+        updatedAt: Date.now(),
+        providers: [{ provider: 'openai', ...(attempt === 1 ? { observedAt: Date.now() - 120_000 } : {}), windows: [{ label: '5h', usedPercent }] }],
+      } });
     });
   }
 

@@ -1,5 +1,6 @@
 import { type WorkspaceAttachment, type WorkspaceMessage } from '../workspace/workspaceTypes';
 import { gatewayAttachments, gatewayContentText, messagesFromPayload } from '../workspace/historyMessageProjection';
+import { answerContent } from '../workspace/reasoningContent';
 import { assistantTextIsGatewayIncomplete, assistantTextIsGatewayOversizedPlaceholder } from './messageCompleteness';
 
 /** Loading is owned by a live request, never by a stored transcript row. */
@@ -9,7 +10,7 @@ export function inactiveMessageRecovery(recovery: WorkspaceMessage['recovery']):
 
 export function recoveredAssistantContent(payload: Record<string, unknown>, workspacePath = '') {
   const source = record(payload.message) || record(payload.item) || record(payload.result) || payload;
-  const content = source.content ?? source.text ?? source.message ?? source.body;
+  const content = answerContent(source, source.content ?? source.text ?? source.message ?? source.body);
   return { text: gatewayContentText(content), attachments: gatewayAttachments(source, workspacePath) };
 }
 

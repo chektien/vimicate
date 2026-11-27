@@ -1,4 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { EARLIER_HISTORY_NOT_FOUND } from '../gateway/olderHistoryBoundary';
 import { colors, type } from '../theme/tokens';
 
 /** A bounded review edge must never masquerade as the conversation's end. */
@@ -9,7 +10,7 @@ export function TranscriptHistoryEnd({ onPress, onLoadNewer, loadingNewer, probl
       disabled={loadingNewer} onPress={onLoadNewer} style={styles.action}>
       <Text style={styles.actionText}>{loadingNewer ? 'loading newer history…' : '↓ Load newer history · j again at end'}</Text>
     </Pressable> : null}
-    {problem ? <Text style={styles.error}>Latest history unavailable · try again</Text> : null}
+    {problem && problem !== EARLIER_HISTORY_NOT_FOUND ? <Text style={styles.error}>Latest history unavailable · try again</Text> : null}
     <Pressable accessibilityRole="button" accessibilityLabel="Jump to latest transcript messages"
       onPress={onPress} style={styles.action}>
       <Text style={styles.actionText}>↓ Jump to latest · G</Text>

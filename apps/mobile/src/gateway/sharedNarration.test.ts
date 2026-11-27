@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceMessage, WorkspaceProject } from '../workspace/workspaceTypes';
 import { loadSharedNarration, mergeSharedNarration, sharedNarrationStateForProject, type SharedNarrationTransport } from './sharedNarration';
 
-const sessionKey = 'agent:main:direct:vimicate-ios:project:r3cap';
+const sessionKey = 'agent:main:direct:vimicate-ios:project:sample-project';
 const sessionId = '00000000-0000-4000-b000-000000000126';
 const token = 'A'.repeat(43);
-const project: WorkspaceProject = { id: sessionKey, sessionKey, name: 'R3CAP', path: '~/repos/r3cap', branch: 'main', starred: false, threadCount: 1, state: 'running', sessionId };
+const project: WorkspaceProject = { id: sessionKey, sessionKey, name: 'sample project', path: '~/repos/sample-project', branch: 'main', starred: false, threadCount: 1, state: 'running', sessionId };
 
 function narrationRecord(runId: string, itemId: string, text: string, timestamp: number, sequence: number) {
   return { runId, itemId, text, firstSequence: sequence, lastSequence: sequence + 1, firstTimestampMs: timestamp, lastTimestampMs: timestamp + 10, revision: 2 };
@@ -36,30 +36,30 @@ describe('shared Gateway narration hydration', () => {
     expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({ cursor: 1, snapshotToken: token }));
   });
 
-  it('repairs the exact delayed R3CAP steering chronology and replaces an untimed live cache row', () => {
+  it('repairs delayed steering chronology and replaces an untimed live cache row', () => {
     const history: WorkspaceMessage[] = [
-      // The photographed run was still active. All three accepted prompts
+      // In this fixture the run is still active. All three accepted prompts
       // therefore remained optimistic/local when the delayed narration was
       // hydrated; a history-only sort cannot move narration across them.
-      { id: 'p1', role: 'user', text: 'edit the saved file', timestamp: '1787764659052', sessionKey, source: 'local' },
-      { id: 'p2', role: 'user', text: 'also ask ccwork', timestamp: '1787764680778', sessionKey, source: 'local' },
-      { id: 'p3', role: 'user', text: 'use ccwork where possible', timestamp: '1787764692019', sessionKey, source: 'local' },
+      { id: 'p1', role: 'user', text: 'start the example task', timestamp: '1800000001000', sessionKey, source: 'local' },
+      { id: 'p2', role: 'user', text: 'include a sample check', timestamp: '1800000003000', sessionKey, source: 'local' },
+      { id: 'p3', role: 'user', text: 'keep the sample concise', timestamp: '1800000004200', sessionKey, source: 'local' },
       { id: 'live-item-run-1-pre-1', role: 'narration', text: 'short preamble', runId: 'run-1', sessionKey, source: 'live', state: 'streaming' },
     ];
-    // The physical report was born from these exact source times: the first
+    // In source order the first
     // narration happened after the initial prompt but before either steer.
     // Arrival order grouped all three prompts first; source chronology must
     // recover the actual turn without relying on that arrival order.
     const durable: WorkspaceMessage[] = [
-      { id: 'live-item-run-1-pre-1', role: 'narration', text: 'complete preamble', timestamp: '1787764675398', runId: 'run-1', sessionKey, source: 'history' },
-      { id: 'live-item-run-1-pre-2', role: 'narration', text: 'delegation preamble', timestamp: '1787764691802', runId: 'run-1', sessionKey, source: 'history' },
+      { id: 'live-item-run-1-pre-1', role: 'narration', text: 'complete preamble', timestamp: '1800000002000', runId: 'run-1', sessionKey, source: 'history' },
+      { id: 'live-item-run-1-pre-2', role: 'narration', text: 'delegation preamble', timestamp: '1800000004000', runId: 'run-1', sessionKey, source: 'history' },
     ];
 
     const merged = mergeSharedNarration(history, durable);
     expect(merged.map((message) => message.id)).toEqual([
       'p1', 'live-item-run-1-pre-1', 'p2', 'live-item-run-1-pre-2', 'p3',
     ]);
-    expect(merged[1]).toMatchObject({ text: 'complete preamble', source: 'history', timestamp: '1787764675398' });
+    expect(merged[1]).toMatchObject({ text: 'complete preamble', source: 'history', timestamp: '1800000002000' });
   });
 
   it('rejects authority, snapshot, cursor and identity drift before publication', async () => {

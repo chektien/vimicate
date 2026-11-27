@@ -1,14 +1,21 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { canonicalQueuedPromptEvent, canonicalQueuedPromptWireRows } from './queuedPromptConsumption';
+import type { HistoryReadOrigin } from '../diagnostics/historyReadLedger';
 
 /** Native pending input is durable custody, not a durable execution scheduler.
  * A source chat final or a started ACK must never be treated as consumption. */
 export type GatewayQueuedInputScope = { sessionKey: string; sessionId: string; runId: string; agentId?: string };
-export type GatewayQueuedInputPort = { request(method: string, params?: Record<string, unknown>): Promise<unknown> };
+/** The transport default timeout applies. Receipt reads name the queue as their origin. */
+export type GatewayQueuedInputPort = { request(method: string, params?: Record<string, unknown>, timeoutMs?: number, origin?: HistoryReadOrigin): Promise<unknown> };
 export type GatewayQueuedInputState =
   | { state: 'queued' }
   | { state: 'consumed'; consumedByEventId: string }
   | { state: 'interrupted'; reason: 'interrupted' | 'cancelled' }
+  /** Absent from a complete custody snapshot of the same generation, with no
+   * receipt. The input is no longer waiting, but pickup is not proven: the
+   * Gateway deletes a single input's row both when it promotes it into the
+   * transcript and when a withdrawn input completes. */
+  | { state: 'released' }
   | { state: 'unknown' };
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -60,7 +67,8 @@ export function gatewayQueuedInputFromHistory(payload: unknown, scope: GatewayQu
   if (!receipts.length) {
     if (item) return { state: 'unknown' };
     const consumedByEventId = canonicalQueuedPromptEvent([...canonicalMessages, ...canonicalQueuedPromptWireRows(history)], scope);
-    return consumedByEventId ? { state: 'consumed', consumedByEventId } : { state: 'unknown' };
+    if (consumedByEventId) return { state: 'consumed', consumedByEventId };
+    return completeCustodySnapshot(history.pendingInputs) ? { state: 'released' } : { state: 'unknown' };
   }
   const receipt = record(receipts[0]);
   if (!receipt || receipt.runId !== scope.runId) return { state: 'unknown' };
@@ -88,15 +96,57 @@ export async function readGatewayQueuedInput(port: GatewayQueuedInputPort, scope
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}), inputRunIds: [scope.runId], limit: 1,
   };
-  const payload = await port.request('chat.history', params);
+  const payload = await port.request('chat.history', params, undefined, 'queue');
   const state = gatewayQueuedInputFromHistory(payload, scope, canonicalMessages);
   const page = validatedQueuedHistory(payload, scope);
-  if (state.state !== 'unknown' || !page || page.receipts.length || page.item) return state;
+  if (state.state !== 'unknown' && state.state !== 'released' || !page || page.receipts.length || page.item) return state;
   // Temporary custody can disappear before this client's display tail catches
   // up. One bounded read finds the committed input behind later tool activity.
   // Never infer consumption from an empty page or inspect another generation.
-  const recent = await port.request('chat.history', { ...params, limit: 64 });
-  return gatewayQueuedInputFromHistory(recent, scope, canonicalMessages);
+  const recent = gatewayQueuedInputFromHistory(await port.request('chat.history', { ...params, limit: 64 }, undefined, 'queue'), scope, canonicalMessages);
+  // Deleted custody never returns to the same generation. A later read that
+  // proves nothing does not undo the earlier complete-snapshot absence.
+  return recent.state === 'unknown' && state.state === 'released' ? state : recent;
+}
+
+export async function readRemoteQueueBatch(port: GatewayQueuedInputPort, scopes: readonly GatewayQueuedInputScope[],
+  canonical: readonly WorkspaceMessage[], owns: () => boolean) {
+  const first = scopes[0];
+  const runIds = [...new Set(scopes.map(scope => scope.runId))];
+  const unknown = (): GatewayQueuedInputState => ({ state: 'unknown' });
+  if (!first || scopes.length > 16 || scopes.some(scope => !validScope(scope) || scope.sessionKey !== first.sessionKey
+    || scope.sessionId !== first.sessionId || scope.agentId !== first.agentId)) return scopes.map(() => ({ receipt: unknown(), failed: true }));
+  const pages = new Map<number, Promise<Map<string, unknown>>>();
+  const fetchPage = async (limit: number) => {
+    if (!owns()) throw new Error('Queue read retired');
+    const page = record(await port.request('chat.history', { sessionKey: first.sessionKey,
+      ...(first.agentId ? { agentId: first.agentId } : {}), inputRunIds: runIds, limit }, undefined, 'queue'));
+    const receipts = new Map<string, unknown>();
+    if (!page || !Array.isArray(page.inputReceipts) || page.inputReceipts.length > runIds.length) return new Map<string, unknown>();
+    for (const value of page.inputReceipts) {
+      const runId = record(value)?.runId;
+      if (typeof runId !== 'string' || !runIds.includes(runId) || receipts.has(runId)) return new Map<string, unknown>();
+      receipts.set(runId, value);
+    }
+    return new Map(runIds.map(runId => [runId, { ...page, inputReceipts: receipts.has(runId) ? [receipts.get(runId)] : [] }]));
+  };
+  return Promise.all(scopes.map(async scope => {
+    const scopedPort: GatewayQueuedInputPort = { request: async (method, params) => {
+      const limit = params?.limit;
+      if (method !== 'chat.history' || limit !== 1 && limit !== 64 || !owns()) throw new Error('Invalid queue read');
+      const page = pages.get(limit) ?? fetchPage(limit); pages.set(limit, page);
+      return (await page).get(scope.runId);
+    } };
+    try { return { receipt: await readGatewayQueuedInput(scopedPort, scope, canonical), failed: false }; }
+    catch { return { receipt: unknown(), failed: true }; }
+  }));
+}
+
+/** Mirrors the pending-input snapshot contract: only a complete page proves absence. */
+function completeCustodySnapshot(value: unknown) {
+  const page = record(value);
+  return Boolean(page && Array.isArray(page.items) && typeof page.total === 'number' && Number.isSafeInteger(page.total)
+    && page.total === page.items.length && (page.nextBefore === undefined || page.nextBefore === null));
 }
 
 /** Withdraw only proven queued custody. Native withdrawal commits before the

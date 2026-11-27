@@ -12,7 +12,7 @@ export function uncoveredLiveChat(chat: WorkspaceMessage, rows: WorkspaceMessage
   // Lifecycle terminal text is producer evidence, not the display-normalized
   // chat/history payload. Never resurrect its MEDIA lines or replace the
   // authoritative managed attachments with host-source guesses.
-  if (final !== null) return { ...chat, text: gatewayContentText(final), state: 'complete' };
+  if (final !== null) return { ...chat, text: gatewayContentText(final.text), chatCumulativeText: final.raw, state: 'complete' };
   const preambles = ownedPreambles(chat, rows);
   // A steer-sealed prefix stays above its prompt even in the final frame.
   const steered = preambles.some(row => row.steerSealed);
@@ -77,11 +77,28 @@ export function reconcileChatAfterRunDetail(rows: WorkspaceMessage[], detail: Wo
   return changed ? reconciled : rows;
 }
 
+/** OpenClaw caps lifecycle reply evidence at 4,096 characters, trims it and adds this mark. */
+const BOUNDED_REPLY = { mark: '…', min: 3_500, max: 4_096 };
+
 function exactTerminalReply(chat: WorkspaceMessage, rows: WorkspaceMessage[]) {
   const lifecycle = rows.find(row => row.role === 'run' && row.sessionKey === chat.sessionKey
     && row.runId === chat.runId && row.terminalReplyText
     && (!row.transcriptSessionId || !chat.transcriptSessionId || row.transcriptSessionId === chat.transcriptSessionId));
-  return lifecycle?.terminalReplyText ?? null;
+  const reply = lifecycle?.terminalReplyText;
+  if (!reply) return null;
+  const frame = chat.chatCumulativeText!;
+  if (!reply.endsWith(BOUNDED_REPLY.mark) || reply.length < BOUNDED_REPLY.min || reply.length > BOUNDED_REPLY.max) return { text: reply, raw: frame };
+  // A capped reply is only the start of the answer. The run's own longest text
+  // holds all of it when it continues that start in exactly one place, which
+  // no narration shares. The longer text is kept, so a later frame cannot cut it.
+  const prefix = reply.slice(0, -BOUNDED_REPLY.mark.length);
+  const previous = rows.find(row => isLiveChat(row) && row.id === chat.id && row.sessionKey === chat.sessionKey)?.chatCumulativeText;
+  // A final frame is authoritative even when it is shorter than the draft.
+  const raw = chat.state === 'streaming' && previous && previous.length > frame.length && previous.startsWith(frame) ? previous : frame;
+  const start = raw.indexOf(prefix);
+  const proven = start >= 0 && raw.indexOf(prefix, start + 1) < 0 && raw.length - start > reply.length
+    && !ownedPreambles(chat, rows).some(row => row.text.includes(prefix));
+  return { text: proven ? raw.slice(start) : reply, raw };
 }
 
 function ownedPreambles(chat: WorkspaceMessage, rows: WorkspaceMessage[]) {

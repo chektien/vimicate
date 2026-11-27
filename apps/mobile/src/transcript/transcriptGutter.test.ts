@@ -55,9 +55,10 @@ describe('transcript gutter coordinate', () => {
 
   it('passes recycler-stable navigation indices explicitly into every row', () => {
     const pane = readFileSync(new URL('./TranscriptPane.tsx', import.meta.url), 'utf8');
+    const cursorRow = readFileSync(new URL('./TranscriptCursorRow.tsx', import.meta.url), 'utf8');
     const row = readFileSync(new URL('./TranscriptSourceRow.tsx', import.meta.url), 'utf8');
     expect(pane).toContain('sourceNavigationIndex={index}');
-    expect(pane).toContain('cursorNavigationIndex={cursorNavigationIndex}');
+    expect(cursorRow).toContain('cursorNavigationIndex={view.cursorNavigationIndex}');
     expect(row).toContain('transcriptGutterLabel(row.sourceRow, navigation.cursor.row, sourceNavigationIndex, cursorNavigationIndex)');
     expect(row).toContain('gutter ${gutterLabel}');
     expect(row).not.toContain('TranscriptGutterCursorProvider');

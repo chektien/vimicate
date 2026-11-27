@@ -34,7 +34,7 @@ describe('native history continuity controls', () => {
     expect(result?.messages.map(message => message.displayPosition?.rawSeq)).toEqual([747, 748, 786, 788, 790, 792, 804, 819, 826]);
     expect(result?.cursor).toMatchObject(completed.cursor);
     expect(result?.cursor.transport?.receipts).toHaveLength(2);
-    expect(history.mock.calls).toEqual([[sessionKey, 80, 80], [sessionKey, 80, 160]]);
+    expect(history.mock.calls).toEqual([[sessionKey, 80, 80, 'latest'], [sessionKey, 80, 160, 'latest']]);
   });
 
   it.each(['overlap', 'generation', 'source'] as const)('does not invent a gap across %s', async kind => {
@@ -76,10 +76,31 @@ describe('native history continuity controls', () => {
     const { history, run } = setup();
     history.mockImplementation(async (_key, _limit, offset) => page([790, 792], offset + 80));
     const result = await run();
-    expect(result?.messages.map(message => message.displayPosition?.rawSeq)).toEqual([804, 819, 826]);
-    expect(result?.nativeHistoryFloor).toMatchObject({ source: 'sqlite', transcriptSessionId: generation, rawSeq: 804 });
+    // Verified contiguous pages stay in the fresh window; the old edge is not joined.
+    expect(result?.messages.map(message => message.displayPosition?.rawSeq)).toEqual([790, 792, 804, 819, 826]);
+    expect(result?.nativeHistoryFloor).toMatchObject({ source: 'sqlite', transcriptSessionId: generation, rawSeq: 790 });
     expect(result?.cursor.nextOffset).toBe(80);
+    expect(result?.cursor.transport?.receipts).toHaveLength(6);
     expect(history).toHaveBeenCalledTimes(6);
+  });
+
+  it('stops bridging once read pages fill the presentation window the old edge could not enter', async () => {
+    const { history, run } = setup();
+    const rows = Array.from({ length: 480 }, (_, index) => 200 + index);
+    history.mockResolvedValueOnce(page(rows, 160)).mockResolvedValue(page([747], 240));
+    const result = await run();
+    expect(history).toHaveBeenCalledOnce();
+    expect(result?.nativeHistoryFloor?.rawSeq).toBe(200);
+    expect(result?.messages).toHaveLength(483);
+  });
+
+  it('uses a smaller page budget for thread entry', async () => {
+    const { history, completed, retained } = setup();
+    const client = { history, decorateMessages: (messages: WorkspaceMessage[]) => messages } as unknown as OpenClawClient;
+    history.mockImplementation(async (_key, _limit, offset) => page([790 - offset / 80], offset + 80));
+    const result = await completedNativeHistoryContinuity(client, sessionKey, completed, retained, '', () => true, 'entry');
+    expect(history.mock.calls.map(call => call[2])).toEqual([80, 160]);
+    expect(result?.messages.map(message => message.displayPosition?.rawSeq)).toEqual([788, 789, 804, 819, 826]);
   });
 
   it('retires a bounded recovery when authority changes on its last bridge read', async () => {

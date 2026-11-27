@@ -1,31 +1,38 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Updates from 'expo-updates';
 import { appUpdateNoticePresentation } from './appUpdateNoticePresentation';
 import { updateReleaseNotesFromManifest } from './updateReleaseNotes';
+import { appUpdateUnavailableStatus } from './appUpdateCheckStatus';
+import { downloadedUpdateReceipt, latestDownloadedUpdate } from './downloadedUpdateReceipt';
+import { useRunningUpdateAnnouncement } from './useRunningUpdateAnnouncement';
 
 export function useAppUpdateNotice(restartHold: 'submission' | 'attachments' | null, persistDraft: () => Promise<void>) {
   const updates = Updates.useUpdates();
+  const [downloadReceipt, setDownloadReceipt] = useState<Updates.UpdateInfo>();
+  const downloadedUpdate = latestDownloadedUpdate(updates.isUpdatePending ? updates.downloadedUpdate : undefined, downloadReceipt);
+  const pending = updates.isUpdatePending || Boolean(downloadReceipt);
   const checking = useRef<Promise<string> | null>(null);
   const downloadedReleaseNotes = useMemo(() => {
-    if (updates.downloadedUpdate?.type !== Updates.UpdateInfoType.NEW) return null;
-    return updateReleaseNotesFromManifest(updates.downloadedUpdate.manifest);
-  }, [updates.downloadedUpdate]);
+    if (downloadedUpdate?.type !== Updates.UpdateInfoType.NEW) return null;
+    return updateReleaseNotesFromManifest(downloadedUpdate.manifest);
+  }, [downloadedUpdate]);
   const appliedReleaseNotes = useMemo(
     () => updateReleaseNotesFromManifest(updates.currentlyRunning.manifest),
     [updates.currentlyRunning.manifest],
   );
+  const announcement = useRunningUpdateAnnouncement(updates.currentlyRunning.updateId, updates.currentlyRunning.isEmbeddedLaunch);
   const [requestedKey, setRequestedKey] = useState('');
   const [expandedKey, setExpandedKey] = useState('');
   const [dismissedKey, setDismissedKey] = useState('');
-  const updateKey = updates.isUpdatePending
-    ? updates.downloadedUpdate?.updateId ?? 'pending-update'
+  const updateKey = pending
+    ? downloadedUpdate?.updateId ?? 'pending-update'
     : updates.currentlyRunning.updateId ?? 'installed-update';
-  const applied = !updates.isUpdatePending && appliedReleaseNotes !== null
-    && (updates.restartCount > 0 || requestedKey === updateKey);
-  const releaseNotes = updates.isUpdatePending ? downloadedReleaseNotes : appliedReleaseNotes;
+  const applied = !pending && appliedReleaseNotes !== null
+    && (announcement.newlyRunning || requestedKey === updateKey);
+  const releaseNotes = pending ? downloadedReleaseNotes : appliedReleaseNotes;
   const [restartFailed, setRestartFailed] = useState(false);
   const presentation = useMemo(() => appUpdateNoticePresentation({
-    pending: updates.isUpdatePending,
+    pending,
     applied,
     dismissed: Boolean(updateKey) && dismissedKey === updateKey,
     restartHold,
@@ -33,8 +40,13 @@ export function useAppUpdateNotice(restartHold: 'submission' | 'attachments' | n
     restartFailed,
     releaseTitle: releaseNotes?.title,
     fixes: releaseNotes?.fixes,
-    updateLabel: (updates.isUpdatePending ? updates.downloadedUpdate?.updateId : updates.currentlyRunning.updateId)?.slice(0, 8),
-  }), [applied, dismissedKey, releaseNotes, restartHold, restartFailed, updateKey, updates.currentlyRunning.updateId, updates.downloadedUpdate?.updateId, updates.isRestarting, updates.isUpdatePending]);
+    updateLabel: (pending ? downloadedUpdate?.updateId : updates.currentlyRunning.updateId)?.slice(0, 8),
+    runningLabel: updates.currentlyRunning.isEmbeddedLaunch ? 'built-in' : updates.currentlyRunning.updateId?.slice(0, 8),
+  }), [applied, dismissedKey, releaseNotes, restartHold, restartFailed, updateKey, updates.currentlyRunning.updateId, updates.currentlyRunning.isEmbeddedLaunch, downloadedUpdate?.updateId, updates.isRestarting, pending]);
+
+  const { markPresented } = announcement;
+  const runningPresented = presentation.visible && presentation.applied && updateKey === updates.currentlyRunning.updateId;
+  useEffect(() => { if (runningPresented) markPresented(); }, [runningPresented, markPresented]);
 
   const dismiss = useCallback(() => {
     setDismissedKey(updateKey);
@@ -56,7 +68,7 @@ export function useAppUpdateNotice(restartHold: 'submission' | 'attachments' | n
   // second tap cannot start a second draft write and reload.
   const restarting = useRef(false);
   const restart = useCallback(async () => {
-    if (!updates.isUpdatePending || restartHold || updates.isRestarting || restarting.current) return;
+    if (!pending || restartHold || updates.isRestarting || restarting.current) return;
     restarting.current = true;
     setRestartFailed(false);
     try {
@@ -66,28 +78,41 @@ export function useAppUpdateNotice(restartHold: 'submission' | 'attachments' | n
       restarting.current = false;
       setRestartFailed(true);
     }
-  }, [persistDraft, restartHold, updates.isRestarting, updates.isUpdatePending]);
+  }, [persistDraft, restartHold, updates.isRestarting, pending]);
 
   const check = useCallback(() => {
     if (checking.current) return checking.current;
     const task = (async () => {
-      if (updates.isUpdatePending) return 'update already downloaded';
+      if (pending) { setDismissedKey(''); return downloadedUpdate?.type === Updates.UpdateInfoType.ROLLBACK ? 'rollback already downloaded' : 'update already downloaded'; }
       if (!Updates.isEnabled) return 'update check unavailable in this build';
+      const running = updates.currentlyRunning.updateId?.slice(0, 8) ?? (updates.currentlyRunning.isEmbeddedLaunch ? 'embedded' : 'unknown');
+      const detail = (message: string) => `${message} · running ${running}`;
+      let result: Updates.UpdateCheckResult;
       try {
-        const result = await Updates.checkForUpdateAsync();
-        if (!result.isAvailable) return 'app is current';
-        await Updates.fetchUpdateAsync();
+        result = await Updates.checkForUpdateAsync();
+      } catch {
+        return detail('update check failed');
+      }
+      if (!result.isAvailable && !result.isRollBackToEmbedded) return detail(appUpdateUnavailableStatus(result.reason));
+      try {
+        const downloaded = await Updates.fetchUpdateAsync();
+        if (downloaded.isRollBackToEmbedded) return 'rollback downloaded';
+        if (!downloaded.isNew) return detail('no update downloaded');
+        const receipt = downloadedUpdateReceipt(downloaded, updates.currentlyRunning);
+        if (!receipt) return detail('update download not confirmed');
+        setDownloadReceipt(receipt);
+        setDismissedKey('');
         return 'update downloaded';
       } catch {
-        return 'update check failed';
+        return detail('update download failed');
       }
     })();
     checking.current = task;
     void task.finally(() => { if (checking.current === task) checking.current = null; });
     return task;
-  }, [updates.isUpdatePending]);
+  }, [updates.currentlyRunning, pending, downloadedUpdate?.type]);
 
-  return { presentation, expanded: expandedKey === updateKey, toggleNotes, showNotes, dismiss, restart, check };
+  return { presentation, updateKey, expanded: expandedKey === updateKey, toggleNotes, showNotes, dismiss, restart, check };
 }
 
 export type AppUpdateNoticeController = ReturnType<typeof useAppUpdateNotice>;

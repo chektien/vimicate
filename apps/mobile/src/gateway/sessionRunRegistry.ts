@@ -23,35 +23,40 @@ export class SessionRunRegistry {
   private timings = new Map<string, SessionRunTiming>();
   private readonly terminalSessions: BoundedSessionCache<true>;
   private readonly liveFrameRevisions = new BoundedSessionCache<number>();
+  private readonly runlessPresence = new BoundedSessionCache<true>(1_000);
   private readonly confirmedStops = new BoundedSessionCache<string[]>();
   private readonly pendingStops = new BoundedSessionCache<{ runId: string; requests: Set<symbol> }>();
+  /** Presentation only: failed runs a census named some other run for. Lives
+   * and dies with the failure itself, so no ordering or eviction undoes it. */
+  private readonly ringVetoes = new Map<string, string>();
 
   constructor(terminalSessionLimit = 64) {
     this.terminalSessions = new BoundedSessionCache(terminalSessionLimit);
   }
 
   beginSubmission(sessionKey: string, startedAtMs = Date.now()) {
-    this.terminalSessions.delete(sessionKey);
+    this.terminalSessions.delete(sessionKey); this.ringVetoes.delete(sessionKey);
     this.submitting.add(sessionKey); this.phases.set(sessionKey, 'submitting'); this.phaseRuns.delete(sessionKey);
     this.timings.set(sessionKey, { runId: '', startedAtMs: validTime(startedAtMs) ?? Date.now() });
   }
   finishSubmission(sessionKey: string) {
     this.submitting.delete(sessionKey);
     if (!this.active.has(sessionKey) && this.phases.get(sessionKey) === 'submitting') {
-      this.phases.delete(sessionKey); this.phaseRuns.delete(sessionKey); this.timings.delete(sessionKey); this.terminalSessions.delete(sessionKey);
+      this.phases.delete(sessionKey); this.phaseRuns.delete(sessionKey); this.timings.delete(sessionKey); this.terminalSessions.delete(sessionKey); this.ringVetoes.delete(sessionKey);
     }
   }
   rejectSubmission(sessionKey: string) {
     // A prompt rejected before OpenClaw accepts a run is a send error, not a
     // thread that crashed halfway. Keep the error in the detail line without
     // leaving a terminal failure marker on the project.
-    this.submitting.delete(sessionKey); this.phases.delete(sessionKey); this.phaseRuns.delete(sessionKey); this.timings.delete(sessionKey); this.terminalSessions.delete(sessionKey);
+    this.submitting.delete(sessionKey); this.phases.delete(sessionKey); this.phaseRuns.delete(sessionKey); this.timings.delete(sessionKey); this.terminalSessions.delete(sessionKey); this.ringVetoes.delete(sessionKey);
   }
   registerRun(sessionKey: string, runId: string, timing: RunTimingObservation = {}) {
     if (!sessionKey || !runId) return;
     const phase = this.phases.get(sessionKey); const observedRun = this.phaseRuns.get(sessionKey);
     if ((phase === 'completed' || phase === 'failed') && observedRun === runId) return;
-    this.terminalSessions.delete(sessionKey);
+    this.observeRunlessPresence(sessionKey, false);
+    this.terminalSessions.delete(sessionKey); this.ringVetoes.delete(sessionKey);
     this.beginOrUpdateTiming(sessionKey, runId, timing);
     this.active.set(sessionKey, runId); this.phases.set(sessionKey, 'accepted'); this.phaseRuns.set(sessionKey, runId);
   }
@@ -90,14 +95,36 @@ export class SessionRunRegistry {
   markRunUncertain(sessionKey: string, expectedRunId: string) {
     return this.ownsRun(sessionKey, expectedRunId) && this.observePhase(sessionKey, 'uncertain', expectedRunId);
   }
-  phaseFor(sessionKey: string) { return this.phases.get(sessionKey); }
+  phaseFor(sessionKey: string) {
+    return this.runlessPresence.restore(sessionKey) ? 'running' : this.phases.get(sessionKey);
+  }
   /** Approval attention is presentation, never terminal/run ownership truth. */
   presentationPhaseFor(sessionKey: string): SessionRunPhase | undefined {
-    const phase = this.phases.get(sessionKey);
+    const phase = this.phaseFor(sessionKey);
     if (phase === 'failed' || phase === 'uncertain') return phase;
     return this.approvals.needsUser(sessionKey) ? 'needs-user' : phase;
   }
-  isBusy(sessionKey: string) { return this.submitting.has(sessionKey) || this.active.has(sessionKey); }
+  /** The run that left this session failed, or '' when it is not failed. */
+  failedRunFor(sessionKey: string) {
+    return this.phaseFor(sessionKey) === 'failed' ? this.phaseRuns.get(sessionKey) ?? '' : '';
+  }
+  /** A census naming a different last run than the failed one means the
+   * failure is not provably background. Sticky until a new run starts. */
+  noteCensusLastRun(sessionKey: string, runId: string) {
+    const failed = this.failedRunFor(sessionKey);
+    if (!runId || !failed || runId === failed || this.ringVetoes.get(sessionKey) === failed) return false;
+    this.ringVetoes.set(sessionKey, failed); return true;
+  }
+  backgroundRingVetoed(sessionKey: string) { const failed = this.failedRunFor(sessionKey); return Boolean(failed && this.ringVetoes.get(sessionKey) === failed); }
+  hasObservedWork(sessionKey: string) { return this.active.has(sessionKey) || Boolean(this.runlessPresence.restore(sessionKey)); }
+  isBusy(sessionKey: string) { return this.submitting.has(sessionKey) || this.hasObservedWork(sessionKey); }
+  observeRunlessPresence(sessionKey: string, busy: boolean) {
+    if (!sessionKey || Boolean(this.runlessPresence.restore(sessionKey)) === busy) return false;
+    if (busy) this.runlessPresence.store(sessionKey, true);
+    else this.runlessPresence.delete(sessionKey);
+    this.liveFrameRevisions.store(sessionKey, this.liveFrameRevisionFor(sessionKey) + 1);
+    return true;
+  }
   timingFor(sessionKey: string, runId = '') {
     const timing = this.timings.get(sessionKey);
     return timing && (!runId || !timing.runId || timing.runId === runId) ? timing : undefined;
@@ -131,7 +158,10 @@ export class SessionRunRegistry {
     const sameRun = !runId || currentRun === runId || observedRun === runId;
     if (currentPhase === phase && sameRun && !timingObservationChanges(this.timings.get(sessionKey), timing)) return false;
     this.beginOrUpdateTiming(sessionKey, runId || currentRun || observedRun || '', timing);
-    if (!terminal && runId) this.active.set(sessionKey, runId);
+    if (!terminal && runId) {
+      this.observeRunlessPresence(sessionKey, false);
+      this.active.set(sessionKey, runId);
+    }
     if (terminal && (!runId || !currentRun || currentRun === runId)) this.active.delete(sessionKey);
     if (terminal) this.finishTiming(sessionKey, runId, timing);
     if (runId) this.phaseRuns.set(sessionKey, runId);
@@ -150,16 +180,17 @@ export class SessionRunRegistry {
     this.finishTiming(sessionKey, expectedRunId, timing); this.rememberTerminal(sessionKey); return true;
   }
   entries() { return [...this.active.entries()]; }
-  trackedSessionKeys() { return [...new Set([...this.active.keys(), ...this.phases.keys()])]; }
+  trackedSessionKeys() { return [...new Set([...this.active.keys(), ...this.phases.keys(), ...this.runlessPresence.keys()])]; }
   snapshot() { return Object.fromEntries(this.active); }
   restore(raw: string | null) {
-    this.approvals.clear(); this.active.clear(); this.submitting.clear(); this.phases.clear(); this.phaseRuns.clear(); this.timings.clear(); this.terminalSessions.clear(); this.liveFrameRevisions.clear(); this.confirmedStops.clear(); this.pendingStops.clear(); if (!raw) return;
+    this.runlessPresence.clear();
+    this.approvals.clear(); this.active.clear(); this.submitting.clear(); this.phases.clear(); this.phaseRuns.clear(); this.timings.clear(); this.terminalSessions.clear(); this.liveFrameRevisions.clear(); this.confirmedStops.clear(); this.pendingStops.clear(); this.ringVetoes.clear(); if (!raw) return;
     try {
       const parsed: unknown = JSON.parse(raw); if (!isRecord(parsed)) return;
       for (const [sessionKey, runId] of Object.entries(parsed)) if (sessionKey && typeof runId === 'string' && runId.length > 0 && runId.length <= 256) { this.active.set(sessionKey, runId); this.phases.set(sessionKey, 'uncertain'); this.phaseRuns.set(sessionKey, runId); this.timings.set(sessionKey, { runId, startedAtMs: Date.now() }); }
     } catch { /* Invalid local recovery state is ignored. */ }
   }
-  clear() { this.approvals.clear(); this.active.clear(); this.submitting.clear(); this.phases.clear(); this.phaseRuns.clear(); this.timings.clear(); this.terminalSessions.clear(); this.liveFrameRevisions.clear(); this.confirmedStops.clear(); this.pendingStops.clear(); }
+  clear() { this.runlessPresence.clear(); this.approvals.clear(); this.active.clear(); this.submitting.clear(); this.phases.clear(); this.phaseRuns.clear(); this.timings.clear(); this.terminalSessions.clear(); this.liveFrameRevisions.clear(); this.confirmedStops.clear(); this.pendingStops.clear(); this.ringVetoes.clear(); }
 
   private rememberTerminal(sessionKey: string) {
     const evictedSessionKey = this.terminalSessions.store(sessionKey, true);
@@ -168,7 +199,7 @@ export class SessionRunRegistry {
     this.phases.delete(evictedSessionKey);
     this.phaseRuns.delete(evictedSessionKey);
     this.timings.delete(evictedSessionKey);
-    this.confirmedStops.delete(evictedSessionKey); this.pendingStops.delete(evictedSessionKey);
+    this.confirmedStops.delete(evictedSessionKey); this.pendingStops.delete(evictedSessionKey); this.ringVetoes.delete(evictedSessionKey);
   }
 
   private beginOrUpdateTiming(sessionKey: string, runId: string, observation: RunTimingObservation) {
@@ -205,7 +236,7 @@ export type SessionSubmissionDisposition = 'new-run' | 'active-run-input' | 'run
 export function sessionSubmissionDisposition(registry: SessionRunRegistry, sessionKey: string, runSafeCommand: boolean, ordinaryPrompt: boolean): SessionSubmissionDisposition {
   if (!registry.isBusy(sessionKey)) return 'new-run';
   if (runSafeCommand) return 'run-safe';
-  return ordinaryPrompt ? 'active-run-input' : 'blocked';
+  return ordinaryPrompt && registry.runFor(sessionKey) ? 'active-run-input' : 'blocked';
 }
 
 export function selectedRunPresentation(registry: SessionRunRegistry, selectedSessionKey: string) {

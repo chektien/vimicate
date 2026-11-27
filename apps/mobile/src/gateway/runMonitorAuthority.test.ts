@@ -76,6 +76,14 @@ describe('run-monitor continuation authority', () => {
     expect(context.dependencies.silentTerminalRuns.current).toEqual(new Set());
   });
 
+  it.each(['silent', 'empty', 'visible', undefined] as const)('a wait result whose reply is %s keeps its recovery, and only a silent one shows no pending notice', async disposition => {
+    const context = setup(); context.history.resolve([]);
+    context.wait.resolve({ status: 'ok', ...(disposition ? { terminalReply: { disposition } } : {}) }); await background.tasks[0];
+    expect(context.pending.entries().map(entry => [entry.runId, entry.silent])).toEqual([['old-run', disposition === 'silent' ? true : undefined]]);
+    expect(context.dependencies.startFinalAnswerRecovery).toHaveBeenCalledOnce();
+    expect(vi.mocked(context.dependencies.settleVisibleCompletion).mock.calls[0]).toEqual(['one', 'old-run', disposition !== 'silent']);
+  });
+
   it('retains silent-terminal coordination only for the exact current monitor', () => {
     const owners = new SessionRunMonitorOwners(); const silent = new Set<string>();
     expect(retainSilentTerminalRun(silent, owners, 'one', 'old-run')).toBe(false);

@@ -1,3 +1,4 @@
+import { EARLIER_HISTORY_NOT_FOUND } from './olderHistoryBoundary';
 import { parseArchivedSegment, type ArchiveIdentity, type ArchivedHistoryState, type ArchivedSegment } from './archivedHistory';
 import type { HistoryCursor } from './historyPagination';
 import { parsedTranscriptCache, serializedTranscriptCache } from './persistentTranscriptCache';
@@ -40,8 +41,9 @@ export function serializedHistoryReview(view: SessionHistoryView, messages: Work
     // A current-generation cold review explicitly revalidates its edge.
     cursor: view.cursor ? { sessionKey: view.cursor.sessionKey, nextOffset: view.cursor.nextOffset,
       hasMore: view.cursor.hasMore, totalMessages: view.cursor.totalMessages } : null,
-    historyFailure: view.historyFailure === 'older' ? 'older' : null,
-    historyProblem: view.historyProblem.slice(0, MAX_DETAIL_LENGTH),
+    historyFailure: view.historyFailure === 'older' && view.historyProblem !== EARLIER_HISTORY_NOT_FOUND ? 'older' : null,
+    // That proof is process-local, so a relaunch must scan before saying it again.
+    historyProblem: view.historyProblem === EARLIER_HISTORY_NOT_FOUND ? '' : view.historyProblem.slice(0, MAX_DETAIL_LENGTH),
     messages: projection.messages.reverse(),
   });
 }

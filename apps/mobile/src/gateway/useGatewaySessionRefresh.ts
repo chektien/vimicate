@@ -4,13 +4,13 @@ import { saveValue } from '../storage/workspaceStore';
 import { reconcileRegistryPayload } from '../workspace/registryProjection';
 import { applyStarOverrides, type StarOverrides } from '../workspace/workspacePresentation';
 import { projectsFromPayload, sessionEntriesFromPayload, type WorkspaceProject } from '../workspace/workspaceTypes';
-import { sameProjectPublication } from '../workspace/projectPublicationEquality';
+import { retainEqualProjects } from '../workspace/projectPublicationEquality';
 import { projectsWithRunPhases } from '../workspace/runProjectPresentation';
 import { acceptSessionCensusAttention, type WorkspaceAttentionLedger } from '../workspace/workspaceAttention';
 import type { WorkspaceActivityLedger } from '../workspace/workspaceActivityLedger';
 import { resolveProjectRegistryAuthority } from '../workspace/projectRegistryAuthority';
 import type { ProjectRegistryRetryOwner } from '../workspace/projectRegistryRetry';
-import { applySessionRegistryCensus, captureSessionCensusRequests } from './sessionRegistryLifecycle';
+import { applySessionRegistryCensus, captureSessionCensusRequests, gatewayCensusCanNameRun } from './sessionRegistryLifecycle';
 import { reconcileAuthoritativeActiveRunLifecycle } from './runCompletionMessage';
 import { upsertLiveMessage } from './gatewayEventProjection';
 import { sessionFailureNotices } from './sessionFailureNotice';
@@ -77,7 +77,7 @@ export function useGatewaySessionRefresh(options: Options) {
         if (acceptSessionCensusAttention(attentionLedger.current, payload, selectedRef.current, recordLocalInteraction, (key, timestamp, unread) => recordLocalInteraction(key, timestamp, unread, 'compatibility'))) launchGuardedBackgroundTask(() => saveValue(WORKSPACE_ATTENTION_KEY, attentionLedger.current.serialized()));
         const registryLifecycleChanged = applySessionRegistryCensus(runRegistry.current, payload, censusRequests, (sessionKey, runId) => {
           updateSessionMessages(sessionKey, current => reconcileAuthoritativeActiveRunLifecycle(current, sessionKey, runId));
-        });
+        }, gatewayCensusCanNameRun(client.serverVersion));
         if (registryLifecycleChanged) persistRuns();
         let registryCandidate: Record<string, unknown> | null = null;
         if (refreshRegistry || !registrySnapshot.current) {
@@ -113,9 +113,10 @@ export function useGatewaySessionRefresh(options: Options) {
         if (next.length) {
           const currentProjectID = selectedProjectIDRef.current || projectsRef.current.find((project) => project.sessionKey === selectedRef.current)?.id || '';
           // Subscription frames can arrive before React commits this registry.
-          if (!sameProjectPublication(projectsRef.current, next)) {
-            projectsRef.current = next;
-            setProjects(next);
+          const published = retainEqualProjects(projectsRef.current, next);
+          if (published !== projectsRef.current) {
+            projectsRef.current = published;
+            setProjects(published);
           }
           const preferredKey = selectedRef.current === intent.selectionKey ? intent.preferredKey : '';
           const key = sessionSelectionAfterRefresh(next, selectedRef.current, preferredKey, currentProjectID);

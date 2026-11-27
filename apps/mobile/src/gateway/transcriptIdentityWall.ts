@@ -250,9 +250,15 @@ export function validatedAbsorbedLiveIdentity(value: unknown, message: Workspace
     || !value || typeof value !== 'object') return undefined;
   const candidate = value as Record<string, unknown>;
   const boundedID = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 512;
-  if (!boundedID(candidate.messageId) || !boundedID(candidate.runId)
-    || message.runId && message.runId !== candidate.runId) return undefined;
-  return { messageId: candidate.messageId, runId: candidate.runId };
+  if (!boundedID(candidate.messageId) || !boundedID(candidate.runId)) return undefined;
+  if (candidate.canonicalRunId !== undefined || candidate.transcriptSessionId !== undefined) {
+    if (message.source !== 'history' || !boundedID(candidate.canonicalRunId) || !boundedID(candidate.transcriptSessionId)
+      || message.runId !== candidate.canonicalRunId || message.transcriptSessionId !== candidate.transcriptSessionId
+      || candidate.messageId !== `live-chat-${candidate.runId}`) return undefined;
+    return { messageId: candidate.messageId, runId: candidate.runId,
+      canonicalRunId: candidate.canonicalRunId, transcriptSessionId: candidate.transcriptSessionId };
+  }
+  return message.runId && message.runId !== candidate.runId ? undefined : { messageId: candidate.messageId, runId: candidate.runId };
 }
 
 /** Carry only proven identity metadata across a fresh copy of the same row. */
@@ -272,13 +278,13 @@ export function retainingAbsorbedLiveIdentity(previous: WorkspaceMessage | undef
     // action token through a masked refresh. All other canonical bytes win.
     text: sameNativeGeneration ? restoreObservedTokenRedaction(incoming.text, previous.text) ?? incoming.text : incoming.text };
   const identity = validatedAbsorbedLiveIdentity(previousIdentity, refreshed);
-  return identity ? { ...refreshed, runId: identity.runId, absorbedLiveIdentity: identity } : incoming;
+  return identity ? { ...refreshed, runId: identity.canonicalRunId ?? identity.runId, absorbedLiveIdentity: identity } : incoming;
 }
 
 export function absorbedLiveMessageMatches(canonical: WorkspaceMessage, incoming: WorkspaceMessage) {
-  const identity = canonical.absorbedLiveIdentity;
+  const identity = validatedAbsorbedLiveIdentity(canonical.absorbedLiveIdentity, canonical);
   return Boolean(identity && canonical.role === 'assistant' && canonical.state === 'complete' && incoming.role === 'assistant'
-    && (!canonical.runId || canonical.runId === identity.runId)
+    && (!incoming.transcriptSessionId || !canonical.transcriptSessionId || incoming.transcriptSessionId === canonical.transcriptSessionId)
     && incoming.source === 'live' && incoming.sessionKey && canonical.sessionKey === incoming.sessionKey
     && identity.messageId === incoming.id && identity.runId === incoming.runId);
 }
@@ -326,6 +332,7 @@ export function convergedTranscriptRepresentation(left: WorkspaceMessage, right:
   const absorbed = canonical?.role === 'assistant' && live?.role === 'assistant'
     && canonical.sessionKey && canonical.sessionKey === live.sessionKey
     ? validatedAbsorbedLiveIdentity({ messageId: live.id, runId: live.runId }, converged)
+      ?? validatedAbsorbedLiveIdentity(converged.absorbedLiveIdentity, converged)
     : validatedAbsorbedLiveIdentity(converged.absorbedLiveIdentity, converged);
   if (absorbed) converged.absorbedLiveIdentity = absorbed;
   else delete converged.absorbedLiveIdentity;

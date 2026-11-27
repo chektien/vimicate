@@ -1,5 +1,7 @@
 import { LEGACY_PROFILES } from './sqlite-history-profiles-legacy.mjs';
 import { OCTOBER_PROFILES } from './sqlite-history-profiles-october.mjs';
+import { NOVEMBER_6_PROFILES } from './sqlite-history-profiles-november6.mjs';
+import { NOVEMBER_7_PROFILES } from './sqlite-history-profiles-november7.mjs';
 
 // Private canonical functions: verify before importing, re-audit on upgrades.
 export const PROFILES = {
@@ -144,4 +146,77 @@ export const PROFILES = {
       ]
     }
   },
+  // Exact 11.4 implementation owners, including the pinned lazy-worker forwarding edge.
+  '2026.11.4': {
+    "nativeIdentity": true,
+    "pins": {
+      "chat-history-pages-D6BPz7oD.mjs": "10523d01a4b2a2994995c13dcafd19aad365d72ac8781840eaf7850c63871230",
+      "chat-history-response-page-Cxg_WUck.mjs": "876031c299c6912bca6207b19682aa0cfdf3f19cb2a9293d3db0f157bfbbc6df",
+      "chat-history-page-kernel-B16T-jgM.mjs": "e922d13c1607d45c2931c85f7d04bab1d09755e8532f8ab95f44c31bc07d039b",
+      "chat-history-reply-messages-aP-JQy_G.mjs": "28fb03e976f7f0775a3791da1da94f37fdeda5a796669657143f02c80c95c813",
+      "session-transcript-readers-B1M36UkX.mjs": "8e68b6f5a427ff25875613fedc4dbe781ecce9b836c39641e4824959deec7899",
+      "transcript-image-artifacts-BNfLH5hX.mjs": "c178ec43dd57b075cfcaf3e68e4d7adc801eeee92383fdc8fac567310a821aca",
+      "session-accessor.sqlite-transcript-watermark-CJqDlXbM.mjs": "6e947a46cd3718433f7fa78fe17500290e81db4025d101f7dc5652179bc1d791",
+      "session-accessor.sqlite-transcript-watermark-read-Bj0myBaD.mjs": "6619a78f3b609f6edf6892843d9ed53c8cfda603772970c122076587e2b8cc19",
+      "session-cold-storage-state-d1qJUFL2.mjs": "4e40c40c9d1fdcb36f392a9c5a60f8847424bcd0c007a0a17883d93e5b32b425",
+      "openclaw-agent-db-readonly-DrbQH-N1.mjs": "41cfcf55bc0a4f4f159a45422461e1173ce8c468f6b7ad2ee07754f8bc1aa4b5",
+      "openclaw-agent-db-readonly-open-BHk39o0C.mjs": "03e72e73e58bbde7a449b7fe0c0f94278a12920d4bcc4d86c0f631946e1e25dc",
+      "openclaw-agent-db-readonly-scope-BXPZz8GP.mjs": "f33b6dc6b146aa7789324fec41dfd122995b1ff01178ffea5dbf6ac4509eb882",
+      "session-history-worker-runtime-BxxAOoJD.mjs": "f24b0f38b1e81b414eb40174d19553f77e3dd10dc5443bd5c1c5fb2fcee68545",
+      "session-history-worker-runtime-BIKA-eYB.mjs": "75b62dae8baef1b3ff1e991a7011efb3df4cbe0606cc91aae203d15ca7280282",
+      "session-history-worker-reader-DOCRuh7F.mjs": "839dc793e24f17fcea6f150c2ceed56d2645d304d08eb91bb3f55c5504febd76",
+      "runtime-process-entrypoints-BMmG9cQl.mjs": "c06ba843e61d4e0b36949760674ade773ace200d8c1553529fadc0511fa111b4",
+      "plugin-sdk/session-store-runtime.js": "b1399a40c15d97f30b5ffa1ef04a1b820bb1ef8c5fe248c0b7dbb115ef96fdb8",
+      "session-store-runtime-CnjBamuc.mjs": "cc5622937bdb4b46ac3c0a7b4bdd5ee55f3d042789c7ebe5f8a27dd7b327e946",
+      "session-store-runtime-internal-DlNAFqL1.mjs": "c673d59d5a8ff806a90d3f0b119a609e21a5f9b21acbb325502a051d20d1d116",
+      "session-accessor.sqlite-entry-CGknhFeW.mjs": "d0cbd61e8ed2116679e6b703f8385b714fae7666528f3064c4cd0c3cf4d1643a",
+      "session-accessor.sqlite-entry-read-D1kJ0X__.mjs": "b626004fed898c09f48d4e2904480a321f1891fb383c901e3a417a42ff516240",
+      "session-accessor.sqlite-entry-identity-DI_4EH1r.mjs": "5f5442bb2c085a675012f8e187abf6bee1196316c84c9b3b2d261ceeca8a9932",
+      "session-accessor.sqlite-entry-list.read-CZs_FETA.mjs": "143202e7cf6ed3ec805032421ff5d31fe8bab8eb72b1317382f17028d3025506",
+      "session-utils.fs-BgzKdHkd.mjs": "576bf0c466527c36af06140bf02c507d6e3638b05c2e5df41c3c3f01e4d1bf9c",
+      "chat-history-budget-dMoKaVpG.mjs": "904523eecafe590ace09673c795d60013968cdb1c93fefc7562d02817fe73aec",
+      "cli-session-history-CLo6fNyV.mjs": ["70d66e1a073a43a1ba33526c2ce628b89c2547084a8e0c9ca526ed4f64c09660", "c1d3fd86e11722dac1d54004fb1194a3cb7849f3e57b0e3d2b363c1016ca1539"],
+      "session-accessor.sqlite-read-scope-CZ96-QlZ.mjs": "fb937344d7ddc127060ba4e9c3dc673da53cbd326b8163802e41f98fae8ce605",
+      "session-transcript-worker-runtime-BRdDxcO_.mjs": "f815b2147920f6001dab7788764fbd96809d35da8f523158e170eec2a791f21a",
+      "session-actor-memory-owner-BB0qFpdR.mjs": "22fa69c435027e4d9882331987750cc2c5f3dbecb9d13f4bf249dfa172e901e9"
+    },
+    "entrypoints": [
+      "runtime-process-entrypoints-BMmG9cQl.mjs",
+      "n"
+    ],
+    "bindings": {
+      "chat": {
+        "i": [
+          "chat-history-pages-D6BPz7oD.mjs",
+          "n"
+        ],
+        "r": [
+          "chat-history-response-page-Cxg_WUck.mjs",
+          "n"
+        ],
+        "c": [
+          "chat-history-budget-dMoKaVpG.mjs",
+          "c"
+        ]
+      },
+      "preparePage": [
+        "chat-history-response-page-Cxg_WUck.mjs",
+        "r"
+      ],
+      "readers": [
+        "session-utils.fs-BgzKdHkd.mjs",
+        "t"
+      ],
+      "display": [
+        "transcript-image-artifacts-BNfLH5hX.mjs",
+        "i"
+      ],
+      "accessor": [
+        "session-accessor.sqlite-transcript-watermark-CJqDlXbM.mjs",
+        "t"
+      ]
+    }
+  },
+  ...NOVEMBER_6_PROFILES,
+  ...NOVEMBER_7_PROFILES,
 };

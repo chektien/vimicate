@@ -21,6 +21,7 @@ function submission(projects: WorkspaceProject[], selectedKey: string, updateThr
   const neverReconciles = new Promise<void>(() => undefined);
   const acceptThreadRegistryMutation = vi.fn();
   const loadSessions = vi.fn(() => neverReconciles);
+  const runRegistry = new SessionRunRegistry();
   const client = {
     status: 'connected',
     createSession: vi.fn(async () => ({ sessionKey: 'fresh', label: 'video', runStarted: false })),
@@ -28,13 +29,13 @@ function submission(projects: WorkspaceProject[], selectedKey: string, updateThr
   };
   const submit = useGatewaySubmission({
     client: client as never, status: 'connected', commands: [], projects, messages: [], selectedRef: { current: selectedKey },
-    registrySnapshot: { current: registry }, runRegistry: { current: new SessionRunRegistry() }, setDetail: vi.fn(),
+    registrySnapshot: { current: registry }, runRegistry: { current: runRegistry }, setDetail: vi.fn(),
     updateSessionMessages: vi.fn(), preparePromptSubmission: vi.fn(), publishSelectedRun: vi.fn(), persistRuns: vi.fn(),
     loadHistory: vi.fn(async () => []), loadPendingApprovals: vi.fn(async () => {}), decideApproval: vi.fn(async () => false),
     loadSessions, acceptThreadRegistryMutation, startRunMonitor: vi.fn(), reconnect: vi.fn(async () => {}),
     repair: vi.fn(async () => {}), recordLocalInteraction: vi.fn(), scenePublicationAuthority: { current: new HistoryPublicationAuthority() },
   });
-  return { submit, loadSessions, acceptThreadRegistryMutation };
+  return { submit, loadSessions, acceptThreadRegistryMutation, runRegistry, client };
 }
 
 describe('thread mutation submission latency', () => {
@@ -53,5 +54,12 @@ describe('thread mutation submission latency', () => {
     await expect(test.submit(':close-thread')).resolves.toBe(true);
     expect(test.acceptThreadRegistryMutation).toHaveBeenCalledExactlyOnceWith(updated, 'root');
     expect(test.loadSessions).toHaveBeenCalledExactlyOnceWith(false, 'root', false);
+  });
+
+  it('does not close a thread whose Gateway reported work without a control ID', async () => {
+    const test = submission([root, child], 'child', registryUpdate([]));
+    test.runRegistry.observeRunlessPresence('child', true);
+    await expect(test.submit(':close-thread')).resolves.toBe(false);
+    expect(test.client.updateThreadRegistry).not.toHaveBeenCalled();
   });
 });

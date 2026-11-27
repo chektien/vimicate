@@ -52,3 +52,29 @@ it.each([true, false])('scrolls a complete status row horizontally while preserv
   await act(async () => quota.click());
   expect(refresh).toHaveBeenCalledOnce();
 });
+
+const rows = [{ label: 'studiomac', value: 'load 48 / 39 / 22 (14 cores)   memory: high pressure' }, { label: 'Gateway', value: 'longest freeze 3.1 s (5 min)   history p90 2.4 s' }];
+
+it.each([true, false])('shows host overload beside quota only when unhealthy, in its tone, with a tap-to-open detail, at compact=%s', async (compact) => {
+  const base = { compact, mode: 'normal', path: '~', branch: '', detail: 'ok', position: '1:1', quota: { text: '5h 80%', tone: 'normal' as const, provider: 'claude' } };
+  const warningView = { segment: { text: 'load 48 ▲', tone: 'warning' as const, label: 'Warning: studiomac load 48, rising' }, rows };
+  await act(async () => root.render(<StatusLine {...base} hostHealth={null} />));
+  expect(container.querySelector('[aria-label^="Warning"], [aria-label^="Critical"]')).toBeNull();
+  await act(async () => root.render(<StatusLine {...base} hostHealth={warningView} />));
+  const warning = container.querySelector('[aria-label="Warning: studiomac load 48, rising"]') as HTMLButtonElement;
+  expect(warning.textContent).toBe('load 48 ▲');
+  expect(warning.querySelector('span')!.dataset.style).toContain('#febe2f');
+  const buttons = [...container.querySelectorAll('section button')];
+  expect(buttons.indexOf(warning)).toBe(buttons.findIndex((button) => button.textContent === '5h 80%') - 1);
+  expect(container.textContent).not.toContain('longest freeze');
+  await act(async () => warning.click());
+  expect(container.textContent).toContain('longest freeze 3.1 s (5 min)');
+  await act(async () => (container.querySelector('[aria-label="Warning: studiomac load 48, rising"]') as HTMLButtonElement).click());
+  expect(container.textContent).not.toContain('longest freeze');
+  await act(async () => (container.querySelector('[aria-label="Warning: studiomac load 48, rising"]') as HTMLButtonElement).click());
+  // Clearing closes the detail, so the next warning starts closed.
+  await act(async () => root.render(<StatusLine {...base} hostHealth={null} />));
+  await act(async () => root.render(<StatusLine {...base} hostHealth={{ segment: { text: 'gw slow', tone: 'critical', label: 'Critical: Gateway history reads are slow' }, rows }} />));
+  expect(container.textContent).not.toContain('longest freeze');
+  expect((container.querySelector('[aria-label^="Critical"]') as HTMLElement).querySelector('span')!.dataset.style).toContain('#fb4934');
+});

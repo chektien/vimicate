@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
-export const SQLITE_HISTORY_RUNTIME = '2026.11.3';
+export const SQLITE_HISTORY_RUNTIME = '2026.11.7';
 import { PROFILES } from './sqlite-history-profiles.mjs';
 
 export const SQLITE_HISTORY_SUPPORTED_RUNTIMES = Object.freeze(Object.keys(PROFILES));
@@ -28,7 +28,7 @@ export async function loadSqliteHistoryRuntime(packageRoot) {
   for (const [filename, expected] of Object.entries(profile.pins)) {
     const bytes = await fs.readFile(path.join(packageRoot, 'dist', filename));
     const allowed = Array.isArray(expected) ? expected : [expected];
-    sqliteHistoryCheck(allowed.includes(crypto.createHash('sha256').update(bytes).digest('hex')), 'private native reader fingerprint mismatch');
+    sqliteHistoryCheck(allowed.includes(crypto.createHash('sha256').update(bytes).digest('hex')), `private native reader fingerprint mismatch: ${filename}`);
   }
   // 10.10 history workers read the prepared native runtime-config snapshot.
   // A capture-local import duplicates that authority and sees no snapshot.
@@ -50,7 +50,10 @@ export async function loadSqliteHistoryRuntime(packageRoot) {
       if (entry.root === undefined && entry.package === undefined) entry.root = packageRoot;
     }
   }
-  const filenames = Object.keys(profile.pins);
+  // A profile may pin worker-side owners it must never evaluate on the main
+  // thread (11.6 worker bundles use top-level await). `loads` names the
+  // modules to import; every pin is still verified above.
+  const filenames = profile.loads ?? Object.keys(profile.pins);
   const [loaded, store] = await Promise.all([
     Promise.all(filenames.map(async filename => [filename, await load(filename)])),
     load('plugin-sdk/session-store-runtime.js'),

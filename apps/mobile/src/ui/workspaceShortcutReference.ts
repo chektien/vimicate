@@ -41,6 +41,13 @@ export const workspaceShortcutReference = [
     ['i/I/a/A/o/O', 'Copy selected source into the prompt for editing'],
     ['Top-row fresh k · older-history control', 'Explicitly request an older page'],
   ] },
+  { title: 'Update notice', bindings: [
+    ['Ctrl-j · Ctrl-w j (prompt Normal mode) · :update-notes', 'Focus the update notice below the prompt; it never takes focus by itself'],
+    ['h/l · arrows', 'Choose notes / restart / dismiss'],
+    ['j/k · gg/G', 'Move through the expanded fixes'],
+    ['Enter · Space', 'Activate the chosen action; restart waits for sends and staged attachments'],
+    ['Esc · q · Ctrl-k', 'Return to the pane you came from / the prompt'],
+  ] },
   { title: 'Projects', bindings: [
     ['j/k · arrows · gg/G', 'Select previous/next or first/last row'],
     ['Enter · l · Right', 'Activate the selected project or thread'],

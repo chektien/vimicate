@@ -43,7 +43,7 @@ vi.mock('./OpenClawClient', () => ({ OpenClawClient: class {
     row.unread = false; delete row.markedUnreadAt; return { applied: true };
   }
   async listCommands() { return { commands: [] }; } async listModels() { return { models: [] }; }
-  async listApprovals() { return { approvals: [] }; } async providerUsage() { return {}; }
+  async listApprovals() { return { approvals: [] }; } async providerUsage() { return { payload: {}, billing: null }; }
   sessionEventRevision(key: string) { return `0:${probe.revisions[key] ?? 0}`; } async followSession() {} history(key: string) { return probe.history(key); }
   decorateMessages(messages: WorkspaceMessage[]) { return messages; }
 } }));
@@ -95,6 +95,16 @@ it('coalesces successive message batches and read acknowledgements into one fres
   expect(probe.census).toHaveBeenCalledTimes(2);
   expect(probe.registry).not.toHaveBeenCalled();
   expect(gateway.projects.find(project => project.sessionKey === 'b')?.unread).toBe(true);
+});
+
+it('publishes one changed row without replacing the projects that did not change', async () => {
+  const before = gateway.projects;
+  probe.rows[1]!.lastActivityAt = 900; probe.rows[1]!.totalTokens = 4000;
+  await messageBatch();
+  const changed = (key: string) => gateway.projects.find(project => project.sessionKey === key)!;
+  expect(changed('b')).toMatchObject({ totalTokens: 4000 });
+  expect(changed('b')).not.toBe(before.find(project => project.sessionKey === 'b'));
+  expect(changed('a')).toBe(before.find(project => project.sessionKey === 'a'));
 });
 
 it('keeps requests arriving during the successor fresh without concurrent census reads', async () => {
@@ -433,6 +443,18 @@ it('keeps the socket through a transient inactive scene and catches up without r
   await scene('active');
   expect(probe.client!.connectionRevision).toBeGreaterThan(revision);
   expect(probe.registry).toHaveBeenCalled();
+});
+
+it('revalidates an offscreen transcript only once when the resume census is slow and unchanged', async () => {
+  const scene = async (state: string) => act(async () => { for (const listener of [...probe.listeners]) listener(state); await drain(); });
+  const census = deferred<Record<string, unknown>>();
+  await scene('inactive');
+  probe.census.mockImplementationOnce(() => census.promise);
+  await scene('active');
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); await drain(); });
+  expect(probe.census).toHaveBeenCalledOnce();
+  await act(async () => { census.resolve(snapshot()); await drain(); });
+  expect(probe.history.mock.calls.filter(([key]) => key === 'b')).toHaveLength(1);
 });
 
 it('reconnects when the socket kept through an inactive scene is silently dead', async () => {

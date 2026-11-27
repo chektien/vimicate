@@ -17,6 +17,9 @@ const answers = (rows: WorkspaceMessage[]) => projectTranscriptDisplayGroups(row
 const renderedAnswers = (rows: WorkspaceMessage[]) => [...new Map(buildVisibleTranscriptRenderRows(projectTranscriptDisplayGroups(rows), new Set())
   .filter(row => row.message.role === 'assistant').map(row => [row.message.id, row.message.text])).values()];
 const restore = (rows: WorkspaceMessage[]) => parsedTranscriptCache(serializedTranscriptCache(rows));
+// 14 November policy: the different native end_turn text after a final send
+// is undelivered narration of that send, shown as narration, never deleted.
+const narrated = (rows: WorkspaceMessage[]) => projectTranscriptDisplayGroups(rows).filter(row => row.role === 'narration').map(row => row.text);
 const receive = (rows: WorkspaceMessage[], event: string, payload: Record<string, unknown>) => {
   const projected = projectRegisteredGatewayEvent({ event, payload: { sessionKey, runId, ...payload } }, [{ sessionKey, path: '', agentRuntime: 'claude-cli' }]);
   expect(projected).not.toBeNull();
@@ -26,26 +29,31 @@ const receive = (rows: WorkspaceMessage[], event: string, payload: Record<string
 };
 
 describe('Claude message-tool delivery and saved CLI result', () => {
-  it('shows the delivered reply once while keeping the different native end-turn reply', () => {
+  it('shows the delivered reply once and keeps the different native end-turn text as narration', () => {
     const rows = messagesFromPayload({ sessionKey, sessionId, messages });
     const projected = projectTranscriptDisplayGroups(rows);
-    expect(projected.filter(row => row.role === 'assistant').map(row => row.text)).toEqual([answer, nativeAnswer]);
+    expect(projected.filter(row => row.role === 'assistant').map(row => row.text)).toEqual([answer]);
+    expect(projected.filter(row => row.role === 'narration').map(row => row.text)).toEqual([nativeAnswer]);
+    expect(rows.find(row => row.text === nativeAnswer)).toMatchObject({ role: 'assistant', cliEndTurn: true });
     expect(rows.filter(row => row.text === answer)).toHaveLength(2);
-    expect(renderedAnswers(rows)).toEqual([answer, nativeAnswer]);
+    expect(renderedAnswers(rows)).toEqual([answer]);
     expect(projected.find(row => row.id === 'mirror')).toBe(rows.find(row => row.id === 'mirror'));
     const delivered = projectClaudeHistoryDeliveries(rows);
     expect(projectClaudeHistoryDeliveries(delivered)).toBe(delivered);
   });
 
-  it.each(['older', 'latest', 'cache'] as const)('converges split pages through %s and keeps a result without its mirror', mode => {
+  it.each(['older', 'latest', 'cache'] as const)('converges split pages through %s, keeps a result without its mirror and narrates only with full proof', mode => {
     const before = project(messages.slice(0, 3)); const result = project(messages.slice(3));
     expect(answers(before)).toEqual([answer, nativeAnswer]);
     expect(answers(result)).toEqual([answer]);
     const merged = mode === 'older' ? olderHistoryWindow(before, result, sessionKey)
       : latestHistoryWindow(mode === 'cache' ? restore(result) : result, mode === 'cache' ? restore(before) : before, sessionKey);
-    expect(renderedAnswers(merged)).toEqual([answer, nativeAnswer]);
-    expect(renderedAnswers(restore(merged))).toEqual([answer, nativeAnswer]);
-    expect(renderedAnswers(latestHistoryWindow(project(), merged, sessionKey))).toEqual([answer, nativeAnswer]);
+    expect(renderedAnswers(merged)).toEqual([answer]);
+    expect(narrated(merged)).toEqual([nativeAnswer]);
+    expect(renderedAnswers(restore(merged))).toEqual([answer]);
+    expect(narrated(restore(merged))).toEqual([nativeAnswer]);
+    expect(renderedAnswers(latestHistoryWindow(project(), merged, sessionKey))).toEqual([answer]);
+    expect(narrated(latestHistoryWindow(project(), merged, sessionKey))).toEqual([nativeAnswer]);
   });
 
   it.each(['older', 'latest', 'cache'] as const)('retains the result for split-page legacy progress through %s and refresh', mode => {
@@ -69,15 +77,19 @@ describe('Claude message-tool delivery and saved CLI result', () => {
       : mode === 'cache-first' ? restore(project()) : mode === 'mirror-first' ? project(messages.slice(0, 3)) : [];
     rows = receive(rows, 'chat', { state: 'final', message: { content: answer, timestamp: 1700000004000 } });
     rows = latestHistoryWindow(project(), rows, sessionKey);
-    expect(renderedAnswers(rows)).toEqual([answer, nativeAnswer]);
+    expect(renderedAnswers(rows)).toEqual([answer]);
+    expect(narrated(rows)).toEqual([nativeAnswer]);
     rows = receive(rows, 'agent', { stream: 'lifecycle', ts: 1700000004100, data: { phase: 'end' } });
-    expect(renderedAnswers(rows)).toEqual([answer, nativeAnswer]);
+    expect(renderedAnswers(rows)).toEqual([answer]);
+    expect(narrated(rows)).toEqual([nativeAnswer]);
     expect(projectTranscriptDisplayGroups(rows).at(-1)?.role).toBe('run');
     rows = restore(rows);
     rows = receive(rows, 'chat', { state: 'final', message: { content: answer, timestamp: 1700000004000 } });
-    expect(renderedAnswers(rows)).toEqual([answer, nativeAnswer]);
+    expect(renderedAnswers(rows)).toEqual([answer]);
+    expect(narrated(rows)).toEqual([nativeAnswer]);
     for (let i = 0; i < 3; i++) rows = latestHistoryWindow(project(), rows, sessionKey);
-    expect(renderedAnswers(rows)).toEqual([answer, nativeAnswer]);
+    expect(renderedAnswers(rows)).toEqual([answer]);
+    expect(narrated(rows)).toEqual([nativeAnswer]);
     expect(rows.some(row => row.role === 'tool')).toBe(true);
     expect(projectTranscriptDisplayGroups(rows).at(-1)?.role).toBe('run');
   });

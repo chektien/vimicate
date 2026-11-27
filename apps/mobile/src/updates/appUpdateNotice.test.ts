@@ -107,3 +107,12 @@ describe('app update notice', () => {
     });
   });
 });
+
+it('names the running update for a waiting one, and only then, keeping the plain detail for status messages', () => {
+  const base = { dismissed: false, restartHold: null, restarting: false, updateLabel: '11111111', runningLabel: '22222222' } as const;
+  expect(appUpdateNoticePresentation({ ...base, pending: true })).toMatchObject({ updateLabel: '11111111', state: 'ready', detail: 'downloaded · restart to apply', running: 'running 22222222' });
+  for (const extra of [{ restartHold: 'submission' as const }, { restarting: true }, { restartFailed: true }]) expect(appUpdateNoticePresentation({ ...base, pending: true, ...extra })).toMatchObject({ running: 'running 22222222' });
+  expect(appUpdateNoticePresentation({ ...base, pending: true, updateLabel: undefined })).toMatchObject({ running: 'restart returns to the built-in build · running 22222222' });
+  expect(appUpdateNoticePresentation({ ...base, pending: false, applied: true })).not.toHaveProperty('running');
+  expect(appUpdateNoticePresentation({ ...base, pending: true, runningLabel: undefined })).not.toHaveProperty('running');
+});

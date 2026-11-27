@@ -1,6 +1,8 @@
 import { transcriptRoleIsSearchable, transcriptSearchRanges, type TranscriptSearchRange } from './transcriptSearch';
 import { compileTranscriptMarkdown, plainTranscriptMarkdownLine, type CompiledMarkdownLine } from './transcriptMarkdown';
 import { transcriptLineAt, type TranscriptBuffer } from './transcriptBuffer';
+import { questionCardSearchText } from '../questions/questionSearchText';
+import { isAsyncQuestionFallback } from '../questions/asyncQuestionPresentation';
 
 type MatchVisitor = (line: number, column: number) => void;
 type RenderedRanges = (line: string, query: string, compiled?: CompiledMarkdownLine) => TranscriptSearchRange[];
@@ -80,14 +82,26 @@ export function nextTranscriptSearchCursor(
         normalizedSource = message.text.toLocaleLowerCase();
         normalizedSources.set(message.text, normalizedSource);
       }
+      const matchedRows = new Set<number>();
       visitTranscriptMessageSearchMatches(
         message.text,
         needle,
-        (line, column) => admit(first + line, column),
+        (line, column) => { matchedRows.add(first + line); admit(first + line, column); },
         transcriptSearchRanges,
         normalizedSource,
         message.role === 'assistant' || message.role === 'narration' || message.role === 'user' || message.role === 'command',
       );
+      // A question card shows its prompt, options and answer outside its
+      // message text. A match there lands on the card's own anchor: the first
+      // row of a card-only message, or the last row where an async question's
+      // controls follow its prose. The card adds a stop only when no text match
+      // already lands on that anchor. Every row of a card-only message
+      // projects to it, while prose rows before controls stay their own stops.
+      if ((message.question || message.asyncQuestion) && questionCardSearchText(message).toLocaleLowerCase().includes(needle)) {
+        const cardOnly = Boolean(message.question) || isAsyncQuestionFallback(message);
+        const anchor = cardOnly ? first : buffer.lastRowByMessage[messageIndex] ?? first;
+        if (cardOnly ? !matchedRows.size : !matchedRows.has(anchor)) admit(anchor, 0);
+      }
     });
   } else {
     Object.keys(buffer.lines).map(Number).sort((left, right) => left - right).forEach((row) => {

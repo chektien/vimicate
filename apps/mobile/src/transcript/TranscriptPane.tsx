@@ -1,32 +1,34 @@
-import { TranscriptHistoryStart } from './TranscriptHistoryStart';
+import { TranscriptHistoryRecoveryNotice } from './TranscriptHistoryRecoveryNotice';
+import { useCommitActivity } from '../diagnostics/useCommitActivity';
+import { useTranscriptListChrome } from './useTranscriptListChrome';
 import { TranscriptHistoryOmission } from './TranscriptHistoryOmission';
 import { transcriptItemType } from './transcriptItemType';
 import { useTranscriptSessionPosition } from './useTranscriptSessionPosition';
 import { type SessionTranscriptViewportPosition, type SessionViewportCapture, type SessionViewportEntry } from './sessionTranscriptViewportPosition';
 import { transcriptForwardReviewBoundary } from './transcriptForwardReviewBoundary';
 import { QuestionTargetScope } from '../questions/QuestionTargetScope';
-import { TranscriptHistoryEnd } from './TranscriptHistoryEnd';
 import { TranscriptDateDivider } from './TranscriptDateDivider';
 import { useTranscriptResponseNotice } from './useTranscriptResponseNotice';
 import { TranscriptNewResponses } from './TranscriptNewResponses';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { FlashList } from '@shopify/flash-list';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, type } from '../theme/tokens';
 import type { ApprovalDecision, WorkspaceMessage } from '../workspace/workspaceTypes';
 import type { TranscriptRenderRow } from './transcriptRenderRows';
-import { TranscriptSourceRow } from './TranscriptSourceRow';
+import { TranscriptCursorRow } from './TranscriptCursorRow';
+import { TranscriptCursorContext, useTranscriptCursor } from './useTranscriptCursor';
 import { projectTranscriptVimState, type TranscriptBuffer, type TranscriptVimState } from './transcriptVim';
 import { useTranscriptViewport } from './useTranscriptViewport';
 import { buildVisibleTranscriptRenderRows, retainStableTranscriptRenderRows, transcriptNavigationSourceRows, transcriptRenderIndexForSourceRow } from './transcriptVisibleRows';
-import { workspaceFontMetrics } from '../ui/workspaceTypography';
 import { transcriptVisibleContentAnchor } from './transcriptViewportPolicy';
 import type { TranscriptRevealOwnership } from './transcriptTailFollowPolicy';
-import { TRANSCRIPT_BOTTOM_INSET, TRANSCRIPT_HORIZONTAL_INSET, TRANSCRIPT_VERTICAL_INSET } from './transcriptPaneGeometry';
+import { TRANSCRIPT_BOTTOM_INSET, TRANSCRIPT_HORIZONTAL_INSET } from './transcriptPaneGeometry';
 import { TRANSCRIPT_PANE_BORDER_WIDTH } from './transcriptFocusMetrics';
 import { retainTranscriptRecyclerTopology } from './transcriptRecyclerTopology';
 import { SessionTranscriptFoldCache } from './sessionTranscriptFoldCache';
 import { useTranscriptLayoutDiagnostics } from './useTranscriptLayoutDiagnostics';
+import { useTranscriptTailPaintBreadcrumb } from './useTranscriptTailPaintBreadcrumb';
 import { useOlderHistoryRequestPresentation } from './useOlderHistoryRequestPresentation';
 import { transcriptLinkAtVisibleSourceCursor } from './transcriptRenderedCursor';
 import type { CompiledMarkdownLine, TranscriptLinkTarget } from './transcriptMarkdown';
@@ -76,16 +78,16 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
   onLoadOlder: (expandedMessageIDs: ReadonlySet<string>) => unknown | Promise<unknown>;
   onRetryHistory: (expandedMessageIDs: ReadonlySet<string>) => void;
 }>(function TranscriptPane({ sessionEntry, onSessionRetire, historyLoading, questionNotice, hasNewerHistory = false, responseMessages, onJumpToLatest, onLoadNewer, datasetKey, messages, buffer, navigation, focused, fontScale, onFocus, onSelect, onNavigationProjection, onViewportReview, onApprovalDecision, onRecoverMessage, onOpenMedia, canLoadOlder, loadingOlder, historyProblem, onLoadOlder, onRetryHistory }, ref) {
+  useCommitActivity('commit transcript');
   const newResponses = useTranscriptResponseNotice(datasetKey, responseMessages ?? messages, !navigation.followTail);
   const loadedMessages = useRef(messages);
   useLayoutEffect(() => { loadedMessages.current = messages; }, [messages]);
   const expandedMessageCache = useMemo(() => new SessionTranscriptFoldCache(), []);
   const [foldRevision, setFoldRevision] = useState(0);
   const expandedMessages = useMemo(() => expandedMessageCache.expanded(datasetKey), [datasetKey, expandedMessageCache, foldRevision]);
-  const actions = useRef({ onFocus, onSelect, onNavigationProjection, onApprovalDecision, onRecoverMessage, onOpenMedia, onRetryHistory: () => onRetryHistory(expandedMessages) });
-  useLayoutEffect(() => {
-    actions.current = { onFocus, onSelect, onNavigationProjection, onApprovalDecision, onRecoverMessage, onOpenMedia, onRetryHistory: () => onRetryHistory(expandedMessages) };
-  });
+  const latestActions = { onFocus, onSelect, onNavigationProjection, onApprovalDecision, onRecoverMessage, onOpenMedia, onJumpToLatest, onLoadNewer, onRetryHistory: () => onRetryHistory(expandedMessages), onLoadOlder: () => onLoadOlder(expandedMessages) };
+  const actions = useRef(latestActions);
+  useLayoutEffect(() => { actions.current = latestActions; });
   const toggleMessageFold = useCallback((messageID: string, _revealSourceRow?: number) => {
     if (expandedMessageCache.toggle(datasetKey, messageID)) setFoldRevision((current) => current + 1);
   }, [datasetKey, expandedMessageCache]);
@@ -98,10 +100,12 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
   // Imperative input and the visible recycler keep the committed snapshot if
   // React suspends or abandons a newer render. Rendering must not publish it.
   useLayoutEffect(() => { rowsRef.current = rows; }, [rows]);
-  const olderHistory = useOlderHistoryRequestPresentation({
-    datasetKey, messages, canLoadOlder, loadingOlder, historyProblem,
-    onLoadOlder: () => { viewport.captureOlderHistoryAnchor(); return onLoadOlder(expandedMessages); },
-  });
+  // FlashList is memoised and measures every mounted row after its own renders.
+  // The shell's closures change on each keystroke, so list props reach them
+  // through the committed actions and change only with what the list shows.
+  const captureOlderHistoryAnchor = useRef(() => {});
+  const loadOlder = useCallback(() => { captureOlderHistoryAnchor.current(); return actions.current.onLoadOlder(); }, []);
+  const olderHistory = useOlderHistoryRequestPresentation({ datasetKey, messages, canLoadOlder, loadingOlder, historyProblem, onLoadOlder: loadOlder });
   const recyclerTopologyRef = useRef<TranscriptRenderRow[]>([]);
   const recyclerTopology = useMemo(() => {
     // FlashList owns ordered keys and native cell geometry. Current row
@@ -117,6 +121,8 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
   useLayoutEffect(() => { navigationRowsRef.current = navigationRows; }, [navigationRows]);
   const projectedNavigation = useMemo(() => projectTranscriptVimState(navigation, buffer, navigationRows), [navigation, buffer, navigationRows]);
   const cursorNavigationIndex = navigationIndexBySourceRow.get(projectedNavigation.cursor.row) ?? 0;
+  const { owner: cursor, view: cursorView } = useTranscriptCursor(projectedNavigation, focused, cursorNavigationIndex);
+  const [measuredExtent, measureRows] = useReducer((revision: number) => revision + 1, 0);
   useEffect(() => {
     if (projectedNavigation.cursor.row !== navigation.cursor.row
       || (!!navigation.anchor && projectedNavigation.anchor?.row !== navigation.anchor.row)) {
@@ -131,7 +137,10 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
   const cursorRenderIndex = transcriptRenderIndexForSourceRow(rows, projectedNavigation.cursor.row);
   const sessionPosition = useTranscriptSessionPosition({ datasetKey, rows, buffer, navigation: projectedNavigation,
     entry: sessionEntry, onRetire: onSessionRetire, historyLoading });
-  const viewport = useTranscriptViewport<TranscriptRenderRow>(datasetKey, recyclerTopology, rows.length, cursorRenderIndex, projectedNavigation.cursor.row, onViewportReview, viewportRowKeys, acknowledgeUserReachedEnd, sessionPosition.options);
+  // TEMPORARY BUG-328 tail-paint breadcrumb. Remove once BUG-328 is resolved.
+  const tailPaint = useTranscriptTailPaintBreadcrumb(datasetKey, rows, fontScale, hasNewerHistory);
+  const viewport = useTranscriptViewport<TranscriptRenderRow>(datasetKey, recyclerTopology, rows.length, cursorRenderIndex, projectedNavigation.cursor.row, onViewportReview, viewportRowKeys, acknowledgeUserReachedEnd, sessionPosition.options, tailPaint.diagnosticsFor);
+  useLayoutEffect(() => { captureOlderHistoryAnchor.current = viewport.captureOlderHistoryAnchor; }, [viewport.captureOlderHistoryAnchor]);
   useEffect(() => {
     if (!olderHistory.refreshing) viewport.retireUnchangedOlderHistoryAnchor();
   }, [olderHistory.refreshing, viewport.retireUnchangedOlderHistoryAnchor]);
@@ -140,25 +149,27 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
   useLayoutEffect(() => { newerAttempt.current = null; setLoadingNewer(false); }, [datasetKey]);
   useEffect(() => () => { newerAttempt.current = null; }, []);
   const requestNewerHistory = useCallback(() => {
-    if (!hasNewerHistory || !onLoadNewer || loadingOlder || newerAttempt.current) return false;
+    const loadNewer = actions.current.onLoadNewer;
+    if (!hasNewerHistory || !loadNewer || loadingOlder || newerAttempt.current) return false;
     const attempt = {}; newerAttempt.current = attempt; setLoadingNewer(true);
     const anchor = viewport.captureReviewAnchor('start');
     const retainedBoundaryMessageID = transcriptForwardReviewBoundary(messages,
       anchor ? rowsRef.current[anchor.row]?.messageIndex : undefined, expandedMessages);
     viewport.captureOlderHistoryAnchor();
-    void Promise.resolve().then(() => onLoadNewer(expandedMessages, retainedBoundaryMessageID)).then(async result => {
+    void Promise.resolve().then(() => loadNewer(expandedMessages, retainedBoundaryMessageID)).then(async result => {
       if (result && typeof result === 'object' && 'publication' in result) await result.publication;
     }).catch(() => undefined).finally(() => {
       if (newerAttempt.current !== attempt) return;
       newerAttempt.current = null; setLoadingNewer(false); viewport.retireUnchangedOlderHistoryAnchor();
     });
     return true;
-  }, [messages, expandedMessages, hasNewerHistory, loadingOlder, onLoadNewer, viewport.captureReviewAnchor, viewport.captureOlderHistoryAnchor, viewport.retireUnchangedOlderHistoryAnchor]);
+  }, [messages, expandedMessages, hasNewerHistory, loadingOlder, viewport.captureReviewAnchor, viewport.captureOlderHistoryAnchor, viewport.retireUnchangedOlderHistoryAnchor]);
   const onCommitLayoutEffect = useTranscriptLayoutDiagnostics(datasetKey, recyclerTopology, rows, viewport.list);
   const onTranscriptLayoutCommit = useCallback(() => {
     viewport.onOlderHistoryLayoutCommit();
     onCommitLayoutEffect();
-  }, [onCommitLayoutEffect, viewport.onOlderHistoryLayoutCommit]);
+    tailPaint.layoutCommit(viewport.list.current);
+  }, [onCommitLayoutEffect, tailPaint, viewport.list, viewport.onOlderHistoryLayoutCommit]);
   const gutterWidth = Math.max(42 * fontScale, String(Math.max(1, buffer.lines.length)).length * 8 * fontScale + 12);
   const revealSourceRow = useCallback((sourceRow: number, force = false, ownership: TranscriptRevealOwnership = 'review', previousSourceRow?: number) => {
     const target = transcriptRenderIndexForSourceRow(rowsRef.current, sourceRow);
@@ -177,30 +188,24 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
     viewport.revealAfterRevision(transcriptRenderIndexForSourceRow(rowsRef.current, sourceRow), viewPosition, rowOffset);
   }, [viewport.revealAfterRevision]);
   const viewPositionForSourceRow = useCallback((sourceRow: number) => viewport.viewPositionForRow(transcriptRenderIndexForSourceRow(rowsRef.current, sourceRow)), [viewport.viewPositionForRow]);
-  const listExtraData = useMemo(() => ({ navigation: projectedNavigation, focused, rowGeneration: rows, boundaryMessageIDs: olderHistory.boundaryMessageIDs }), [focused, projectedNavigation, rows, olderHistory.boundaryMessageIDs]);
+  const listExtraData = useMemo(() => ({ cursor, measuredExtent, rowGeneration: rows, boundaryMessageIDs: olderHistory.boundaryMessageIDs }), [cursor, measuredExtent, rows, olderHistory.boundaryMessageIDs]);
   const itemType = useCallback((_item: TranscriptRenderRow, index: number) => transcriptItemType(rows[index]), [rows]);
   const keyExtractor = useCallback((item: TranscriptRenderRow) => item.key, []);
-  const firstDateLabel = rows[0]?.chronology.dividerLabel;
-  const leadingOmission = Boolean(rows[0]?.message.historyOmission);
-  const historyHeader = <TranscriptHistoryStart loading={loadingOlder} problem={historyProblem} canLoad={canLoadOlder}
-    fontScale={fontScale} date={firstDateLabel} omission={leadingOmission}
-    onRetry={() => actions.current.onRetryHistory()} onLoad={olderHistory.request} />;
-  const historyFooter = useMemo(() => hasNewerHistory && onJumpToLatest
-    ? <TranscriptHistoryEnd onPress={onJumpToLatest} onLoadNewer={onLoadNewer ? requestNewerHistory : undefined} loadingNewer={loadingNewer} problem={historyProblem} />
-    : null, [hasNewerHistory, onJumpToLatest, onLoadNewer, requestNewerHistory, loadingNewer, historyProblem]);
-  const emptyTranscript = useMemo(() => <View style={styles.empty}><Text style={[styles.emptyText, workspaceFontMetrics(12, fontScale, 20)]}>~ no transcript loaded</Text><Text style={[styles.emptyDetail, workspaceFontMetrics(10, fontScale, 17)]}>checking this workspace's session history…</Text></View>, [fontScale]);
+  const chrome = useTranscriptListChrome({ actions, questionNotice, loadingOlder, loadingNewer, historyProblem, canLoadOlder, hasNewerHistory,
+    canJumpToLatest: Boolean(onJumpToLatest), canLoadNewer: Boolean(onLoadNewer), requestOlderHistory: olderHistory.request, requestNewerHistory,
+    fontScale, date: rows[0]?.chronology.dividerLabel, omission: Boolean(rows[0]?.message.historyOmission) });
   const renderRow = useCallback(({ index }: { item: TranscriptRenderRow; index: number }) => {
     const item = rows[index];
     if (!item) return null;
-    const content = <TranscriptSourceRow
+    const content = <TranscriptCursorRow
+      cursor={cursor}
+      rendered={cursorView}
       row={item}
       followingDateLabel={rows[index + 1]?.firstInMessage ? rows[index + 1]?.chronology.dividerLabel : undefined}
-      navigation={projectedNavigation}
-      focused={focused}
       fontScale={fontScale}
       gutterWidth={gutterWidth}
       sourceNavigationIndex={index}
-      cursorNavigationIndex={cursorNavigationIndex}
+      onExtentChange={measureRows}
       onPress={() => { viewport.holdReviewAnchor(item.fold ? 'fold' : 'navigation'); actions.current.onFocus(); actions.current.onSelect(item.messageIndex, item.lineInMessage); if (item.fold) toggleMessageFold(item.foldKey ?? item.message.id, item.sourceRow); }}
       onToggleFold={() => { actions.current.onSelect(item.messageIndex, item.lineInMessage); viewport.holdReviewAnchor(); toggleMessageFold(item.foldKey ?? item.message.id, item.sourceRow); }}
       onApprovalDecision={(decision) => actions.current.onApprovalDecision(item.message, decision)}
@@ -219,7 +224,9 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
     return <View style={index === rows.length - 1 && !hasNewerHistory ? styles.tailCell : undefined}>{boundary
       ? <>{source}{continuation}<TranscriptDateDivider label="Previously loaded" accessibilityLabel="Older history boundary" fontScale={fontScale} /></>
       : continuation ? <>{source}{continuation}</> : source}</View>;
-  }, [datasetKey, hasNewerHistory, cursorNavigationIndex, focused, fontScale, gutterWidth, olderHistory.request, olderHistory.boundaryMessageIDs, projectedNavigation, rows, toggleMessageFold, viewport.holdReviewAnchor, viewport.cancelRegionReveal, viewport.captureRegionPosition, viewport.revealRegion]);
+    // The cursor is absent on purpose. Mounted rows read it themselves, and a
+    // render for any other reason takes the cursor of its own commit.
+  }, [datasetKey, hasNewerHistory, cursor, fontScale, gutterWidth, olderHistory.request, olderHistory.boundaryMessageIDs, rows, toggleMessageFold, viewport.holdReviewAnchor, viewport.cancelRegionReveal, viewport.captureRegionPosition, viewport.revealRegion]);
   useImperativeHandle(ref, () => ({
     reveal: revealSourceRow,
     revealAfterRevision: revealSourceRowAfterRevision,
@@ -249,7 +256,7 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
   }), [sessionPosition, viewport.revealAfterRevision, olderHistory.request, requestNewerHistory, revealSourceRow, revealSourceRowAfterRevision, setMessageFoldExpanded, toggleMessageFold, viewPositionForSourceRow, viewport.holdReviewAnchor, viewport.captureSessionReviewAnchor]);
   return (
     <Pressable accessible={false} onPress={onFocus} style={[styles.root, focused && styles.focused]}>
-      <FlashList scrollsToTop={false}
+      <View style={styles.viewport}><TranscriptCursorContext value={cursorView}><FlashList scrollsToTop={false}
         // A session-keyed recycler cannot retain a foreign native offset.
         // The session owner performs the one source-position restoration.
         key={datasetKey}
@@ -274,20 +281,22 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
         onRefresh={canLoadOlder || (loadingOlder && !loadingNewer) ? olderHistory.request : undefined}
         refreshing={olderHistory.refreshing && !loadingNewer}
         contentContainerStyle={styles.content}
-        ListHeaderComponent={<>{questionNotice ? <Text accessibilityRole="alert" style={styles.emptyDetail}>{questionNotice}</Text> : null}{historyHeader}</>}
-        ListFooterComponent={historyFooter}
+        ListHeaderComponent={chrome.header}
+        ListFooterComponent={chrome.footer}
         renderItem={renderRow}
-        ListEmptyComponent={emptyTranscript}
-      />
+        ListEmptyComponent={chrome.empty}
+      /></TranscriptCursorContext>
       {olderHistory.status ? <View accessible accessibilityLiveRegion="polite" accessibilityLabel={`Older history status: ${olderHistory.status}`} pointerEvents="none" style={styles.historyFeedback}><Text style={styles.historyFeedbackText}>{olderHistory.status}</Text></View> : null}
       {!focused ? <View pointerEvents="none" style={styles.dim} /> : null}
-      {(hasNewerHistory || newResponses.visible) && onJumpToLatest ? <TranscriptNewResponses onPress={onJumpToLatest} history={!newResponses.visible} /> : null}
+      {(hasNewerHistory || newResponses.visible) && onJumpToLatest ? <TranscriptNewResponses onPress={onJumpToLatest} history={!newResponses.visible} /> : null}</View>
+      <TranscriptHistoryRecoveryNotice key={datasetKey} fontScale={fontScale} loading={!!historyLoading && !loadingOlder} />
     </Pressable>
   );
 });
 
 const styles = StyleSheet.create({
+  viewport: { flex: 1, minHeight: 0 },
   // Focus changes colour only. A border-width change alters the FlashList
   // content width, rewraps long rows, and can move its retained anchor.
-  root: { flex: 1, minHeight: 0, backgroundColor: colors.canvas, borderWidth: TRANSCRIPT_PANE_BORDER_WIDTH, borderColor: colors.border }, focused: { borderColor: colors.activeAccent }, content: { paddingHorizontal: TRANSCRIPT_HORIZONTAL_INSET }, tailCell: { paddingBottom: TRANSCRIPT_BOTTOM_INSET }, historyFeedback: { position: 'absolute', top: 0, left: 0, right: 0, minHeight: 34, alignItems: 'center', justifyContent: 'center', zIndex: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.canvas, paddingHorizontal: 8, paddingVertical: 4 }, historyFeedbackText: { color: colors.yellow, fontFamily: type.mono, fontSize: 9, fontWeight: '700' }, empty: { paddingHorizontal: TRANSCRIPT_HORIZONTAL_INSET, paddingVertical: TRANSCRIPT_VERTICAL_INSET }, emptyText: { color: colors.faint, fontFamily: type.mono, fontSize: 12 }, emptyDetail: { marginTop: 3, color: colors.inkMuted, fontFamily: type.mono, fontSize: 10 }, dim: { position: 'absolute', inset: 0, backgroundColor: 'rgba(29,32,33,0.18)' },
+  root: { flex: 1, minHeight: 0, backgroundColor: colors.canvas, borderWidth: TRANSCRIPT_PANE_BORDER_WIDTH, borderColor: colors.border }, focused: { borderColor: colors.activeAccent }, content: { paddingHorizontal: TRANSCRIPT_HORIZONTAL_INSET }, tailCell: { paddingBottom: TRANSCRIPT_BOTTOM_INSET }, historyFeedback: { position: 'absolute', top: 0, left: 0, right: 0, minHeight: 34, alignItems: 'center', justifyContent: 'center', zIndex: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.canvas, paddingHorizontal: 8, paddingVertical: 4 }, historyFeedbackText: { color: colors.yellow, fontFamily: type.mono, fontSize: 9, fontWeight: '700' }, dim: { position: 'absolute', inset: 0, backgroundColor: 'rgba(29,32,33,0.18)' },
 });

@@ -34,6 +34,7 @@ vi.mock('./openTranscriptLink', () => ({
   transcriptLinkAccessibilityLabel: (target: { path: string }) => `Open file ${target.path.split('/').at(-1)}`,
 }));
 vi.mock('./GatewayImage', () => ({ GatewayImage: () => null }));
+vi.mock('./TranscriptArtifactFileCard', () => ({ TranscriptArtifactFileCard: () => null }));
 
 import { TranscriptSourceRow } from './TranscriptSourceRow';
 import { TranscriptMarkdownLine } from './TranscriptMarkdownLine';

@@ -1,3 +1,5 @@
+import { answerContent } from './reasoningContent';
+
 /** OpenClaw's Claude CLI history reader replaces any native record over 1 MiB with this text. */
 export const CLAUDE_OVERSIZED_RECORD_PLACEHOLDER = '[Claude CLI history record omitted from context because it exceeded 1 MiB.]';
 
@@ -9,7 +11,7 @@ export const CLAUDE_OVERSIZED_RECORD_PLACEHOLDER = '[Claude CLI history record o
  * imported qualify: an authored prompt quoting the text keeps its role.
  */
 export function claudeOversizedRecordContent(raw: Record<string, unknown>) {
-  const content = raw.content ?? raw.text ?? raw.message ?? raw.body;
+  const content = answerContent(raw, raw.content ?? raw.text ?? raw.message ?? raw.body);
   if (typeof content !== 'string' || content.trim() !== CLAUDE_OVERSIZED_RECORD_PLACEHOLDER) return content;
   const meta = raw.__openclaw;
   const native = typeof meta === 'object' && meta !== null && (meta as Record<string, unknown>).importedFrom === 'claude-cli'

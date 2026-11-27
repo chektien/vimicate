@@ -1,5 +1,6 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { convergedTranscriptRepresentation } from './transcriptIdentityWall';
+import { acceptedRequestFinalIndex } from './acceptedRequestFinal';
 
 export function sameRunAssistant(left: WorkspaceMessage, right: WorkspaceMessage) {
   if (!compatibleTurnOwners(left, right)) return false;
@@ -20,6 +21,8 @@ export function richerLiveAssistant(candidate: WorkspaceMessage, liveRows: Works
 export function canonicalIndexForFirstLiveFinal(messages: WorkspaceMessage[], live: WorkspaceMessage) {
   if (live.role !== 'assistant' || live.source !== 'live' || live.state !== 'complete'
     || !live.sessionKey || !live.runId || live.id !== `live-chat-${live.runId}` || !live.text) return -1;
+  const accepted = acceptedRequestFinalIndex(messages, live);
+  if (accepted >= 0) return accepted;
   const results = messages.flatMap((row, index) => row.source === 'history' && row.role === 'assistant'
     && row.deliveryProvenance?.kind === 'cli-result' && row.deliveryProvenance.runId === live.runId
     && row.runId === live.runId && row.sessionKey === live.sessionKey ? [index] : []);
@@ -61,9 +64,10 @@ export function correlateLiveAssistantsToCanonicalTurns(
   live: WorkspaceMessage[],
   previous: WorkspaceMessage[],
 ) {
-  const consumed = new Set<WorkspaceMessage>();
-  const messages = canonical.map((candidate, canonicalIndex) => {
-    if (candidate.role !== 'assistant') return candidate;
+  const accepted = correlateAcceptedRequestFinals(canonical, live);
+  const consumed = accepted.consumed;
+  const messages = accepted.messages.map((candidate, canonicalIndex) => {
+    if (candidate.role !== 'assistant' || candidate !== canonical[canonicalIndex]) return candidate;
     const canonicalPrompt = precedingUser(canonical, canonicalIndex);
     if (!canonicalPrompt) return candidate;
     const match = live
@@ -78,9 +82,36 @@ export function correlateLiveAssistantsToCanonicalTurns(
     // history advances or completion establishes canonical authority.
     if (match.state === 'streaming' && candidate.state !== 'complete' && candidate.state !== 'error'
       && match.text.startsWith(candidate.text)) return withCanonicalAssistantPlacement(match, candidate);
-    return convergedTranscriptRepresentation(candidate, match);
+    return convergedCanonicalAssistant(candidate, match);
   });
   return { messages, consumed };
+}
+
+export function correlateAcceptedRequestFinals(canonical: WorkspaceMessage[], live: WorkspaceMessage[]) {
+  const consumed = new Set<WorkspaceMessage>();
+  // An accepted-request alias is proven by exact saved identity, not by the
+  // display-adjacent prompt, which interleaving runs can legitimately change.
+  // Its one-to-one proof comes from saved prompts, never from which live
+  // finals happen to be present in this batch.
+  const accepted = new Map(live.map(row => [acceptedRequestFinalIndex(canonical, row), row] as const).filter(([index]) => index >= 0));
+  const messages = canonical.map((candidate, canonicalIndex) => {
+    if (candidate.role !== 'assistant') return candidate;
+    const acceptedMatch = accepted.get(canonicalIndex);
+    if (acceptedMatch && !consumed.has(acceptedMatch)) {
+      consumed.add(acceptedMatch);
+      return convergedCanonicalAssistant(candidate, acceptedMatch);
+    }
+    return candidate;
+  });
+  return { messages, consumed };
+}
+
+/** The matching owner has proven one final. Retain the accepted request alias
+ * without replacing native execution/lifecycle authority with the receipt run. */
+export function convergedCanonicalAssistant(canonical: WorkspaceMessage, live: WorkspaceMessage) {
+  return canonical.runId && live.runId && canonical.runId !== live.runId && canonical.transcriptSessionId
+    ? { ...canonical, state: 'complete' as const, absorbedLiveIdentity: { messageId: live.id, runId: live.runId,
+      canonicalRunId: canonical.runId, transcriptSessionId: canonical.transcriptSessionId } } : convergedTranscriptRepresentation(canonical, live);
 }
 
 /** Keep canonical continuity proof on the retained live row, never in a separate cache. */
