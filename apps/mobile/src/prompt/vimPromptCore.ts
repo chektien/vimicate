@@ -13,6 +13,7 @@ type PromptRegisterKind = 'character' | 'line';
 
 export type PromptState = Snapshot & {
   authority: number;
+  insertExitRevision: number;
   mode: VimMode;
   pending: PromptPending;
   count: string;
@@ -32,7 +33,7 @@ export type PromptEffect = 'none' | 'submit' | 'history-previous' | 'history-nex
 export type PromptResult = { state: PromptState; effect: PromptEffect };
 
 export function createPromptState(text = ''): PromptState {
-  return { text, selection: collapsed(text.length), authority: 0, mode: 'normal', pending: '', count: '', operatorCount: 1, register: '', registerKind: 'character', registerRevision: 0, undo: [], redo: [], visualMode: null, visualAnchor: null, visualCursor: null };
+  return { text, selection: collapsed(text.length), authority: 0, insertExitRevision: 0, mode: 'normal', pending: '', count: '', operatorCount: 1, register: '', registerKind: 'character', registerRevision: 0, undo: [], redo: [], visualMode: null, visualAnchor: null, visualCursor: null };
 }
 
 export function movePromptSearchCursor(state: PromptState, cursor: number): PromptState {
@@ -130,7 +131,7 @@ export function handlePromptKey(state: PromptState, input: VimKey): PromptResult
   if (!key) return done(state);
   if (state.mode === 'insert') {
     if (key === 'escape' || (input.control && key === '[')) {
-      return done({ ...state, mode: 'normal', selection: collapsed(Math.max(0, state.selection.end - 1)), pending: '', count: '', operatorCount: 1, visualMode: null, visualAnchor: null, visualCursor: null });
+      return done({ ...state, mode: 'normal', insertExitRevision: state.insertExitRevision + 1, selection: collapsed(Math.max(0, state.selection.end - 1)), pending: '', count: '', operatorCount: 1, visualMode: null, visualAnchor: null, visualCursor: null });
     }
     return done(state);
   }

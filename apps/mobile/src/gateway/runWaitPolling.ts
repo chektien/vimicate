@@ -1,4 +1,4 @@
-import type { AgentWaitResult } from './OpenClawClient';
+import type { AgentWaitResult } from './agentWaitResult';
 import { isRunWaitRequestTimeout, isRunWaitTimeout } from './runLifecycle';
 
 type RunWaitPollingOptions = {

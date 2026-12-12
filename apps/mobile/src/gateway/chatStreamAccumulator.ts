@@ -1,4 +1,5 @@
 import type { GatewayFrame } from './gatewayEvents';
+import { progressDeltaToolActivity } from './progressToolDelta';
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -45,6 +46,10 @@ export class ChatStreamAccumulator {
     if (!sessionKey || !runId) return frame;
     const key = `${sessionKey}\u0000${runId}`;
     const state = text(payload.state).toLowerCase();
+    // A tool summary published as a progress delta is a whole snapshot of its
+    // own. The Gateway does not count it as sent assistant text, so the next
+    // `deltaText` still extends the assistant text sent before it.
+    if (progressDeltaToolActivity(payload)) return frame;
     const merged = mergeChatStreamMessage(this.messages.get(key), payload);
     if (state === 'delta' || state === 'streaming') this.remember(key, merged);
     else if (['final', 'complete', 'completed', 'error', 'failed', 'aborted'].includes(state)) this.messages.delete(key);

@@ -67,6 +67,12 @@ function withoutTrailingSentinelFragment(text: string) {
   return insideOpenFence(authored) ? text : authored;
 }
 
+/** A part that opens with a control sentinel or media directive, which only counts on a line of its own. */
+export function startsAssistantProtocolLine(text: string) {
+  const first = text.split(/\r?\n/, 1)[0] ?? '';
+  return SENTINEL_LINE.test(first) || /^ {0,3}MEDIA:/i.test(first);
+}
+
 export function assistantProtocolTextIsSilent(text: string) {
   return splitTrailingSentinels(text) === '';
 }

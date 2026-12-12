@@ -74,6 +74,7 @@ function submission(models = [
       repair: vi.fn(async () => {}),
       recordLocalInteraction,
       scenePublicationAuthority: { current: new HistoryPublicationAuthority() },
+      models: { catalog: { fetch: () => client.listModels() } },
   });
   return { submit, client, loadSessions, recordLocalInteraction, setDetail, updateSessionMessages, route, selectedRef };
 }

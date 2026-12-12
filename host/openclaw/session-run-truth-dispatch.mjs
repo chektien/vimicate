@@ -3,6 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { NOVEMBER_7_DISPATCH_PINS } from './session-run-truth-profiles-november7.mjs';
+import { HOST_CLOSURE_NOVEMBER_11, verifyPinnedClosure } from './runtime-closure-november11.mjs';
+import { HOST_CLOSURE_DECEMBER_3 } from './runtime-closure-december3.mjs';
+import { HOST_CLOSURE_DECEMBER_4 } from './runtime-closure-december4.mjs';
+import { HOST_CLOSURE_DECEMBER_5 } from './runtime-closure-december5.mjs';
+import { HOST_CLOSURE_DECEMBER_6 } from './runtime-closure-december6.mjs';
+import { HOST_CLOSURE_DECEMBER_7 } from './runtime-closure-december7.mjs';
 
 /**
  * From 2026.11.5 (#175837) plugin RPC handlers no longer see the native run
@@ -28,6 +34,30 @@ export const DISPATCH_PROFILES = {
   // scoped caller, and sessions.describe is unchanged. The pins cover every module a
   // dispatched describe executes (see runtime-reach-november7 for the boundary).
   '2026.11.7': { pins: NOVEMBER_7_DISPATCH_PINS },
+  // 11.11 keeps `dispatchGatewayMethod` byte-for-byte in function and the describe row shape. Every
+  // module of the provisional host read closure is verified, which covers dispatch, authorization,
+  // visibility, sanitation, worker readers and the row backfill.
+  '2026.11.11': { pins: {}, closure: HOST_CLOSURE_NOVEMBER_11 },
+  // 12.3 keeps `dispatchGatewayMethod` and the `sessions.describe` handler byte-for-byte apart from
+  // chunk names. In-process dispatch now prepares operator run authority instead of capturing it and
+  // adds an abort assertion; the caller's scopes still decide visibility. The 12.3 host read closure
+  // covers dispatch, authorization, visibility, row materialization and the worker readers.
+  '2026.12.3': { pins: {}, closure: HOST_CLOSURE_DECEMBER_3 },
+  // 12.4 keeps every top-level function of `sessions-read`, in-process dispatch and the dispatch SDK
+  // byte-for-byte apart from chunk names. The 12.4 host read closure covers the same owners as 12.3.
+  '2026.12.4': { pins: {}, closure: HOST_CLOSURE_DECEMBER_4 },
+  // 12.5 keeps every top-level function of `sessions-read`, in-process dispatch and the dispatch SDK
+  // byte-for-byte apart from chunk names. `sessions-read` only renames its import letters. The 12.5 host
+  // read closure covers the same owners as 12.4.
+  '2026.12.5': { pins: {}, closure: HOST_CLOSURE_DECEMBER_5 },
+  // 12.6 keeps every top-level function of in-process dispatch. `dispatchGatewayMethod` only throws a
+  // named forbidden error class, and the SDK adds `sendToResolvedSession`, which reads never call. In
+  // `sessions-read` only the transcript search changed (metadata-only selection and personal pins).
+  // The 12.6 host read closure covers the same owners as 12.5.
+  '2026.12.6': { pins: {}, closure: HOST_CLOSURE_DECEMBER_6 },
+  // 12.7 keeps in-process dispatch and the dispatch SDK equal to 12.6 apart from chunk names, and
+  // `sessions-read` only renames its import letters. The 12.7 host read closure covers the same owners.
+  '2026.12.7': { pins: {}, closure: HOST_CLOSURE_DECEMBER_7 },
 };
 
 /** Native describe hides a session it will not show this caller with this error. */
@@ -54,6 +84,7 @@ export function validDescribePayload(payload, key) {
 /** A `sessions.describe` handler-shaped function backed by authorized dispatch. */
 export async function loadDispatchDescribe(root, version) {
   const profile = DISPATCH_PROFILES[version];
+  if (profile.closure) await verifyPinnedClosure(path.join(root, 'dist'), profile.closure, 'Active-run identity runtime integrity mismatch');
   for (const [name, hash] of Object.entries(profile.pins)) {
     const bytes = await fs.readFile(path.join(root, 'dist', name));
     if (![hash].flat().includes(crypto.createHash('sha256').update(bytes).digest('hex'))) throw new Error(`Active-run identity runtime integrity mismatch: ${name}`);

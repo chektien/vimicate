@@ -28,6 +28,7 @@ test('a reviewed stock package prepares private isolated files and refuses reuse
   const entry = config.plugins.entries['vimicate-history-family'];
   assert.deepEqual(config.plugins.load.paths, [result.pluginPath]);
   assert.equal(entry.enabled, true);
+  assert.deepEqual(entry.hooks, { allowConversationAccess: true });
   assert.equal(entry.config.stateDir, result.stateDir);
   assert.equal(entry.config.packageRoot, input.packageRoot);
   const manifest = JSON.parse(await fs.readFile(entry.config.manifestPath));

@@ -1,6 +1,10 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { reconcileClaudePromptIdentities } from './claudePromptIdentity';
 import { CACHED_PREVIEW_NOTICE } from '../gateway/sealedRunRetirement';
+import { plainDelivery, postSendNativeRecap, timestamp, unresultedPostSendRecap } from './claudePostSendRecap';
+
+/** A Claude CLI clock may stamp a step just before the host record time. */
+const CLI_CLOCK_SKEW_MS = 2_000;
 
 /** Claude's native transcript splits one CLI delivery around tool calls. A
  * provider switch exposes its SQLite aggregate instead. Keep the native steps
@@ -28,7 +32,7 @@ export function projectClaudeHistoryDeliveries(messages: WorkspaceMessage[]) {
     const prompt = prompts[0];
     const turn = turnStart(stored, aggregate, prompt, scope);
     const end = timestamp(aggregate);
-    if (!turn || end === null || end < turn.after || prompt && end - turn.after > 300_000) continue;
+    if (!turn || end === null || end < turn.after || prompt && end - (turn.taken ?? turn.after) > 300_000) continue;
     const { after: start } = turn;
 
     const groups = new Map<string, WorkspaceMessage[]>();
@@ -41,7 +45,10 @@ export function projectClaudeHistoryDeliveries(messages: WorkspaceMessage[]) {
       group.push(row); groups.set(native.sessionId, group);
     }
     const candidates = [...groups.values()].flatMap(group => {
-      const promptAliases = prompt ? group.filter(row => nativePromptAlias(row, prompt, provenance.runId)) : [];
+      // Once the prompt carries a record time, the identity owner has judged
+      // every same-text import already, so a remaining user row stays visible.
+      const promptAliases = prompt && prompt.inputRecordedAtMs === undefined
+        ? group.filter(row => nativePromptAlias(row, prompt, provenance.runId)) : [];
       if (promptAliases.length > 1) return [];
       const members = group.filter(row => row.role === 'assistant' || row.role === 'narration' || row.role === 'tool');
       if (members.length + promptAliases.length !== group.length) return [];
@@ -100,7 +107,8 @@ export function projectClaudeHistoryDeliveries(messages: WorkspaceMessage[]) {
  * that result's unique alias. Keep all stored rows, native steps and footers.
  * Exact prose is a consistency check after typed run/generation/source proof.
  * The same proof also identifies Claude's own post-send end_turn text, which
- * is presented as narration rather than a second reply (never hidden). */
+ * is presented as narration rather than a second reply (never hidden). A
+ * delivered final send may leave no result row; see `unresultedPostSendRecap`. */
 function projectMessageToolResults(messages: WorkspaceMessage[]) {
   const groups = new Map<string, { mirrors: WorkspaceMessage[]; results: WorkspaceMessage[] }>();
   for (const row of messages) {
@@ -117,6 +125,9 @@ function projectMessageToolResults(messages: WorkspaceMessage[]) {
   const moved = new Set<WorkspaceMessage>();
   const narrated = new Map<WorkspaceMessage, WorkspaceMessage>();
   for (const { mirrors, results } of groups.values()) {
+    // Without any result row, only an independently closed turn qualifies.
+    const unresulted = results.length ? undefined : unresultedPostSendRecap(messages, mirrors);
+    if (unresulted) narrated.set(unresulted, { ...unresulted, role: 'narration' });
     if (results.length !== 1) continue;
     const result = results[0]!;
     const matching = mirrors.filter(row => row.text === result.text);
@@ -141,52 +152,16 @@ function projectMessageToolResults(messages: WorkspaceMessage[]) {
     const recap = plainDelivery(mirror) ? postSendNativeRecap(messages, mirror, result) : undefined;
     if (recap) narrated.set(recap, { ...recap, role: 'narration' });
   }
-  return replacements.size ? messages.flatMap(row => replacements.get(row) ?? (moved.has(row) ? [] : [narrated.get(row) ?? row])) : messages;
-}
-
-/** Once a final send is the run's delivered reply, OpenClaw replaces the CLI's
- * visible final text with it and never delivers Claude's own end_turn text.
- * Only that undelivered text qualifies: exactly one plain native end_turn of
- * the sending CLI session, inside the uninterrupted mirror-to-result window,
- * with no run or position of its own. Anything else stays a reply. */
-function postSendNativeRecap(messages: WorkspaceMessage[], mirror: WorkspaceMessage, result: WorkspaceMessage) {
-  const start = timestamp(mirror), end = timestamp(result);
-  if (start === null || end === null || end <= start || end - start > 300_000) return undefined;
-  const from = messages.indexOf(mirror), to = messages.indexOf(result);
-  const within = (row: WorkspaceMessage) => { const time = timestamp(row); return time !== null && time > start && time <= end; };
-  // An unscoped row, such as an optimistic prompt, may belong to this thread.
-  const mayShareThread = (row: WorkspaceMessage) => !row.sessionKey || row.sessionKey === result.sessionKey;
-  const between = messages.filter((row, index) => row !== mirror && row !== result && mayShareThread(row)
-    && (within(row) || index > from && index < to));
-  if (between.some(row => row.role === 'user' || row.role === 'boundary')) return undefined;
-  const replies = between.filter(row => row.role === 'assistant');
-  const recap = replies.length === 1 ? replies[0]! : undefined;
-  const native = recap?.cliProvenance;
-  if (!recap || native?.kind !== 'claude-native' || !recap.cliEndTurn || recap.source !== 'history'
-    || recap.transcriptSessionId !== result.transcriptSessionId || recap.runId || recap.displayPosition
-    || recap.id !== native.externalId || !within(recap) || !plainDelivery(recap)
-    || recap.text.trim() === result.text.trim()) return undefined;
-  // The same native CLI session made exactly this final send in this turn,
-  // after its latest prompt or boundary and before the mirror.
-  const opened = Math.max(start - 300_000, ...messages.flatMap(row => {
-    const time = timestamp(row);
-    return (row.role === 'user' || row.role === 'boundary') && mayShareThread(row) && time !== null && time <= start ? [time] : [];
-  }));
-  const sends = messages.filter(row => {
-    const time = timestamp(row), send = row.tool?.messageSend, provenance = row.cliProvenance;
-    return row.role === 'tool' && row.source === 'history' && row.sessionKey === result.sessionKey
-      && row.transcriptSessionId === result.transcriptSessionId && provenance?.kind === 'claude-native'
-      && provenance.sessionId === native.sessionId && send?.final === true && send.text === result.text.trim()
-      && time !== null && time > opened && time <= start;
-  });
-  return sends.length === 1 ? recap : undefined;
+  return replacements.size || narrated.size ? messages.flatMap(row => replacements.get(row) ?? (moved.has(row) ? [] : [narrated.get(row) ?? row])) : messages;
 }
 
 /** A prompted turn starts at its run-bound prompt, with no other prompt or
- * boundary before the aggregate. A turn a background task woke has no prompt,
- * so it starts after the nearest earlier positioned row of the same source,
- * which must not be an unmatched prompt. A page that starts inside the turn
- * has no earlier row and keeps its aggregate. */
+ * boundary before the aggregate. A queued prompt's run took it at its host
+ * record time, so the turn starts there less a CLI clock skew and its
+ * five-minute bound runs from there. A turn a background task woke has no
+ * prompt, so it starts after the nearest earlier positioned row of the same
+ * source, which must not be an unmatched prompt. A page that starts inside the
+ * turn has no earlier row and keeps its aggregate. */
 function turnStart(messages: WorkspaceMessage[], aggregate: WorkspaceMessage, prompt: WorkspaceMessage | undefined, scope: (row: WorkspaceMessage) => boolean) {
   const source = aggregate.displayPosition!.source, at = aggregate.displayPosition!.rawSeq;
   const earlier = messages.filter(row => scope(row) && row.displayPosition?.source === source && row.displayPosition.rawSeq < at);
@@ -194,7 +169,8 @@ function turnStart(messages: WorkspaceMessage[], aggregate: WorkspaceMessage, pr
     const after = timestamp(prompt);
     if (after === null || earlier.some(row => (row.role === 'user' || row.role === 'boundary') && row !== prompt
       && row.displayPosition!.rawSeq > prompt.displayPosition!.rawSeq)) return null;
-    return { after };
+    const taken = Math.max(after, prompt.inputRecordedAtMs ?? after);
+    return { after: Math.max(after, taken - CLI_CLOCK_SKEW_MS), taken };
   }
   const previous = earlier.reduce<WorkspaceMessage | undefined>((best, row) => !best || row.displayPosition!.rawSeq > best.displayPosition!.rawSeq ? row : best, undefined);
   // Without an earlier row the page starts inside the turn, so commentary of
@@ -227,26 +203,12 @@ function finalPresentation(match: { members: WorkspaceMessage[]; promptless: boo
     : match.members.map((row, index) => index === last ? { ...row, role: 'assistant' as const } : row);
 }
 
-function plainDelivery(row: WorkspaceMessage, ownMedia = false) {
-  return Boolean(row.text.trim()) && (ownMedia || !row.attachments?.length) && !row.recovery
-    && row.state !== 'streaming' && row.state !== 'error'
-    && !row.asyncQuestion && !row.asyncMessage && !row.asyncQuestionReplyToId
-    && !row.asyncQuestionAnswerText && !row.asyncQuestionRestartRecovery && !row.internalEvent;
-}
-
 function nativePromptAlias(row: WorkspaceMessage, prompt: WorkspaceMessage, runId: string) {
   const provenance = row.cliProvenance;
   return row.role === 'user' && provenance?.kind === 'claude-native'
     && row.id === provenance.externalId && row.text === prompt.text
     && !row.attachments?.length && !prompt.attachments?.length && !row.recovery
     && row.state !== 'streaming' && row.state !== 'error'
+    && !row.text.endsWith(CACHED_PREVIEW_NOTICE) && !prompt.text.endsWith(CACHED_PREVIEW_NOTICE)
     && (!row.runId || row.runId === runId);
-}
-
-function timestamp(row: WorkspaceMessage) {
-  if (!row.timestamp) return null;
-  const value = Number(row.timestamp);
-  if (Number.isFinite(value)) return value >= 0 ? value : null;
-  const parsed = Date.parse(row.timestamp);
-  return Number.isFinite(parsed) ? parsed : null;
 }

@@ -38,7 +38,7 @@ describe('final answer authority after run completion', () => {
       return rows;
     });
     const result = await pollForFinalAnswer({
-      fastDelaysMs: [1, 2], steadyDelayMs: 60, wait: async () => undefined,
+      fastDelaysMs: [1, 2], steadyDelayMs: () => 60, steadySliceMs: 60, wait: async () => undefined,
       shouldContinue: () => loads < 5, load,
       isFinal: latest => hasRenderedAssistantFinalForRun(latest, runId),
       onFastPathExhausted: vi.fn(),
@@ -70,7 +70,7 @@ describe('final answer authority after run completion', () => {
   });
 
   it('uses the same final authority before an incoming assistant retires pending recovery', () => {
-    const source = readFileSync(new URL('./useGatewayWorkspace.ts', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('./useGatewayLifecycleSubscription.ts', import.meta.url), 'utf8');
     expect(source.includes('hasRenderedAssistantFinalForRun([projection.message], projection.message.runId)')).toBe(true);
     expect(source.includes("projection?.message.role === 'assistant' && projection.message.runId && pendingFinalAnswers.current.settle(")).toBe(false);
   });

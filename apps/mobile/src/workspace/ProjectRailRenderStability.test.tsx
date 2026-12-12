@@ -74,6 +74,17 @@ it('renders only the two cards a cursor step or a selection moves between', asyn
   expect([...probe.cards].sort()).toEqual(['p0', 'p1']);
 });
 
+it('renders only the cards a Live Voice call moves between, and nothing for a repeat', async () => {
+  await render(1); settle();
+  await render(2, { voiceSessionKey: 'p3', voiceRootKey: 'p3', voiceThreadName: 'project 3' });
+  expect(probe.cards).toEqual(['p3']);
+  settle();
+  await render(3, { voiceSessionKey: 'p3', voiceRootKey: 'p3', voiceThreadName: 'project 3' });
+  expect({ lists: probe.lists, cards: probe.cards }).toEqual({ lists: 0, cards: [] });
+  await render(4, { voiceSessionKey: 'p5', voiceRootKey: 'p5', voiceThreadName: 'project 5' });
+  expect([...probe.cards].sort()).toEqual(['p3', 'p5']);
+});
+
 it('advances ages only where they are shown and have changed', async () => {
   await render(1); settle();
   vi.setSystemTime(NOW + 30_000); await act(async () => probe.tick());

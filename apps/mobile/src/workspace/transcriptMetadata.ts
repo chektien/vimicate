@@ -1,4 +1,5 @@
 import type { AsyncQuestionMetadata } from '../questions/asyncQuestionContract';
+import type { OmittedAttachment } from './contentText';
 /** Native transcript placement is presentation data, never run authority. */
 export type TranscriptDisplayPosition = {
   source: string;
@@ -10,7 +11,9 @@ export type TranscriptCliProvenance =
   | { kind: 'claude-native'; sessionId: string; externalId: string }
   | { kind: 'claude-aggregate'; runId: string };
 
-export type TranscriptDeliveryProvenance = { kind: 'message-tool' | 'cli-result'; runId: string };
+/** `final` is a mirror's own delivery descriptor. `descriptorAbsent` affirms
+ * the mirror carried none, so an omitted or malformed field never reads as absence. */
+export type TranscriptDeliveryProvenance = { kind: 'message-tool' | 'cli-result'; runId: string; final?: boolean; descriptorAbsent?: true };
 export type RunFailureKind = 'before-reply' | 'runtime' | 'snapshot';
 
 export type TranscriptMessageMetadata = AsyncQuestionMetadata & {
@@ -21,6 +24,8 @@ export type TranscriptMessageMetadata = AsyncQuestionMetadata & {
   /** Concrete session named by history, not the selected route. */
   transcriptSessionId?: string;
   narrationItemId?: string;
+  /** Files the runtime could not attach (`attachment_error` parts), shown as a muted note. */
+  omittedAttachments?: OmittedAttachment[];
   displayPosition?: TranscriptDisplayPosition;
   /** Explicit entry/delivery identity; never inferred from authored prose. */
   cliProvenance?: TranscriptCliProvenance;
@@ -41,8 +46,19 @@ export type TranscriptMessageMetadata = AsyncQuestionMetadata & {
   idempotencyKey?: string;
   /** Gateway pending-input acceptance, not model-ingestion time. Display only. */
   inputAcceptedAtMs?: number;
+  /** Host record time of an owner-submitted prompt, when its run took it. Identity evidence only. */
+  inputRecordedAtMs?: number;
   /** Exact chat.send acknowledgement / pending-custody identity, never lifecycle authority. */
   inputReceiptRunId?: string;
+  /** A user row's explicit steer target. A steer is input to that running turn, never a run of its own. */
+  steerTargetRunId?: string;
+  /** A run lifecycle end the Gateway flagged as aborted. Never a completion. */
+  runAborted?: true;
+  /** On a message-tool mirror, its run was still streaming when a history merge
+   * dropped the run's lifecycle row. Lifted only by that run's witnessed completion. */
+  runStillActive?: true;
+  /** Speech the Gateway's Live Voice relay recorded in this thread (native provenance), not prose. */
+  voiceSpoken?: true;
   /** Read-only pending custody. Restored snapshots must be rechecked. */
   inputQueueState?: 'queued' | 'unknown';
   /** Exact server pending record retained on its accepted local alias. Display only. */
@@ -58,6 +74,10 @@ export function validatedRunFailureKind(value: unknown): RunFailureKind | undefi
 }
 
 export function transcriptInputReceiptRunId(value: unknown): string | undefined {
+  return boundedText(value, 256) ? value : undefined;
+}
+
+export function transcriptSteerTargetRunId(value: unknown): string | undefined {
   return boundedText(value, 256) ? value : undefined;
 }
 
@@ -79,12 +99,16 @@ export function sameCliProvenance(left: TranscriptCliProvenance | undefined, rig
 
 export function transcriptDeliveryProvenance(value: unknown): TranscriptDeliveryProvenance | undefined {
   const row = record(value);
+  const tool = row.kind === 'message-tool';
+  // A present but malformed descriptor value is a descriptor, never absence.
   return (row.kind === 'message-tool' || row.kind === 'cli-result') && boundedText(row.runId, 256)
-    ? { kind: row.kind, runId: row.runId } : undefined;
+    ? { kind: row.kind, runId: row.runId, ...(tool && typeof row.final === 'boolean' ? { final: row.final } : {}),
+      ...(tool && row.descriptorAbsent === true && row.final === undefined ? { descriptorAbsent: true as const } : {}) } : undefined;
 }
 
 export function sameDeliveryProvenance(left: TranscriptDeliveryProvenance | undefined, right: TranscriptDeliveryProvenance | undefined) {
-  return left === right || Boolean(left && right && left.kind === right.kind && left.runId === right.runId);
+  return left === right || Boolean(left && right && left.kind === right.kind && left.runId === right.runId && left.final === right.final
+    && left.descriptorAbsent === right.descriptorAbsent);
 }
 
 export function transcriptDisplayPosition(value: unknown): TranscriptDisplayPosition | undefined {
@@ -120,10 +144,17 @@ export function internalSystemRole(raw: Record<string, unknown>) {
   return (raw.role === 'user' || raw.role === 'assistant') && record(raw.provenance).kind === 'internal_system' ? 'system' as const : null;
 }
 
+const SCHEDULED_RUN_HEADLINE = 'Scheduled run\n';
+
 /** The scheduler's full brief stays inspectable under one neutral headline. */
 export function internalSystemText(raw: Record<string, unknown>, text: string) {
   return internalSystemRole(raw) && record(raw.provenance).sourceTool === 'cron'
-    ? `Scheduled run\n${text}` : text;
+    ? `${SCHEDULED_RUN_HEADLINE}${text}` : text;
+}
+
+/** A projected scheduler input, which keeps its headline through cache restore. */
+export function isScheduledRunInput(row: { role: string; text: string }) {
+  return row.role === 'system' && row.text.startsWith(SCHEDULED_RUN_HEADLINE);
 }
 
 export function nativeTranscriptMetadata(raw: Record<string, unknown>) {
@@ -148,7 +179,8 @@ export function nativeTranscriptMetadata(raw: Record<string, unknown>) {
         && typeof key === 'string' && key.startsWith(`${metadata.runId}:message-tool:`)
         && key.length > `${metadata.runId}:message-tool:`.length ? 'message-tool' : undefined
     : undefined;
-  const deliveryProvenance = deliveryKind ? transcriptDeliveryProvenance({ kind: deliveryKind, runId: metadata.runId }) : undefined;
+  const deliveryProvenance = deliveryKind ? transcriptDeliveryProvenance({ kind: deliveryKind, runId: metadata.runId,
+    ...(deliveryKind === 'message-tool' ? raw.openclawDeliveryMirror !== undefined ? { final: record(raw.openclawDeliveryMirror).final } : { descriptorAbsent: true } : {}) }) : undefined;
   // Codex prompt mirrors retain inbound acceptance time even when model
   // ingestion is delayed. Explicit steer records carry the target run instead.
   // Validate the native descriptor and host record time; never infer this from
@@ -161,8 +193,17 @@ export function nativeTranscriptMetadata(raw: Record<string, unknown>) {
         && metadata.mirrorIdentity.endsWith(':prompt') && boundedText(metadata.runId, 256));
   const inputAcceptedAtMs = raw.role === 'user' && displayPosition && inboundIdentity
     && accepted !== undefined && recorded !== undefined && accepted <= recorded ? accepted : undefined;
+  // A queued prompt is recorded when its run takes it, which is when the
+  // Claude CLI records its own copy. Only an unlinked, positioned owner prompt
+  // carries this. It is evidence for one exact import, never ordering.
+  const steerTargetRunId = raw.role === 'user' ? transcriptSteerTargetRunId(metadata.steerTargetRunId) : undefined;
+  const inputRecordedAtMs = raw.role === 'user' && displayPosition && !metadata.importedFrom
+    && record(raw.provenance).kind === 'external_user' && boundedText(key, 512) && key.endsWith(':user')
+    && accepted !== undefined && recorded !== undefined && accepted <= recorded ? recorded : undefined;
   return {
     ...(inputAcceptedAtMs !== undefined ? { inputAcceptedAtMs } : {}),
+    ...(inputRecordedAtMs !== undefined ? { inputRecordedAtMs } : {}),
+    ...(steerTargetRunId ? { steerTargetRunId } : {}),
     id: boundedText(metadata.id, 512) ? metadata.id : '',
     idempotencyKey: boundedText(metadata.idempotencyKey, 512) ? metadata.idempotencyKey : '',
     // `chat.history` sends no top-level runId. Every message carries its run
@@ -171,6 +212,7 @@ export function nativeTranscriptMetadata(raw: Record<string, unknown>) {
     runId: boundedText(metadata.runId, 256) ? metadata.runId
       : raw.role === 'user' && boundedText(metadata.steerTargetRunId, 256) ? metadata.steerTargetRunId : '',
     ...(displayPosition ? { displayPosition } : {}),
+    ...(record(raw.provenance).kind === 'realtime_voice' && record(raw.provenance).sourceChannel === 'talk' ? { voiceSpoken: true as const } : {}),
     ...(cliProvenance ? { cliProvenance } : {}),
     ...(deliveryProvenance ? { deliveryProvenance } : {}),
     ...(cliProvenance?.kind === 'claude-native' && raw.role === 'assistant'

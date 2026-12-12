@@ -1,3 +1,4 @@
+import { parsedOmittedAttachments } from '../workspace/contentText';
 import { validatedHistoryOmission, withHistoryOmission } from './historyOmission';
 import { CACHED_PREVIEW_NOTICE } from './sealedRunRetirement';
 import { validSkillName } from '../tooling/skillReadEvidence';
@@ -10,9 +11,10 @@ import { validatedAbsorbedLiveIdentity } from './transcriptIdentityWall';
 import { inactiveMessageRecovery } from './messageRecovery';
 import { reconcileClaudeNativeLive } from './claudeNativeLiveConvergence';
 import { validatedMessageToolSend } from '../workspace/messageToolProgress';
-import { transcriptInternalEvent, transcriptInputAcceptedAt, transcriptInputReceiptRunId, transcriptCliProvenance, transcriptDeliveryProvenance, transcriptDisplayPosition, transcriptSessionIdentity, validatedRunFailureKind } from '../workspace/transcriptMetadata';
+import { transcriptInternalEvent, transcriptInputAcceptedAt, transcriptInputReceiptRunId, transcriptSteerTargetRunId, transcriptCliProvenance, transcriptDeliveryProvenance, transcriptDisplayPosition, transcriptSessionIdentity, validatedRunFailureKind } from '../workspace/transcriptMetadata';
 import { CACHED_NOTICE_PREFIX, isCachedTranscriptNotice, legacyTranscriptNoticePreview } from './cachedTranscriptNotice';
 import { remoteQueuedInputScope } from './remoteQueuedInputScope';
+import { withRunStillActive } from './historyRunCompletion';
 
 // This is a restart/offline preview, not canonical scrollback. Keeping the
 // bridge payload small prevents a cache write from spanning iOS suspension;
@@ -35,7 +37,8 @@ export function serializedTranscriptCache(messages: WorkspaceMessage[], bounds: 
   const textLimit = positiveBound(bounds.textLimit, CACHE_TEXT_LIMIT);
   const retained: WorkspaceMessage[] = [];
   let bytes = JSON.stringify({ version: CACHE_PROJECTION_VERSION, messages: [] }).length;
-  for (const message of messages.slice(-messageLimit).reverse()) {
+  // Streaming rows are not cached, so a still-running run's mirror keeps the mark.
+  for (const message of withRunStillActive(messages, []).slice(-messageLimit).reverse()) {
     const safe = cacheSafeMessage(message, textLimit);
     const size = JSON.stringify(safe).length + 1;
     if (retained.length && bytes + size > byteLimit) break;
@@ -91,6 +94,8 @@ function cacheSafeMessage(message: WorkspaceMessage, textLimit: number): Workspa
     text,
     ...(cachedNotice ? { cachedNotice: true as const } : {}),
     ...(runFailure ? { runFailure } : {}),
+    ...(message.role === 'run' && message.runAborted === true ? { runAborted: true as const } : {}),
+    ...(message.role !== 'run' && message.runStillActive === true ? { runStillActive: true as const } : {}),
     ...(inputQueueState ? { inputQueueState } : {}),
     ...(inputQueueState && message.inputPendingId ? { inputPendingId: message.inputPendingId } : {}),
     ...(message.timestamp ? { timestamp: message.timestamp } : {}),
@@ -101,7 +106,9 @@ function cacheSafeMessage(message: WorkspaceMessage, textLimit: number): Workspa
     ...(message.transcriptSessionId ? { transcriptSessionId: message.transcriptSessionId } : {}),
     ...(message.narrationItemId ? { narrationItemId: message.narrationItemId } : {}),
     ...(message.role === 'user' && transcriptInputAcceptedAt(message.inputAcceptedAtMs) !== undefined ? { inputAcceptedAtMs: message.inputAcceptedAtMs } : {}),
+    ...(message.role === 'user' && transcriptInputAcceptedAt(message.inputRecordedAtMs) !== undefined ? { inputRecordedAtMs: message.inputRecordedAtMs } : {}),
     ...(message.role === 'user' && transcriptInputReceiptRunId(message.inputReceiptRunId) ? { inputReceiptRunId: message.inputReceiptRunId } : {}),
+    ...(message.role === 'user' && transcriptSteerTargetRunId(message.steerTargetRunId) ? { steerTargetRunId: message.steerTargetRunId } : {}),
     ...(message.displayPosition ? { displayPosition: message.displayPosition } : {}),
     ...(cliProvenance ? { cliProvenance } : {}),
     ...(deliveryProvenance ? { deliveryProvenance } : {}),
@@ -117,6 +124,7 @@ function cacheSafeMessage(message: WorkspaceMessage, textLimit: number): Workspa
     ...(absorbedLiveIdentity ? { absorbedLiveIdentity } : {}),
     ...(message.tool ? { tool: message.tool } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(message.omittedAttachments?.length ? { omittedAttachments: message.omittedAttachments } : {}),
     ...(recovery ? { recovery } : {}),
   };
 }
@@ -124,6 +132,7 @@ function cacheSafeMessage(message: WorkspaceMessage, textLimit: number): Workspa
 function parsedMessage(value: unknown): WorkspaceMessage[] {
   if (!record(value) || typeof value.id !== 'string' || typeof value.role !== 'string' || !roles.has(value.role as WorkspaceMessageRole) || typeof value.text !== 'string') return [];
   const attachments = value.role === 'tool' ? [] : Array.isArray(value.attachments) ? value.attachments.flatMap(parsedAttachment) : [];
+  const omittedAttachments = value.role === 'assistant' ? parsedOmittedAttachments(value.omittedAttachments) : [];
   const state = value.state === 'complete' || value.state === 'error' ? value.state : undefined;
   const source = value.source === 'history' || value.source === 'local' || value.source === 'live' ? value.source : undefined;
   const tool = parsedTool(value.tool);
@@ -142,6 +151,8 @@ function parsedMessage(value: unknown): WorkspaceMessage[] {
     text: value.text,
     ...(isCachedTranscriptNotice({ role: value.role as WorkspaceMessageRole, text: value.text, ...(value.cachedNotice === true ? { cachedNotice: true } : {}) }) ? { cachedNotice: true as const } : {}),
     ...(runFailure ? { runFailure } : {}),
+    ...(value.role === 'run' && value.runAborted === true ? { runAborted: true as const } : {}),
+    ...(value.role !== 'run' && value.runStillActive === true ? { runStillActive: true as const } : {}),
     ...(typeof value.timestamp === 'string' ? { timestamp: value.timestamp } : {}),
     ...(state ? { state } : {}),
     ...(typeof value.runId === 'string' ? { runId: value.runId } : {}),
@@ -150,7 +161,9 @@ function parsedMessage(value: unknown): WorkspaceMessage[] {
     ...(transcriptSessionId ? { transcriptSessionId } : {}),
     ...(value.role === 'narration' && typeof value.narrationItemId === 'string' && value.narrationItemId.length > 0 && value.narrationItemId.length <= 256 ? { narrationItemId: value.narrationItemId } : {}),
     ...(value.role === 'user' && transcriptInputAcceptedAt(value.inputAcceptedAtMs) !== undefined ? { inputAcceptedAtMs: value.inputAcceptedAtMs as number } : {}),
+    ...(value.role === 'user' && transcriptInputAcceptedAt(value.inputRecordedAtMs) !== undefined ? { inputRecordedAtMs: value.inputRecordedAtMs as number } : {}),
     ...(value.role === 'user' && transcriptInputReceiptRunId(value.inputReceiptRunId) ? { inputReceiptRunId: value.inputReceiptRunId as string } : {}),
+    ...(value.role === 'user' && transcriptSteerTargetRunId(value.steerTargetRunId) ? { steerTargetRunId: value.steerTargetRunId as string } : {}),
     ...(displayPosition ? { displayPosition } : {}),
     ...(cliProvenance ? { cliProvenance } : {}),
     ...(deliveryProvenance ? { deliveryProvenance } : {}),
@@ -166,6 +179,7 @@ function parsedMessage(value: unknown): WorkspaceMessage[] {
     ...(typeof value.idempotencyKey === 'string' ? { idempotencyKey: value.idempotencyKey } : {}),
     ...(tool ? { tool } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(omittedAttachments.length ? { omittedAttachments } : {}),
     ...(recovery ? { recovery } : {}),
   };
   const absorbedLiveIdentity = validatedAbsorbedLiveIdentity(value.absorbedLiveIdentity, message);

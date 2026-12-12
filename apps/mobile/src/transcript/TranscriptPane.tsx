@@ -10,7 +10,7 @@ import { QuestionTargetScope } from '../questions/QuestionTargetScope';
 import { TranscriptDateDivider } from './TranscriptDateDivider';
 import { useTranscriptResponseNotice } from './useTranscriptResponseNotice';
 import { TranscriptNewResponses } from './TranscriptNewResponses';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { FlashList } from '@shopify/flash-list';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, type } from '../theme/tokens';
@@ -50,7 +50,8 @@ export type TranscriptPaneHandle = {
   requestNewerHistory: () => boolean;
 };
 
-export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
+// Memoised: the shell's stable handlers let unrelated shell commits skip the pane.
+export const TranscriptPane = memo(forwardRef<TranscriptPaneHandle, {
   sessionEntry?: SessionViewportEntry;
   onSessionRetire?: (datasetKey: string, capture: SessionViewportCapture | null) => void;
   historyLoading?: boolean;
@@ -292,7 +293,7 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, {
       <TranscriptHistoryRecoveryNotice key={datasetKey} fontScale={fontScale} loading={!!historyLoading && !loadingOlder} />
     </Pressable>
   );
-});
+}));
 
 const styles = StyleSheet.create({
   viewport: { flex: 1, minHeight: 0 },

@@ -22,7 +22,7 @@ export function sessionFailureNotice(value: unknown): WorkspaceMessage | null {
   return {
     id: `session-failure:${JSON.stringify([sessionKey, generation ?? '', runId || endedAt])}`,
     role: 'error', state: 'error', source: 'live', sessionKey, runFailure: 'snapshot',
-    text: runFailureNoticeText(detail, { background, label }),
+    text: runFailureNoticeText(detail, { background, label, runId }),
     ...(runId ? { runId } : {}),
     ...(generation ? { transcriptSessionId: generation } : {}),
     ...(endedAt ? { timestamp: endedAt } : {}),

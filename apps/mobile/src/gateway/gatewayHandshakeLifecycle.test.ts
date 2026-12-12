@@ -6,6 +6,7 @@ vi.mock('../../modules/vimicate-diagnostics', () => ({ recordGatewayDiagnostic: 
 vi.mock('./deviceIdentity', () => ({ buildDeviceAuth: vi.fn(async () => ({})), loadOrCreateIdentity: vi.fn(async () => ({})) }));
 vi.mock('./mobileBootstrap', () => ({ bootstrapMobileOperator: vi.fn(async () => ({ deviceToken: 'bootstrapped', scopes: ['operator.questions'] })) }));
 import { OpenClawClient } from './OpenClawClient';
+import { gatewayRefusedDeviceToken } from './gatewayRequestDelivery';
 import { gatewayCensusCanNameRun } from './sessionRegistryLifecycle';
 import { buildDeviceAuth, loadOrCreateIdentity } from './deviceIdentity';
 import type { GatewayProfile } from './setupCode';
@@ -59,6 +60,35 @@ describe('Gateway handshake generation ownership at the socket boundary', () => 
     legacy.socket.reply('sessions.subscribe'); await flush(); legacy.socket.reply('health'); await flush();
     expect(await legacy.result).toBeUndefined();
   });
+  it('announces a reconnect to a new Gateway process once, but not a first, repeated or other-endpoint connection', async () => {
+    const client = createClient(); const connected: string[] = [];
+    client.onStatus = (status, detail) => { if (status === 'connected') connected.push(detail ?? ''); };
+    const connectTo = async (bootId: string | undefined, endpoint = profile.endpoint) => {
+      const result = client.connect({ ...profile, endpoint }).then(() => undefined, (error: Error) => error); const socket = Socket.instances.at(-1)!;
+      socket.challenge(); await flush();
+      socket.reply('connect', { type: 'hello-ok', server: { version: '2026.11.11', ...(bootId ? { bootId } : {}) } }); await flush();
+      socket.reply('sessions.subscribe'); await flush(); socket.reply('health'); await flush();
+      expect(await result).toBeUndefined();
+    };
+    await connectTo('boot-a'); await connectTo('boot-a'); await connectTo('boot-b'); await connectTo('boot-b');
+    await connectTo('boot-c', 'ws://other-gateway.test'); await connectTo(undefined); await connectTo('boot-d');
+    expect(connected.map(detail => /Gateway restarted/.test(detail))).toEqual([false, false, true, false, false, false, false]);
+    expect(connected[2]).toBe('Gateway restarted and reconnected');
+  });
+
+  it('names a refused device token, and only that auth failure, as the cause of the error status', async () => {
+    for (const [code, refused] of [['AUTH_DEVICE_TOKEN_MISMATCH', true], ['AUTH_SCOPE_MISMATCH', false]] as const) {
+      const client = createClient(); const events: string[] = [];
+      client.onStatus = (status, _detail, cause) => events.push(gatewayRefusedDeviceToken(cause) ? `${status} (token refused)` : status);
+      const { socket, result } = start(client);
+      socket.challenge(); await flush();
+      const request = socket.sent.find(frame => frame.method === 'connect')!;
+      socket.emit({ type: 'res', id: request.id, ok: false, error: { code: 'INVALID_REQUEST', message: 'unauthorized', details: { code } } }); await flush();
+      expect(events).toEqual(['idle', 'connecting', refused ? 'error (token refused)' : 'error']);
+      vi.advanceTimersByTime(10_000); expect(await result).toBeInstanceOf(Error);
+    }
+  });
+
   it('connects only after hello, session subscription and health all succeed', async () => {
     const client = createClient(); const { socket, result } = start(client);
     await throughHello(socket); expect(client.status).toBe('connecting');

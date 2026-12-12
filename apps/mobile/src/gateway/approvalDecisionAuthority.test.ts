@@ -25,7 +25,7 @@ function setup(initial = approval()) {
     setDetail: vi.fn(), persistRuns: vi.fn(), publishSelectedRun: vi.fn(), loadPendingApprovals: vi.fn(async () => {}),
   };
   const decide = useGatewayApprovalDecision(dependencies);
-  const submit = useGatewaySubmission({ ...dependencies, decideApproval: decide, acceptThreadRegistryMutation: vi.fn(), setDetail: vi.fn(), status: 'connected', commands: [], projects: [], messages: rows,
+  const submit = useGatewaySubmission({ ...dependencies, models: { catalog: { fetch: async () => ({}) } }, decideApproval: decide, acceptThreadRegistryMutation: vi.fn(), setDetail: vi.fn(), status: 'connected', commands: [], projects: [], messages: rows,
     registrySnapshot: { current: null }, preparePromptSubmission: vi.fn(), loadHistory: vi.fn(async () => []),
     loadSessions: vi.fn(async () => {}), startRunMonitor: vi.fn(), reconnect: vi.fn(async () => {}),
     repair: vi.fn(async () => {}), recordLocalInteraction: vi.fn() });

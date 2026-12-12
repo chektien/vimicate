@@ -11,18 +11,30 @@ export async function presentationBoundedLatestHistory(
   client: OpenClawClient, sessionKey: string, firstPayload: Record<string, unknown>,
   workspacePath: string, owns: () => boolean, narration: WorkspaceMessage[], retainedRows: WorkspaceMessage[] | (() => WorkspaceMessage[]) = [],
   origin: HistoryReadOrigin = 'latest',
+  sizing: {
+    /** False reads no page beyond the newest, so a moving transcript cannot interrupt it. */
+    paged?: boolean;
+    /** The record limit `firstPayload` was requested with. */
+    limit?: number;
+    /** Sees every offset-zero page this sizing fetches, newest last. */
+    onNewestPage?: (payload: Record<string, unknown>, limit: number) => void;
+  } = {},
 ) {
+  const { paged = true, limit: firstLimit = 80, onNewestPage } = sizing;
   let payload = firstPayload;
   const fits = (messages: WorkspaceMessage[]) => withHistoryRunCompletions(messages)
     .reduce((cost, message) => cost + transcriptPresentationRowCost(message), 0) <= MAX_VISIBLE_HISTORY_ROWS;
-  // The caller's first request is 80. At most seven candidate sizes; one raw
-  // record is indivisible. Lookback remains non-consuming for older traversal.
-  for (let limit = 80; ; limit = Math.max(1, Math.floor(limit / 2))) {
+  // The caller's first request is usually 80. At most seven candidate sizes; one
+  // raw record is indivisible. Lookback remains non-consuming for older traversal.
+  for (let limit = firstLimit; ; limit = Math.max(1, Math.floor(limit / 2))) {
     if (!owns()) return null;
-    if (limit !== 80) payload = await client.history(sessionKey, limit, 0, origin);
+    if (limit !== firstLimit) {
+      payload = await client.history(sessionKey, limit, 0, origin);
+      onNewestPage?.(payload, limit);
+    }
     if (!owns()) return null;
     const completed = await completedLatestHistoryPage(client, sessionKey, payload, workspacePath, owns,
-      messages => limit === 1 || fits(mergeSharedNarration(messages, narration)), retainedRows, origin);
+      messages => paged && (limit === 1 || fits(mergeSharedNarration(messages, narration))), retainedRows, origin);
     if (!completed) return null;
     const { firstPage, foundPrompt, ...page } = completed;
     const messages = mergeSharedNarration(page.messages, narration);

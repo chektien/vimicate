@@ -33,7 +33,7 @@ const probe = vi.hoisted(() => ({
   paired: false, registry: null as Record<string, unknown> | null,
   registryMutation: null as null | ((payload: Record<string, unknown>, key: string) => void),
   historyReply: null as null | ((key: string, limit: number, offset: number) => Record<string, unknown> | Promise<Record<string, unknown>>),
-  renders: 0,
+  renders: 0, rowRenders: new Map<string, number>(),
   isPad: true, viewport: { width: 1200, height: 900 },
   hardwareKey: null as null | ((event: { key: string; control?: boolean; command?: boolean; shift?: boolean; isRepeat?: boolean }) => void),
   scrolls: [] as number[],
@@ -41,10 +41,11 @@ const probe = vi.hoisted(() => ({
   offsets: [] as number[], renderRows: false, flashProps: {} as Record<string, unknown>,
   sessions: [] as Record<string, unknown>[],
   requests: [] as Record<string, unknown>[],
-  sends: [] as { sessionKey: string; body: string }[],
+  sends: [] as { sessionKey: string; body: string }[], sendError: null as null | Error,
   updateMessages: null as null | ((key: string, action: React.SetStateAction<WorkspaceMessage[]>) => void),
   client: null as null | { onEvent?: (event: unknown) => void },
 }));
+vi.mock('../../modules/vimicate-voice', () => ({ nativeVoiceAudio: { available: false, permission: async () => 'undetermined', requestPermission: async () => 'denied', start: async () => ({ route: '' }), enqueuePlayback: () => undefined, flushPlayback: () => undefined, stop: async () => undefined, subscribe: () => () => undefined } }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   const Host = ({ children }: { children?: React.ReactNode }) => createElement('div', null, children);
@@ -132,7 +133,7 @@ vi.mock('../gateway/OpenClawClient', () => ({ OpenClawClient: class {
   async listApprovals() { return { approvals: [] }; }
   async providerUsage() { return { payload: {}, billing: null }; }
   sessionEventRevision() { return '0:0'; } async followSession() {}
-  async send(sessionKey: string, body: string, attachments: import('../prompt/promptAttachments').GatewayPromptAttachment[] = []) { probe.transmittedAttachments.push(attachments); probe.sends.push({ sessionKey, body }); return { runId: `sent-${probe.sends.length}` }; }
+  async send(sessionKey: string, body: string, attachments: import('../prompt/promptAttachments').GatewayPromptAttachment[] = []) { if (probe.sendError) throw probe.sendError; probe.transmittedAttachments.push(attachments); probe.sends.push({ sessionKey, body }); return { runId: `sent-${probe.sends.length}` }; }
   async history(key: string, limit: number, offset: number) { if (probe.historyReply) return probe.historyReply(key, limit, offset); return { sessionKey: 'agent:test:main', messages: [{ id: 'initial', role: 'assistant', content: 'Ready.' }] }; }
   decorateMessages(messages: WorkspaceMessage[]) { return messages; }
 } }));
@@ -177,6 +178,7 @@ vi.mock('../transcript/TranscriptSourceRow', async () => {
   return { TranscriptSourceRow: (props: React.ComponentProps<typeof import('../transcript/TranscriptSourceRow').TranscriptSourceRow>) => {
     probe.transcriptLinkOpener = useTranscriptLinkOpener();
     const { row, onPress, fontScale } = props;
+    probe.rowRenders.set(row.key, (probe.rowRenders.get(row.key) ?? 0) + 1);
     const focused = props.focused && props.navigation.cursor.row === row.sourceRow;
     if (row.lastInMessage && row.message.question) return createElement(TranscriptQuestion, { record: row.message.question, onFocus: onPress, focused, fontScale });
     if (row.lastInMessage && row.message.asyncQuestion) return createElement(TranscriptAsyncQuestion, { message: row.message, onFocus: onPress, focused, fontScale });
@@ -229,11 +231,11 @@ beforeEach(() => {
   probe.registryMutation = null; probe.client = null; probe.questionScope = false; probe.questionRecords = [];
   probe.questionEditor = null;
   probe.isPad = true; probe.viewport = { width: 1200, height: 900 };
-  probe.renders = 0; probe.restores = 0; probe.promptSending = false; probe.renderNativePrompt = false; probe.nativeEditorState = ''; probe.nativeNavigationCommand = '';
+  probe.renders = 0; probe.rowRenders.clear(); probe.restores = 0; probe.promptSending = false; probe.renderNativePrompt = false; probe.nativeEditorState = ''; probe.nativeNavigationCommand = '';
   probe.nativeGeometry = false; probe.nativeOffset = 0; probe.nativeExtraHeight = 0;
   probe.hardwareKey = null; probe.scrolls = []; probe.offsets = []; probe.renderRows = false; probe.flashProps = {};
   probe.sessions = [{ key: 'agent:test:main', displayName: 'test' }];
-  probe.requests = []; probe.sends = []; probe.promptAttachments = []; probe.historyReply = null;
+  probe.requests = []; probe.sends = []; probe.sendError = null; probe.promptAttachments = []; probe.historyReply = null;
   probe.attachmentPayloads.mockReset().mockResolvedValue([]); probe.attachmentClear.mockReset(); probe.transmittedAttachments = [];
   container = document.createElement('div');
   document.body.append(container);
@@ -849,6 +851,87 @@ describe('AppShell React commit convergence', () => {
     expect(probe.requests.filter(request => String(request.message ?? '').includes('reload-projects'))).toHaveLength(0);
   });
 
+  it('forwards :restart, then keeps a detected Gateway restart visible as one transcript row past later events', async () => {
+    probe.registry = { projects: { markdown: '## Test\n- id: test\n- backend: openclaw\n- session: agent:test:main' } };
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    const onStatus = (status: string, detail?: string) => (probe.client as unknown as { onStatus: (status: string, detail?: string) => void }).onStatus(status, detail);
+    const restartRows = () => (probe.gateway.messages as WorkspaceMessage[]).filter(row => row.role === 'command' && row.text === 'Gateway restarted and reconnected');
+    for (const key of [':', ...'restart', 'enter']) await act(async () => { probe.hardwareKey?.({ key }); });
+    expect(probe.sends.at(-1)).toEqual({ sessionKey: 'agent:test:main', body: '/restart' });
+    const reply = '⚙️ Restart requested. OpenClaw first lets running turns finish, for up to 5 minutes, and then stops them, so this can take several minutes. A "Gateway restart ok" message follows when it is back.';
+    let historyReads = 0;
+    probe.historyReply = () => ({ sessionKey: 'agent:test:main', historyReads: ++historyReads, messages: [{ id: 'initial', role: 'assistant', content: 'Ready.' }, { id: 'restart-reply', role: 'assistant', content: reply, model: 'gateway-injected' }] });
+    await act(async () => probe.client!.onEvent!({ event: 'chat', payload: { sessionKey: 'agent:test:main', runId: 'sent-1', state: 'final', message: { role: 'assistant', content: [{ type: 'text', text: reply }], model: 'gateway-injected' } } }));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect((probe.gateway.messages as WorkspaceMessage[]).filter(row => row.role === 'assistant' && row.text === reply)).toHaveLength(1);
+    await act(async () => onStatus('disconnected', 'socket closed'));
+    expect(probe.status.detail).toBe('socket closed');
+    await act(async () => onStatus('connected', 'Gateway restarted and reconnected'));
+    expect(probe.status.detail).toBe('Gateway restarted and reconnected');
+    expect(restartRows()).toHaveLength(1);
+    await act(async () => probe.client!.onEvent!({ event: 'tick', payload: { ts: Date.now() } }));
+    expect(probe.status.detail).toBe('tick');
+    const readsBeforeRefresh = historyReads;
+    await act(async () => { await (probe.gateway.refresh as () => Promise<void>)(); });
+    expect(historyReads).toBeGreaterThan(readsBeforeRefresh);
+    await act(async () => onStatus('connected', 'protocol hello-ok + health'));
+    expect(restartRows()).toHaveLength(1);
+    expect(restartRows()[0]).toMatchObject({ sessionKey: 'agent:test:main', state: 'complete' });
+  });
+
+  it('keeps a restart detected while backgrounded pending until the scene can show it', async () => {
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    const onStatus = (status: string, detail?: string) => (probe.client as unknown as { onStatus: (status: string, detail?: string) => void }).onStatus(status, detail);
+    const restartRows = () => (probe.gateway.messages as WorkspaceMessage[]).filter(row => row.text === 'Gateway restarted and reconnected');
+    // The kept socket answers the resume health probe, so no fresh connection replaces the restored line.
+    const live = probe.client as unknown as { request: (method: string, params: Record<string, unknown>) => Promise<unknown> }; const request = live.request.bind(live);
+    live.request = async (method, params) => method === 'health' ? {} : request(method, params);
+    await act(async () => { for (const listener of [...probe.appStateListeners]) listener('inactive'); });
+    await act(async () => onStatus('connected', 'Gateway restarted and reconnected'));
+    expect(restartRows()).toHaveLength(0);
+    await act(async () => onStatus('connected', 'protocol hello-ok + health'));
+    await act(async () => onStatus('connected', 'Gateway restarted and reconnected'));
+    expect(probe.status.detail).not.toBe('Gateway restarted and reconnected');
+    await act(async () => { for (const listener of [...probe.appStateListeners]) listener('active'); });
+    expect(restartRows()).toHaveLength(2);
+    expect(probe.status.detail).toBe('Gateway restarted and reconnected');
+    await act(async () => onStatus('connected', 'protocol hello-ok + health'));
+    expect(restartRows()).toHaveLength(2);
+  });
+
+  it('keeps a restart notice on the status line when the foreground needs a fresh connection', async () => {
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    const onStatus = (status: string, detail?: string) => (probe.client as unknown as { onStatus: (status: string, detail?: string) => void }).onStatus(status, detail);
+    const restartRows = () => (probe.gateway.messages as WorkspaceMessage[]).filter(row => row.text === 'Gateway restarted and reconnected');
+    await act(async () => { for (const listener of [...probe.appStateListeners]) listener('inactive'); });
+    await act(async () => onStatus('connected', 'Gateway restarted and reconnected'));
+    // background drops the kept socket, so active opens a fresh one whose hello reports a plain connection.
+    await act(async () => { for (const listener of [...probe.appStateListeners]) listener('background'); });
+    expect((probe.client as unknown as { status: string }).status).toBe('idle');
+    await act(async () => { for (const listener of [...probe.appStateListeners]) listener('active'); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect((probe.client as unknown as { status: string }).status).toBe('connected');
+    expect(restartRows()).toHaveLength(1);
+    expect(probe.status.detail).toBe('Gateway restarted and reconnected');
+    await act(async () => onStatus('connected', 'protocol hello-ok + health'));
+    expect(probe.status.detail).toBe('protocol hello-ok + health');
+    expect(restartRows()).toHaveLength(1);
+  });
+
+  it('shows a failing forwarded colon command\'s own outcome, not a stale detail', async () => {
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    await act(async () => (probe.client as unknown as { onStatus: (status: string, detail?: string) => void }).onStatus('connected', 'stale detail'));
+    expect(probe.status.detail).toBe('stale detail');
+    probe.sendError = new Error('unknown command: /foo');
+    for (const key of [':', ...'foo', 'enter']) await act(async () => { probe.hardwareKey?.({ key }); });
+    expect(probe.sends).toHaveLength(0);
+    expect(probe.status.detail).toContain('unknown command: /foo');
+  });
+
   it('dispatches :update-notes locally without submitting a prompt or changing the transcript', async () => {
     await act(async () => root.render(<AppShell />));
     const messages = probe.gateway.messages;
@@ -1229,6 +1312,30 @@ describe('AppShell React commit convergence', () => {
       await act(async () => { probe.hardwareKey!({ key: 'g' }); await new Promise(resolve => setTimeout(resolve, 20)); });
       expect(probe.scrolls).toEqual([0]); // Complete gg still reveals the first row.
     }
+  });
+
+  it('keeps the newest transcript row and its render through an unchanged latest reread', async () => {
+    const reply = { sessionKey: 'agent:test:main', hasMore: false, nextOffset: null, totalMessages: 3, messages: [
+      { id: 'canonical-prompt', role: 'user', content: 'Check the build.', timestamp: 1_800_000_000_000 },
+      { id: 'canonical-tool', role: 'assistant', content: 'Reading the log.', timestamp: 1_800_000_001_000 },
+      { id: 'canonical-final', role: 'assistant', content: 'The build passes.', timestamp: 1_800_000_002_000 },
+    ] };
+    let reads = 0;
+    probe.historyReply = () => { reads += 1; return structuredClone(reply); }; probe.renderRows = true;
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    await act(async () => { await (probe.gateway.retryHistory as () => Promise<void>)(); });
+    const messages = probe.gateway.messages as WorkspaceMessage[];
+    const data = probe.flashProps.data as Array<{ key: string; message: WorkspaceMessage }>;
+    const newest = data.at(-1)!;
+    expect(newest.message.id).toContain('canonical-final');
+    const counts = { shell: probe.renders, newest: probe.rowRenders.get(newest.key) }; const readsBefore = reads;
+    for (let reread = 0; reread < 2; reread += 1) await act(async () => { await (probe.gateway.retryHistory as () => Promise<void>)(); });
+    expect(reads - readsBefore).toBeGreaterThanOrEqual(2);
+    expect(probe.gateway.messages).toBe(messages);
+    expect(probe.flashProps.data).toBe(data);
+    expect((probe.flashProps.data as typeof data).at(-1)).toBe(newest);
+    expect({ shell: probe.renders, newest: probe.rowRenders.get(newest.key) }).toEqual(counts);
   });
 
   it('keeps an opened idle thread read through repeated authoritative refreshes without clearing its sibling', async () => {
@@ -2068,5 +2175,95 @@ describe('isolated AppShell fixtures', () => {
   it('retains normal persisted startup outside fixtures', async () => {
     await act(async () => root.render(<AppShell />));
     expect(probe.restores).toBeGreaterThan(0);
+  });
+});
+
+describe('AppShell delayed-final recovery reads', () => {
+  const sessionKey = 'agent:test:main'; const other = 'agent:test:other';
+  const sessionId = '11111111-2222-4333-8444-555555555555';
+  const time = 1_788_000_000_000;
+  async function recoveringShell(prompt: Record<string, unknown> = {}) {
+    probe.nativeGeometry = true; probe.renderRows = true;
+    probe.sessions = [{ key: sessionKey, displayName: 'test', sessionId }, { key: other, displayName: 'other' }];
+    // A long thread whose latest window holds no row naming the pending run, unless `prompt` names it.
+    const transcript: Record<string, unknown>[] = Array.from({ length: 400 }, (_, index) => ({ id: `turn-${index}`, role: index % 6 === 0 ? 'user' : 'assistant', content: `Message ${index}\nsecond`, timestamp: time + index * 1000 }));
+    transcript[396] = { ...transcript[396], role: 'user', ...prompt };
+    let reads = 0;
+    probe.historyReply = (key, limit, offset) => {
+      if (key !== sessionKey) return { sessionKey: key, messages: [{ id: 'other-answer', role: 'assistant', content: 'other' }] };
+      reads++;
+      return { sessionKey: key, sessionId, totalMessages: transcript.length, hasMore: offset + limit < transcript.length, nextOffset: offset + limit < transcript.length ? offset + limit : null,
+        messages: transcript.slice(Math.max(0, transcript.length - offset - limit), transcript.length - offset) };
+    };
+    probe.storage.set('gateway.pendingFinalAnswers', JSON.stringify([{ sessionKey, runId: 'pending-run', registeredAtMs: 1, exhausted: true }]));
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    const count = () => (probe.flashProps.data as unknown[]).length;
+    const publish = (offset: number) => {
+      const height = count() * 20; probe.nativeOffset = offset;
+      (probe.flashProps.onLayout as (event: unknown) => void)({ nativeEvent: { layout: { height: 500 } } });
+      (probe.flashProps.onContentSizeChange as (width: number, height: number) => void)(900, height);
+      (probe.flashProps.onScroll as (event: unknown) => void)({ nativeEvent: { contentOffset: { y: offset }, contentSize: { height }, layoutMeasurement: { height: 500 } } });
+      (probe.flashProps.onViewableItemsChanged as (event: unknown) => void)({ viewableItems: Array.from({ length: count() }, (_, index) => ({ index })).filter(item => item.index >= Math.floor(offset / 20) && item.index <= Math.floor((offset + 500) / 20)), changed: [] });
+    };
+    const drag = async (offset: number) => { await act(async () => {
+      (probe.flashProps.onScrollBeginDrag as () => void)(); publish(offset);
+      (probe.flashProps.onScrollEndDrag as (event: unknown) => void)({ nativeEvent: { velocity: { y: 0 } } }); await vi.advanceTimersByTimeAsync(50);
+    }); };
+    await act(async () => { publish(count() * 20 - 500); await vi.advanceTimersByTimeAsync(400); });
+    return { reads: () => reads, count, publish, drag, end: () => count() * 20 - 500 };
+  }
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['drag', 'G', 'thread return then drag'] as const)('leaves a reader who reached the end by %s in place across unchanged recovery reads', async (route) => {
+    const shell = await recoveringShell();
+    await shell.drag(400);
+    if (route === 'thread return then drag') {
+      // The return arms a saved-position restore that the drag must retire for good.
+      await act(async () => { (probe.gateway.selectProject as (key: string) => void)(other); await vi.advanceTimersByTimeAsync(400); });
+      await act(async () => { (probe.gateway.selectProject as (key: string) => void)(sessionKey); await vi.advanceTimersByTimeAsync(30); });
+      await act(async () => { shell.publish(probe.nativeOffset); await vi.advanceTimersByTimeAsync(30); });
+    }
+    if (route === 'G') {
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid^="row-"]')!.click(); });
+      await act(async () => { probe.hardwareKey!({ key: 'G' }); await vi.advanceTimersByTimeAsync(50); });
+    } else await shell.drag(shell.end());
+    expect(probe.nativeOffset).toBe(shell.end());
+    const reads = shell.reads(); const messages = probe.gateway.messages; const rows = shell.count();
+    probe.offsets = []; probe.scrolls = [];
+    for (let second = 0; second < 8 * 60; second++) await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(shell.reads()).toBeGreaterThan(reads);
+    expect({ offsets: probe.offsets, scrolls: probe.scrolls, offset: probe.nativeOffset, rows: shell.count(), sameMessages: probe.gateway.messages === messages })
+      .toEqual({ offsets: [], scrolls: [], offset: shell.end(), rows, sameMessages: true });
+    expect(probe.storage.get('gateway.pendingFinalAnswers')).toContain('pending-run');
+  });
+
+  it('settles on the first recovery read when the latest window answers a prompt saved with only its submission key', async () => {
+    const shell = await recoveringShell({ idempotencyKey: 'pending-run:user' });
+    expect(probe.storage.get('gateway.pendingFinalAnswers')).toBe('[]');
+    const reads = shell.reads();
+    for (let minute = 0; minute < 10; minute++) await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(shell.reads()).toBe(reads);
+  });
+
+  it('registers no delayed final for an offscreen terminal whose final is already in its own thread', async () => {
+    vi.useRealTimers();
+    probe.sessions = [{ key: sessionKey, displayName: 'test' }, { key: other, displayName: 'other' }];
+    await act(async () => root.render(<AppShell />));
+    await act(async () => { await (probe.gateway.connect as (profile: unknown) => Promise<void>)({ url: 'ws://fixture.invalid', token: 'fixture' }); });
+    expect(probe.gateway.selectedKey).toBe(sessionKey);
+    const event = (runId: string, phase: string) => probe.client!.onEvent!({ event: 'agent', payload: { sessionKey: other, runId, stream: 'lifecycle', data: { phase } } });
+    await act(async () => event('away-run', 'start'));
+    await act(async () => probe.updateMessages!(other, [
+      { id: 'away-prompt', role: 'user', text: 'Away request', source: 'local', runId: 'away-run', sessionKey: other },
+      { id: 'away-final', role: 'assistant', text: 'Away answer', source: 'live', runId: 'away-run', sessionKey: other },
+    ]));
+    await act(async () => { event('away-run', 'end'); await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(probe.storage.get('gateway.pendingFinalAnswers') ?? '[]').not.toContain('away-run');
+    // A terminal whose final is not in its own thread still registers.
+    await act(async () => event('missing-run', 'start'));
+    await act(async () => { event('missing-run', 'end'); await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(probe.storage.get('gateway.pendingFinalAnswers')).toContain('missing-run');
   });
 });

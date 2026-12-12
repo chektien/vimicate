@@ -38,7 +38,8 @@ describe('iOS persistence activity ownership', () => {
     expect(store).toContain('const ready = openWorkspaceDatabase();');
     expect(store).toContain('return persistence.enqueue(key, async () => task(await ready));');
     expect(store).toContain('await persistence.barrier();');
-    expect(workspace).toContain('setWorkspacePersistenceActive(appActive.current)');
+    expect(source('src/gateway/useGatewayLifecycleSubscription.ts')).toContain('setWorkspacePersistenceActive(appActive.current)');
+    expect(workspace).toContain('useGatewayLifecycleSubscription({');
     expect(startup).toContain('!pending.current || !canPublish()');
   });
 });

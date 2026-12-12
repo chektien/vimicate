@@ -44,7 +44,7 @@ vi.mock('./OpenClawClient', () => ({ OpenClawClient: class {
   }
   async listCommands() { return { commands: [] }; } async listModels() { return { models: [] }; }
   async listApprovals() { return { approvals: [] }; } async providerUsage() { return { payload: {}, billing: null }; }
-  sessionEventRevision(key: string) { return `0:${probe.revisions[key] ?? 0}`; } async followSession() {} history(key: string) { return probe.history(key); }
+  sessionEventRevision(key: string) { return `0:${probe.revisions[key] ?? 0}`; } async followSession() {} history(key: string) { return probe.history(key); } discoveryHistory(key: string) { return probe.history(key); }
   decorateMessages(messages: WorkspaceMessage[]) { return messages; }
 } }));
 vi.mock('./useGatewaySessionRefresh', async importOriginal => {

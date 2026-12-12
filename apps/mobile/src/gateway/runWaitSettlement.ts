@@ -1,5 +1,5 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
-import type { AgentWaitResult } from './OpenClawClient';
+import type { AgentWaitResult } from './agentWaitResult';
 import { failedRunMessage, reconcileCompletedRunMessage } from './runCompletionMessage';
 import { runPhaseForWaitResult, runTerminalDetail } from './runLifecycle';
 import { settleRunToolMessages } from './runToolSettlement';

@@ -5,6 +5,7 @@ import { PROJECT_CARD_LEFT_INSET, projectCardRightInset } from '../layout/projec
 import { questionDeliveryMarker, pendingQuestionLabel } from '../questions/pendingQuestionPresentation';
 import { workspaceFontMetrics } from '../ui/workspaceTypography';
 import { ProjectRunDot } from './ProjectRunDot';
+import { projectRailVoiceLabel } from './projectRailVoice';
 import { projectRunFailureMeta, projectRunGlyph, projectRunLabel } from './runProjectPresentation';
 import type { WorkspaceProject } from './workspaceTypes';
 
@@ -18,6 +19,8 @@ export type ProjectRailCardProps = {
   cursor: boolean;
   collapsed: boolean;
   threadsFolded: boolean;
+  /** Live Voice mark: null for none, '' for a call in this thread, or the name of the folded thread holding it. */
+  voice: string | null;
   parentLabel: string;
   hierarchyMeta: string;
   tint: string;
@@ -32,15 +35,16 @@ export type ProjectRailCardProps = {
 };
 
 /** Compared by its props, so every input is a scalar, the project or a stable callback. */
-export const ProjectRailCard = memo(function ProjectRailCard({ project, index, sortMode, active, activeFamily, cursor, collapsed, threadsFolded, parentLabel, hierarchyMeta, tint, age, fontScale, systemFontScale, pixelScale, pulse, onSelect, onToggleFold, onToggleStar }: ProjectRailCardProps) {
+export const ProjectRailCard = memo(function ProjectRailCard({ project, index, sortMode, active, activeFamily, cursor, collapsed, threadsFolded, voice, parentLabel, hierarchyMeta, tint, age, fontScale, systemFontScale, pixelScale, pulse, onSelect, onToggleFold, onToggleStar }: ProjectRailCardProps) {
   const questionLabel = pendingQuestionLabel(project, threadsFolded);
   const { label: deliveryLabel, failed: deliveryFailed } = questionDeliveryMarker(project, threadsFolded);
+  const voiceLabel = projectRailVoiceLabel(voice);
   return (
     <View style={[styles.row, sortMode === 'manual' && project.kind === 'thread' && styles.threadRow, active && styles.rowActive, cursor && styles.rowCursor]}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected: active }}
-        accessibilityLabel={`${project.name}, ${parentLabel ? `thread in ${parentLabel}` : 'project'}, ${projectRunLabel(project.runPhase)}${!projectRunGlyph(project.runPhase) && project.unread ? ', unread output' : ''}${questionLabel ? `, ${questionLabel}` : ''}${deliveryLabel ? `, ${deliveryLabel}` : ''}`}
+        accessibilityLabel={`${project.name}, ${parentLabel ? `thread in ${parentLabel}` : 'project'}, ${projectRunLabel(project.runPhase)}${!projectRunGlyph(project.runPhase) && project.unread ? ', unread output' : ''}${questionLabel ? `, ${questionLabel}` : ''}${deliveryLabel ? `, ${deliveryLabel}` : ''}${voiceLabel ? `, ${voiceLabel}` : ''}`}
         onPress={() => onSelect(project.sessionKey)}
         style={[styles.rowSelect, { paddingRight: projectCardRightInset(project.kind === 'thread') }, sortMode === 'manual' && project.kind === 'thread' && styles.threadRowSelect]}
       >
@@ -49,6 +53,8 @@ export const ProjectRailCard = memo(function ProjectRailCard({ project, index, s
         <View style={[styles.rowBody, project.kind !== 'thread' && styles.rootRowBody]}>
           <View style={styles.nameLine}>
             <Text numberOfLines={1} style={[styles.name, workspaceFontMetrics(11, fontScale), project.kind === 'thread' && styles.threadName, cursor && styles.cursorText]}>{project.name.toLowerCase()}</Text>
+            {/* Its own slot, leftmost of the marks, so it neither hides nor is hidden by run, unread or question marks. */}
+            {voice !== null ? <Text accessible={false} style={[styles.voiceGlyph, workspaceFontMetrics(type.sizeSm, fontScale), cursor && styles.cursorText]}>≋</Text> : null}
             <ProjectRunDot project={project} opacity={pulse} />
             {deliveryFailed ? <Text accessible={false} style={[styles.questionGlyph, workspaceFontMetrics(type.sizeSm, fontScale)]}>!</Text> : null}
             {questionLabel ? <Text accessible={false} style={[styles.questionGlyph, workspaceFontMetrics(type.sizeSm, fontScale), cursor && styles.cursorText]}>{'↩\uFE0E'}</Text> : null}
@@ -88,6 +94,7 @@ export function groupPillBox(paneScale: number, systemScale: number, pixelScale:
 }
 
 const styles = StyleSheet.create({
+  voiceGlyph: { flexShrink: 0, marginLeft: 4, color: colors.blue, fontFamily: type.mono, fontWeight: '800', textAlign: 'center' },
   questionGlyph: { flexShrink: 0, marginLeft: 4, color: colors.purple, fontFamily: type.mono, fontWeight: '800', textAlign: 'center' },
   row: { minHeight: 46, overflow: 'hidden', flexDirection: 'row', alignItems: 'stretch', marginBottom: 4, borderWidth: 1, borderColor: colors.border, borderRadius: 5, backgroundColor: '#242525' },
   rowActive: { borderColor: colors.yellow, backgroundColor: colors.canvas },

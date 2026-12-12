@@ -1,4 +1,4 @@
-import { HistoryTraversalChanged, recordHistoryTransport } from './historyTransport';
+import { recordHistoryTransport } from './historyTransport';
 import { absorbedLiveMessageMatches, transcriptPublicationIdentity } from './transcriptIdentityWall';
 import { canonicalIndexForFirstLiveFinal } from './liveAssistantHistoryPlacement';
 import type { OpenClawClient } from './OpenClawClient';
@@ -12,7 +12,9 @@ import type { HistoryReadOrigin } from '../diagnostics/historyReadLedger';
 const MAX_CONTINUITY_PAGES = 6;
 /** Thread entry trades a short bounded wait for an unbroken tail; a longer gap still opens on the newest window. */
 const MAX_ENTRY_CONTINUITY_PAGES = 2;
-export type NativeContinuityMode = 'refresh' | 'entry';
+/** `newest` reads no bridge page. It publishes the verified newest window when the transcript keeps moving. */
+export type NativeContinuityMode = 'refresh' | 'entry' | 'newest';
+const PAGE_BUDGET: Record<NativeContinuityMode, number> = { refresh: MAX_CONTINUITY_PAGES, entry: MAX_ENTRY_CONTINUITY_PAGES, newest: 0 };
 
 type CompletedLatestHistory<T> = T & {
   cursor: HistoryCursor;
@@ -55,22 +57,14 @@ export async function completedNativeHistoryContinuity<T>(
   let pageCursor = completed.cursor;
   let transport = completed.cursor.transport;
   const bridged = () => ({ ...completed, messages, cursor: { ...completed.cursor, transport } });
-  const pageBudget = mode === 'entry' ? MAX_ENTRY_CONTINUITY_PAGES : MAX_CONTINUITY_PAGES;
+  const pageBudget = PAGE_BUDGET[mode];
   for (let pageCount = 0; pageCount < pageBudget && pageCursor.hasMore && pageCursor.nextOffset !== null; pageCount += 1) {
     const offset = pageCursor.nextOffset;
     const payload = await client.history(sessionKey, 80, offset, origin);
     if (!owns()) return null;
     const older = client.decorateMessages(messagesFromPayload(payload, workspacePath, [...retained, ...messages, ...(projectionContext?.() ?? [])]), sessionKey);
-    let next: HistoryCursor;
-    try {
-      next = recordHistoryTransport(historyCursorFromPayload(payload, sessionKey), offset, older, payload, { ...pageCursor, transport });
-    } catch (error) {
-      // A running thread can append between entry reads. Offsets counted from
-      // the old tail no longer prove contiguity, so this page is discarded;
-      // entry still reveals the verified newest page rather than an error.
-      if (mode === 'entry' && error instanceof HistoryTraversalChanged) return freshNativeWindow(completed, sessionKey, edge);
-      throw error;
-    }
+    // A moving transcript throws HistoryTraversalChanged. readLatestHistoryWindow owns that rule.
+    const next: HistoryCursor = recordHistoryTransport(historyCursorFromPayload(payload, sessionKey), offset, older, payload, { ...pageCursor, transport });
     transport = next.transport;
     messages = mergeOlderHistory(older, messages, sessionKey);
     if (nativeEdgeReached(messages, edge)) return bridged();

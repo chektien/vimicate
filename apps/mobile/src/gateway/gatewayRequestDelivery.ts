@@ -11,7 +11,7 @@
 const NON_STEERABLE_REASONS = ['tool_authority_mismatch', 'input_visibility_mismatch', 'run_not_ready', 'image_input_unsupported'] as const;
 type NonSteerableReason = typeof NON_STEERABLE_REASONS[number];
 export type GatewayQueueCandidate = { reason: NonSteerableReason; expectedActiveRunId: string; activeRunId: string };
-export type GatewayRequestFailure = Error & { reachedGateway?: boolean; gatewayCode?: string; activeRunInputNotice?: string; runTargetRefusal?: { reason: string; expectedActiveRunId: string }; queueCandidate?: GatewayQueueCandidate; unsupportedActiveRunControl?: boolean };
+export type GatewayRequestFailure = Error & { reachedGateway?: boolean; gatewayCode?: string; gatewayDetailCode?: string; activeRunInputNotice?: string; runTargetRefusal?: { reason: string; expectedActiveRunId: string }; queueCandidate?: GatewayQueueCandidate; unsupportedActiveRunControl?: boolean };
 
 export function gatewayRequestFailure(message: string, reachedGateway: boolean): GatewayRequestFailure {
   return Object.assign(new Error(message), { reachedGateway });
@@ -30,6 +30,11 @@ export function gatewayRequestWasRefused(error: unknown): boolean {
   return error instanceof Error && (error as GatewayRequestFailure).reachedGateway === false;
 }
 
+/** OpenClaw refused the device token itself: it was rotated away or revoked. */
+export function gatewayRefusedDeviceToken(error: unknown): boolean {
+  return error instanceof Error && (error as GatewayRequestFailure).gatewayDetailCode === 'AUTH_DEVICE_TOKEN_MISMATCH';
+}
+
 /** A negative RPC response normally proves refusal. Active-run controls can
  * instead report an uncertain provider write; keep those prompts unreplayed. */
 export function gatewayResponseFailure(value: unknown): GatewayRequestFailure {
@@ -39,6 +44,7 @@ export function gatewayResponseFailure(value: unknown): GatewayRequestFailure {
   const unsupportedControl = error.code === 'INVALID_REQUEST' && /invalid chat.send params/i.test(message) && /steerPolicy|expectedActiveRunId/.test(message);
   const failure = gatewayRequestFailure(unsupportedControl ? 'Gateway runtime update required for safe active-run controls. Your draft was kept.' : message, details.inputDisposition === 'unconfirmed');
   if (typeof error.code === 'string') failure.gatewayCode = error.code;
+  if (typeof details.code === 'string') failure.gatewayDetailCode = details.code;
   if (unsupportedControl) failure.unsupportedActiveRunControl = true;
   if (error.code === 'INVALID_REQUEST' && NON_STEERABLE_REASONS.includes(details.reason as NonSteerableReason) && details.inputDisposition === 'not-dispatched'
     && typeof details.expectedActiveRunId === 'string' && details.expectedActiveRunId.trim()

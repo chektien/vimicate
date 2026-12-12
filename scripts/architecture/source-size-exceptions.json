@@ -1,8 +1,8 @@
 {
   "apps/mobile/src/app/AppShell.tsx": {
-    "lines": 421,
-    "bytes": 46410,
-    "plan": "Extract transcript key commands and prompt submission on next feature touch; keep dispatchHardwareKey in AppShell as the single routing authority. Pane search moved to src/app/paneSearch.ts."
+    "lines": 380,
+    "bytes": 42454,
+    "plan": "Extract prompt submission on next feature touch; keep dispatchHardwareKey in AppShell as the single routing authority. Pane search moved to src/app/paneSearch.ts and transcript key commands to src/app/workspaceTranscriptKeys.ts."
   },
   "apps/mobile/src/app/uiFixtureMessages.ts": {
     "lines": 470,
@@ -10,13 +10,13 @@
     "plan": "Fixture data currently lives under src and remains covered; move by fixture scenario only when fixture work warrants it."
   },
   "apps/mobile/src/gateway/useGatewayHistory.ts": {
-    "lines": 491,
-    "bytes": 31851,
+    "lines": 381,
+    "bytes": 26783,
     "plan": "Follow docs/decisions/latest-history-loading.md; retain one history cache and request authority."
   },
   "apps/mobile/src/gateway/useGatewayWorkspace.ts": {
-    "lines": 486,
-    "bytes": 44830,
+    "lines": 273,
+    "bytes": 27654,
     "plan": "Extract cohesive workspace actions on next change without duplicating session state."
   },
   "apps/mobile/src/projectFiles/useProjectFilesController.ts": {

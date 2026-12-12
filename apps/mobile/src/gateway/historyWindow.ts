@@ -10,12 +10,12 @@ import type { PendingInputSnapshotReconciliation } from './pendingInputSnapshot'
 export const MAX_VISIBLE_HISTORY_ROWS = 480;
 
 export function latestHistoryWindow(latest: WorkspaceMessage[], current: WorkspaceMessage[], sessionKey: string, limit = MAX_VISIBLE_HISTORY_ROWS, pendingInputs?: PendingInputSnapshotReconciliation) {
-  const merged = withHistoryRunCompletions(mergeLatestHistory(latest, current, sessionKey, pendingInputs));
+  const merged = withHistoryRunCompletions(mergeLatestHistory(latest, current, sessionKey, pendingInputs), current);
   return boundedPresentationWindow(merged, 'latest', limit);
 }
 
 export function olderHistoryWindow(older: WorkspaceMessage[], current: WorkspaceMessage[], sessionKey: string, limit = MAX_VISIBLE_HISTORY_ROWS, retainThroughID?: string) {
-  const merged = reconcileHistoryOmissions(older, current, withHistoryRunCompletions(mergeOlderHistory(older, current, sessionKey)));
+  const merged = reconcileHistoryOmissions(older, current, withHistoryRunCompletions(mergeOlderHistory(older, current, sessionKey), current));
   const bounded = boundedPresentationWindow(merged, 'older', limit);
   const boundary = retainThroughID ? merged.findIndex(row => row.id === retainThroughID) : -1;
   // A transport page is sized before admission. Its last indivisible raw

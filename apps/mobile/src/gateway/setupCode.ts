@@ -8,6 +8,10 @@ export type GatewayProfile = {
   sessionKey: string;
   scopes?: string[];
   authoritySource?: 'sharedKeychain';
+  /** Device clock (ms) when this device token was issued and stored; orders shared against private records. */
+  tokenIssuedAt?: number;
+  /** This private record's token is not yet confirmed in the shared pairing (`sharedPairingSync.ts`). */
+  sharedSyncPending?: true;
 };
 
 function isLocalHost(host: string) {

@@ -5,12 +5,21 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { identity } from './client.mjs';
 import { checkFreshBackfill } from './fresh-backfill.mjs';
 import { measureReach } from './reach.mjs';
+import { foldReach } from './fold.mjs';
+import { checkReadDrift, checkTalkAdmission, expectedTalkRoute } from './admission.mjs';
+import { checkPluginSurface, textOf } from './plugin-surface.mjs';
+import { checkHistoryProof } from './history-proof-check.mjs';
 
 const ABSENT = 'agent:main:absent-fixture';
-const textOf = message => (Array.isArray(message.content) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('') : String(message.content ?? ''));
+// The exact plugin method surface (sqlite-plugin-runtime-acceptance holds the same list for audited in-process runtimes).
+const VIMICATE_WRITE = ['vimicate.registry.updateThreads', 'vimicate.registry.removeProject'];
+const VIMICATE_READ = ['vimicate.acp.identity', 'vimicate.antigravity.usage', 'vimicate.billing.read', 'vimicate.files.exportChunk', 'vimicate.files.list', 'vimicate.files.read',
+  'vimicate.files.resolve', 'vimicate.history.family', 'vimicate.history.proof', 'vimicate.host.health', 'vimicate.narration.page',
+  'vimicate.projectFiles.list', 'vimicate.projectFiles.read', 'vimicate.registry.read', 'vimicate.runs.read',
+  'vimicate.sharedFiles.list', 'vimicate.sharedFiles.read', 'vimicate.sharedFiles.resolve', 'vimicate.talk.route.read'];
 
 /** Every check runs over the WebSocket of a started Gateway. Expected rows come from the seed and the scripted model. */
-export async function runChecks({ report, pass, expected, dirs, password, model, pluginDir, sinceStart, connect, alive, output }) {
+export async function runChecks({ report, pass, expected, dirs, password, model, pluginDir, tree, sinceStart, connect, alive, output, variant, talk, shareReset }) {
   async function until(label, read, accept, ms = 60_000) {
     const end = performance.now() + ms;
     for (let last; ;) {
@@ -31,11 +40,34 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
     await admin.call('device.pair.approve', { requestId: pending.find(request => request.deviceId === first.deviceId).requestId });
     const client = connect(options), ready = await client.ready;
     assert.deepEqual([...ready.auth.scopes].sort(), [...scopes].sort());
-    return client;
+    return Object.assign(client, { options });
   }
   const alice = await person('alice@example.test'), bob = await person('bob@example.test');
   const raw = (who, method, params) => who.call(method, params, { raw: true });
+  const create = async label => (await until(`create ${label}`, () => alice.call('sessions.create', { label }), () => true)).key;
+  if (variant === 'read-drift') {
+    await checkReadDrift({ admin, expected, until, output });
+    pass('one changed pinned worker refuses the protected readers, while native describe still works');
+    return;
+  }
+  if (variant === 'stock-talk' || variant === 'mixed-talk') {
+    assert.equal(talk.admitted, false, 'a stock or mixed control must not carry every Talk owner');
+    await checkTalkAdmission({ owner: alice, other: bob, sessionKey: await create('unverified Talk route'), expected: expectedTalkRoute(talk) });
+    pass('stock or mixed Talk owners refuse admission even with the hook grant');
+    return;
+  }
 
+  const truth = (who, sessionKey) => raw(who, 'vimicate.runs.read', { sessionKey });
+  const native = (who, key) => raw(who, 'sessions.describe', { key });
+  if (variant === 'restart') {
+    const ready = await until('first start', () => alice.call('vimicate.registry.read', {}), value => value.capabilities.archivedSessionFamily === 'sqlite-family-v1');
+    assert.equal(ready.currentSessionGenerations[expected.key].sessionId, expected.current);
+    report.notes.firstStartReadyMs = sinceStart();
+    const own = await create('restart');
+    assert.equal((await truth(alice, own)).payload.session.sessionId, (await native(alice, own)).payload.session.sessionId);
+    pass('the first start serves history before the restart', { readyMs: report.notes.firstStartReadyMs });
+    return { member: alice.options, own };
+  }
   // Startup with an existing agent database, under native admission.
   const refusals = new Set();
   await until('registry', async () => {
@@ -56,17 +88,34 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
 
   const packaged = name => import(pathToFileURL(path.join(pluginDir, name)).href);
   const { PROFILES } = await packaged('sqlite-history-profiles.mjs'), { DISPATCH_PROFILES } = await packaged('session-run-truth-dispatch.mjs');
+  const dispatchProfile = DISPATCH_PROFILES[report.version], historyProfile = PROFILES[report.version];
+  const additional = new Map();
+  if (dispatchProfile.closure || historyProfile.closure) {
+    const { verifyPinnedClosure } = await packaged('runtime-closure-november11.mjs');
+    for (const closure of new Set([dispatchProfile.closure, historyProfile.closure].filter(Boolean))) {
+      const pin = await verifyPinnedClosure(path.join(tree, 'dist'), closure, 'fixture closure differs from this composed Gateway');
+      additional.set(closure, closure.accepted.find(item => item.digest === pin.digest)?.additionalPaths ?? []);
+      report.notes.hostClosure = pin;
+    }
+  }
+  const inProfile = (profile, name) => Object.hasOwn(profile.pins, name)
+    || profile.closure?.paths.includes(name) === true || additional.get(profile.closure)?.includes(name) === true;
   // A compressed cold session, backfilled in a worker that started for it. First, because the broker keeps two such workers.
   if (Object.keys(expected.fresh).length) {
-    report.fresh = await checkFreshBackfill({ admin, fresh: expected.fresh, stateDir: dirs.state, pins: DISPATCH_PROFILES[report.version].pins, until });
+    report.fresh = await checkFreshBackfill({ admin, fresh: expected.fresh, stateDir: dirs.state,
+      isPinned: name => inProfile(dispatchProfile, name), version: report.version, until });
     report.notes.fresh = Object.fromEntries(Object.entries(report.fresh).map(([rpc, { ended, url, evaluated, executed, unpinned }]) => [rpc, { ended, url, evaluated: evaluated.length, executed: executed.length, unpinned }]));
     for (const [rpc, { unpinned }] of Object.entries(report.fresh)) assert.deepEqual(unpinned, [], `${rpc} fresh backfill worker`);
     pass('a compressed cold session is backfilled in a fresh worker that evaluates only pinned modules', report.notes.fresh);
   }
 
   // Real turns.
-  const create = async label => (await until(`create ${label}`, () => alice.call('sessions.create', { label }), () => true)).key;
   const visible = await create('visible'), activeKey = await create('active');
+  if (talk) {
+    const expectedTalk = expectedTalkRoute(talk);
+    await checkTalkAdmission({ owner: alice, other: bob, sessionKey: visible, expected: expectedTalk });
+    pass(expectedTalk.label);
+  }
   const send = (sessionKey, message) => alice.call('chat.send', { sessionKey, message, idempotencyKey: `fixture-${Math.random()}` });
   for (const n of [1, 2, 3]) {
     await send(visible, `ASK-${n}`);
@@ -78,8 +127,6 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
   pass('native chat.history matches the scripted turns');
 
   // Run truth and billing for visible, active, hidden and absent sessions.
-  const truth = (who, sessionKey) => raw(who, 'vimicate.runs.read', { sessionKey });
-  const native = (who, key) => raw(who, 'sessions.describe', { key });
   const bill = async (who, routes) => (await who.call('vimicate.billing.read', { routes })).sessions;
   const idle = await until('idle', () => truth(alice, visible), frame => frame.ok && frame.payload.session?.hasActiveRun === false);
   const described = (await native(alice, visible)).payload.session;
@@ -123,107 +170,53 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
     assert.deepEqual([frame.ok, frame.error?.code], [false, 'FORBIDDEN'], method);
   }
   pass('a caller without operator.read is refused');
+  // Plugin API on the real loader. A method nobody registered answers a non-admin with the default admin-scope
+  // refusal, so a refusal naming operator.read or operator.write shows the scope the plugin registered.
+  const control = await raw(reader, 'vimicate.fixture.unregistered', {});
+  assert.deepEqual([control.ok, control.error?.code], [false, 'FORBIDDEN']);
+  assert.match(control.error.message, /operator\.admin/);
+  // A hello after registration advertises the methods the loader holds.
+  const later = connect(reader.options), laterHello = await later.ready;
+  later.close();
+  const advertised = Array.isArray(laterHello.features?.methods) ? laterHello.features.methods.filter(name => name.startsWith('vimicate.')).sort() : undefined;
+  if (advertised) assert.deepEqual(advertised, [...VIMICATE_READ, ...VIMICATE_WRITE].sort(), 'advertised Vimicate methods');
+  for (const method of VIMICATE_READ) {
+    const asReader = await raw(reader, method, { fixtureProbe: true }), asUnscoped = await raw(unscoped, method, { fixtureProbe: true });
+    assert.ok(asReader.ok || asReader.error?.code !== 'FORBIDDEN', `${method} is read-scoped: ${JSON.stringify(asReader.error)}`);
+    assert.deepEqual([asUnscoped.ok, asUnscoped.error?.code], [false, 'FORBIDDEN'], method);
+    assert.match(asUnscoped.error.message, /operator\.read/u, method);
+  }
+  for (const method of VIMICATE_WRITE) {
+    const asReader = await raw(reader, method, { fixtureProbe: true });
+    assert.deepEqual([asReader.ok, asReader.error?.code], [false, 'FORBIDDEN'], method);
+    assert.match(asReader.error.message, /operator\.write/u, method);
+  }
+  pass('every Vimicate method is registered on the real loader with its exact scope', { methods: VIMICATE_READ.length + VIMICATE_WRITE.length, advertised: advertised?.length ?? 'not advertised' });
   assert.ok(model.release() > 0);
   await until('released', () => truth(alice, activeKey), frame => frame.ok && frame.payload.session?.hasActiveRun === false);
   pass('run truth returns to idle when the run ends');
+  await checkHistoryProof({ version: report.version, alice, bob, admin, until, pass, send, create, truth, model, expected });
 
-  // Archived pages against the seeded rows.
-  const family = { contract: 'sqlite-family-v1', stableSessionKey: expected.key, expectedCurrentSessionId: expected.current, expectedCurrentSessionStartedAtMs: 9000 };
-  const readSegments = () => alice.call('vimicate.history.family', { ...family, mode: 'segments', cursor: 0, limit: 128 });
-  const census = await readSegments(), archives = Object.entries(expected.archives);
-  assert.deepEqual(census.segments.map(segment => segment.sessionId), [...archives.map(([sessionId]) => sessionId), expected.current]);
-  const pageParams = (order, offset, limit) => ({ ...family, mode: 'page', familyToken: census.familyToken, sessionId: census.segments[order].sessionId, segmentOrder: order, sourceRevision: census.segments[order].sourceRevision, offset, limit });
-  for (const limit of [1, 2, 3, 16]) for (const [order, [, seeded]] of archives.entries()) {
-    const rows = [], starts = [];
-    for (let offset = 0; ;) {
-      const page = await alice.call('vimicate.history.family', pageParams(order, offset, limit));
-      starts.push(offset);
-      assert.equal(page.totalMessages, seeded.length);
-      rows.unshift(...page.messages.map(message => [message.__openclaw?.id, message.role, textOf(message)]));
-      if (!page.hasMore) break;
-      assert.ok(page.nextOffset > offset);
-      offset = page.nextOffset;
-    }
-    assert.deepEqual(rows, seeded, `limit ${limit}`);
-    assert.deepEqual(starts, Array.from({ length: Math.ceil(seeded.length / limit) }, (_, i) => i * limit), `limit ${limit}`);
-  }
-  pass('archived pages match the seeded rows at page sizes 1, 2, 3 and 16');
-  for (const [change, pattern] of [[{ familyToken: 'x'.repeat(43) }, /stale/], [{ expectedCurrentSessionStartedAtMs: 8999 }, /generation changed/], [{ sessionId: archives[1][0] }, /selector/], [{ offset: -1 }, /offset/]]) {
-    const frame = await raw(alice, 'vimicate.history.family', { ...pageParams(0, 0, 2), ...change });
-    assert.equal(frame.ok, false);
-    assert.match(frame.error.message, pattern);
-  }
-  pass('a stale token, a stale epoch, a wrong selector and a bad offset are refused');
+  const { readSegments, pageParams } = await checkPluginSurface({ alice, admin, reader, unscoped, raw, until, pass, bill, expected, dirs, talk, visible, activeKey,
+    described, pinned, pinnedId, authProfileId, shareReset });
 
-  // Registry.
-  const entry = { threadID: visible, parentProjectID: 'fixture', label: 'Visible', state: 'active', order: 1, currentBinding: { backend: 'openclaw', stableSessionKey: visible, state: 'current', sessionID: 'client-claim' }, bindings: [] };
-  const upsert = { contract: 'host-current-v1', mode: 'upsert', entries: [entry] };
-  assert.equal((await alice.call('vimicate.registry.updateThreads', upsert)).outcome, 'updated');
-  const stored = await alice.call('vimicate.registry.read', {});
-  assert.equal(JSON.parse(stored.threads.json).threads[0].currentBinding.sessionID, described.sessionId);
-  const denied = await raw(reader, 'vimicate.registry.updateThreads', upsert);
-  assert.equal(denied.ok, false);
-  assert.match(JSON.stringify(denied.error), /operator\.write/);
-  await admin.call('sessions.reset', { key: visible });
-  const before = stored.currentSessionGenerations[visible];
-  const reset = await until('reset generation', () => alice.call('vimicate.registry.read', {}), value => {
-    const now = value.currentSessionGenerations[visible];
-    return now && (now.sessionId !== before.sessionId || now.sessionStartedAtMs !== before.sessionStartedAtMs);
-  });
-  const currentId = reset.currentSessionGenerations[visible].sessionId;
-  assert.equal(JSON.parse(reset.threads.json).threads[0].currentBinding.sessionID, currentId);
-  pass('registry stores the native generation, refuses a read-only caller and follows a reset');
-
-  // Narration.
-  await alice.call('fixture.preamble', { sessionKey: visible, sessionId: currentId, runId: 'fixture-run', text: 'Isolated preamble' });
-  const narration = await until('narration', () => alice.call('vimicate.narration.page', { contract: 'shared-narration-v1', stableSessionKey: visible, sessionId: currentId, cursor: 0, limit: 128 }), page => page.records.length > 0);
-  assert.deepEqual(narration.records.map(record => [record.text, record.runId]), [['Isolated preamble', 'fixture-run']]);
-  pass('narration is recorded from the native event bus and paged');
-
-  // Files.
-  const project = { projectId: 'fixture', path: 'guide.md' }, location = { location: 'project', ...project };
-  assert.deepEqual((await alice.call('vimicate.projectFiles.list', { projectId: 'fixture', path: '' })).entries.map(file => [file.name, file.kind]), [['guide.md', 'text']]);
-  assert.equal((await alice.call('vimicate.projectFiles.read', project)).text, '# fixture guide\n');
-  assert.equal((await alice.call('vimicate.files.resolve', { sourcePath: path.join(dirs.project, 'guide.md'), projectId: 'fixture' })).path, 'guide.md');
-  const file = await alice.call('vimicate.files.read', location);
-  const chunk = await alice.call('vimicate.files.exportChunk', { ...location, size: file.size, mtimeMs: file.mtimeMs, offset: 0 });
-  assert.equal(Buffer.from(chunk.dataBase64, 'base64').toString(), '# fixture guide\n');
-  for (const escape of ['../../state/openclaw.json', '/etc/hosts']) assert.equal((await raw(alice, 'vimicate.projectFiles.read', { projectId: 'fixture', path: escape })).ok, false);
-  pass('files list, read, resolve and export, and traversal is refused');
-
-  // Host health from delivered WebSocket responses.
-  const health = () => alice.call('vimicate.host.health', {}), counts = [];
-  const first = await health();
-  assert.deepEqual([first.historySamples5m, first.historyP90Ms5m], [0, null]);
-  counts.push(first.historySamples5m);
-  await sleep(300);
-  for (let i = 0; i < 6; i++) await alice.call('chat.history', { sessionKey: activeKey, limit: 20 });
-  counts.push((await until('six samples', health, value => value.historySamples5m >= 6)).historySamples5m);
-  await readSegments();
-  await alice.call('sessions.list', {});
-  const seven = await until('seven samples', health, value => value.historySamples5m >= 7);
-  await sleep(500);
-  counts.push((await health()).historySamples5m);
-  assert.deepEqual(counts, [0, 6, 7], 'one sample per delivered chat.history or family response, and nothing else');
-  assert.ok(Number.isFinite(seven.historyP90Ms5m) && Number.isFinite(seven.gatewayStallMaxMs5m));
-  assert.ok(seven.top.length <= 3 && seven.top.every(item => !item.name.includes('/')));
-  assert.equal((await raw(alice, 'vimicate.host.health', { sessionKey: visible })).ok, false);
-  pass('host health rises from delivered history responses only', { samples: counts, p90Ms: seven.historyP90Ms5m, stallMs: seven.gatewayStallMaxMs5m, pressure: seven.memoryPressure, top: seven.top.length });
-
-  assert.doesNotMatch(output(), /fingerprint mismatch|integrity mismatch|dispatch is reserved|context\.chat(?:AbortControllers|QueuedTurns)/i);
+  // A Talk closure the plugin's loader refuses (stock 11.7) is the expected fail-closed refusal, logged once per attempt.
+  const logged = talk && !talk.loads ? output().replace(/^.*vimicate talk consult route unavailable: Talk consult route runtime: import closure integrity mismatch$/gmu, '') : output();
+  assert.doesNotMatch(logged, /fingerprint mismatch|integrity mismatch|dispatch is reserved|context\.chat(?:AbortControllers|QueuedTurns)/i);
   pass('no pin, dispatch or removed-registry failure is logged');
 
-  // Reach: each RPC's code must be verified by the loader that serves that RPC, on runtimes whose boundary was measured.
+  // Reach: the code each RPC repeatably executes in these scenarios must be verified by the loader that serves that RPC, on
+  // runtimes whose boundary was measured. Intermittent main-thread modules are counted in the notes but not asserted.
   await send(activeKey, 'HOLD');
   await until('held again', async () => model.heldCount(), count => count > 0);
   report.reach = await measureReach({ alice, bob, admin, unscoped, visible, activeKey, incognitoKey, untouched: [...expected.untouched], unindexed: [...expected.unindexed], family: readSegments, page: () => alice.call('vimicate.history.family', pageParams(0, 0, 3)) });
 
   model.release();
-  const loaders = { runs: DISPATCH_PROFILES[report.version].pins, billing: DISPATCH_PROFILES[report.version].pins, history: PROFILES[report.version].pins, registry: PROFILES[report.version].pins };
+  const loaders = { runs: dispatchProfile, billing: dispatchProfile, history: historyProfile, registry: historyProfile };
   const unpinned = {};
   report.notes.reach = {};
   for (const [rpc, { main, mainSometimes, workers }] of Object.entries(report.reach)) {
-    const pins = loaders[rpc.slice(0, rpc.indexOf('.'))], outside = names => names.filter(name => !Object.hasOwn(pins, name)), worker = Object.values(workers).flat();
+    const profile = loaders[rpc.slice(0, rpc.indexOf('.'))], outside = names => names.filter(name => !inProfile(profile, name)), worker = Object.values(workers).flat();
     report.notes.reach[rpc] = { main: main.length, worker: worker.length, unpinned: outside(main).length + outside(worker).length, sometimesUnpinned: outside(mainSometimes).length };
     const missing = outside([...main, ...worker]);
     if (missing.length) unpinned[rpc] = missing;
@@ -232,6 +225,22 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
   for (const rpc of ['billing.read untouched', 'billing.read absent', 'runs.read absent', 'history.family page', 'registry.read']) assert.ok(report.reach[rpc].workers['config/sessions/session-transcript.worker.js']?.length > 20, `${rpc} worker attribution`);
   for (const rpc of ['billing.read untouched', 'runs.read untouched']) assert.ok(report.reach[rpc].workers['state/openclaw-state-read.worker.js']?.length > 10, `${rpc} state worker attribution`);
   for (const rpc of ['billing.read unindexed', 'runs.read unindexed']) assert.ok(report.reach[rpc].workers['infra/sqlite-store.worker.js']?.length > 40, `${rpc} row backfill attribution`);
-  if (report.version !== '2026.11.6') assert.deepEqual(unpinned, {}, 'every module an RPC executes is pinned by its own loader');
-  pass(report.version === '2026.11.6' ? 'reach measured per RPC, 11.6 pins are not a measured boundary' : 'every module an RPC executes is pinned by the loader that serves it');
+  if (report.version !== '2026.11.6') assert.deepEqual(unpinned, {}, 'every module an RPC repeatably executes is pinned by its own loader');
+  pass(report.version === '2026.11.6' ? 'reach measured per RPC, 11.6 pins are not a measured boundary' : 'every module an RPC repeatably executes is pinned by the loader that serves it');
+
+  // Folding: what repeatably measured reach left outside the history and dispatch roots before the measured roots, zero
+  // after, and a negative control that drops one measured root and must leave a measured module outside.
+  const folding = await foldReach({ dist: path.join(tree, 'dist'), version: report.version, reach: report.reach, fresh: report.fresh });
+  if (folding) {
+    report.folding = folding;
+    report.notes.folding = { executed: folding.executed, unfolded: folding.unfolded.escapes.length, unfoldedBySite: folding.unfolded.bySite,
+      folded: folding.folded.escapes.length, measuredRootsExecuted: `${folding.measuredRootsExecuted.length}/${folding.measuredRoots}`,
+      control: folding.control && { dropped: folding.control.dropped, escapes: folding.control.escapes } };
+    assert.deepEqual(folding.folded.escapes, [], 'no repeatably measured module escapes the folded closure');
+    if (folding.control) {
+      assert.equal(folding.control.executed, true, 'the control root executed');
+      assert.ok(folding.control.escapes.length > 0, `dropping ${folding.control.dropped} must leave an executed module outside`);
+    }
+    pass('measured roots fold every repeatably measured escape and dropping one turns the check red', report.notes.folding);
+  }
 }

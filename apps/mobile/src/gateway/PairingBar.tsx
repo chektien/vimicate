@@ -1,5 +1,5 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, type } from '../theme/tokens';
 import type { useGatewayWorkspace } from './useGatewayWorkspace';
@@ -9,6 +9,7 @@ import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
 import { parseSetupCode } from './setupCode';
 import { VimicateMark } from '../ui/VimicateMark';
 import { ConnectionStatusControl } from './ConnectionStatusControl';
+import { sameSlotElement } from '../ui/sameSlotElement';
 
 type GatewayWorkspace = ReturnType<typeof useGatewayWorkspace>;
 type PairingGateway = Pick<GatewayWorkspace, 'profile' | 'status' | 'pair' | 'connect' | 'forget'>;
@@ -21,7 +22,15 @@ type PairingBarProps = {
   helpControl?: ReactNode;
 };
 
-export function PairingBar({ gateway, statusOverride, onEditingChange, paneControls, helpControl }: PairingBarProps) {
+// The shell's workspace object changes on every gateway tick. The bar reads
+// only these fields, and its slot elements compare by their own props.
+function samePairingBarProps(previous: PairingBarProps, next: PairingBarProps) {
+  return previous.statusOverride === next.statusOverride && previous.onEditingChange === next.onEditingChange
+    && (['profile', 'status', 'pair', 'connect', 'forget'] as const).every(key => Object.is(previous.gateway[key], next.gateway[key]))
+    && sameSlotElement(previous.paneControls, next.paneControls) && sameSlotElement(previous.helpControl, next.helpControl);
+}
+
+export const PairingBar = memo(function PairingBar({ gateway, statusOverride, onEditingChange, paneControls, helpControl }: PairingBarProps) {
   const { profile, pair, connect, forget } = gateway;
   const status = statusOverride ?? gateway.status;
   const [value, setValue] = useState('');
@@ -112,7 +121,7 @@ export function PairingBar({ gateway, statusOverride, onEditingChange, paneContr
       {scannerModal}
     </View>
   );
-}
+}, samePairingBarProps);
 
 const styles = StyleSheet.create({
   pairing: { height: 33, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden', backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border },

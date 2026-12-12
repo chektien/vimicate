@@ -29,6 +29,8 @@ if (process.env.VIMICATE_API_ACCEPTANCE_CHILD !== '1') {
       const metadata = JSON.parse(await fs.readFile(path.join(target, 'package.json')));
       // 9.9 keeps its registry factory private inside the loader; its existing
       // integration tests remain the applicable registration boundary.
+      // 12.3, 12.4 and 12.5 also keep their registry factory private. The isolated Gateway accepts its method scopes on the real loader.
+      if (['2026.12.3', '2026.12.4', '2026.12.5'].includes(metadata.version)) return t.skip('12.3, 12.4 and 12.5 registry factories are private; isolated-gateway-acceptance covers their plugin API');
       if (!fixtures[metadata.version]) return t.skip('no exported registry fixture for this runtime');
       const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-native-api-')));
       t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -49,7 +51,7 @@ if (process.env.VIMICATE_API_ACCEPTANCE_CHILD !== '1') {
       const { stdout, initializationMs, operationMs } = await runFixture(stateDir);
       console.log(JSON.stringify({ packageVersion: metadata.version, fixture: 'native-api', initializationMs, operationMs }));
       for (const line of stdout.split('\n')) if (line.startsWith('DISPATCH_PROBE')) console.log(line);
-      assert.match(stdout, /native API acceptance: 17 scopes, current binding, nonmutating probe, 1 narration record/);
+      assert.match(stdout, /native API acceptance: exact method scopes, current binding, nonmutating probe, 1 narration record/);
       if (['2026.10.10', '2026.11.1', '2026.11.3', '2026.11.4', '2026.11.6', '2026.11.7'].includes(metadata.version)) {
         const negativeState = path.join(root, 'negative-state');
         await fs.mkdir(negativeState, { mode: 0o700 });
@@ -87,7 +89,7 @@ if (process.env.VIMICATE_API_ACCEPTANCE_CHILD !== '1') {
   const billed = 'agent:main:billed', billedId = '22222222-2222-4222-8222-222222222222';
   if (['2026.11.6', '2026.11.7'].includes(version)) native.replaceSessionEntrySync({ agentId: 'main', sessionKey: billed, env: process.env,
     storePath: path.join(stateDir, 'agents/main/sessions/sessions.json') },
-  { sessionId: billedId, sessionStartedAt: 1700000000000, updatedAt: 1700000000000, authProfileOverride: 'fixture:home', authProfileOverrideSource: 'user' });
+  { sessionId: billedId, sessionStartedAt: 1700000000000, updatedAt: 1700000000000, authProfileOverride: 'fixture:alpha', authProfileOverrideSource: 'user' });
   const runs = { visible: '33333333-3333-4333-8333-333333333331', private: '33333333-3333-4333-8333-333333333332', coordination: '33333333-3333-4333-8333-333333333333' };
   if (['2026.11.6', '2026.11.7'].includes(version)) for (const [name, sessionId] of Object.entries(runs)) native.replaceSessionEntrySync({ agentId: 'main', sessionKey: `agent:main:run-${name}`,
     env: process.env, storePath: path.join(stateDir, 'agents/main/sessions/sessions.json') }, { sessionId, sessionStartedAt: 1700000000000, updatedAt: 1700000000000 });
@@ -129,10 +131,15 @@ if (process.env.VIMICATE_API_ACCEPTANCE_CHILD !== '1') {
     assert.equal(runtime.registry, (await load(version === '2026.11.4' ? 'reply-run-registry.registry-B3cxf6i3.mjs' : version === '2026.11.3' ? 'reply-run-registry.registry-DjlsSV_e.mjs' : version === '2026.11.1' ? 'reply-run-registry.registry-BlzIDIz-.mjs' : version === '2026.10.10' ? 'reply-run-registry.registry-AU46m76C.mjs' : ['2026.10.5', '2026.10.6', '2026.10.7', '2026.10.8'].includes(version) ? (version === '2026.10.8' ? 'reply-run-registry.registry-P4L3EVyw.mjs' : version === '2026.10.7' ? 'reply-run-registry.registry-CLWEwkqe.mjs' : version === '2026.10.6' ? 'reply-run-registry.registry-BzgREenr.mjs' : 'reply-run-registry.registry-BswPq0Xd.mjs') : 'reply-run-registry.registry-5e3UVXZS.mjs')).g);
   }
   const descriptors = host.registry.gatewayMethodDescriptors;
-  assert.equal(descriptors.length, 17);
-  for (const { name, scope } of descriptors) {
-    assert.equal(scope, ['vimicate.registry.updateThreads', 'vimicate.registry.removeProject'].includes(name) ? 'operator.write' : 'operator.read');
-  }
+  // The exact method surface and scopes: an added or dropped method is reviewed here, not absorbed by a count.
+  const writeMethods = ['vimicate.registry.updateThreads', 'vimicate.registry.removeProject'];
+  const readMethods = ['vimicate.acp.identity', 'vimicate.antigravity.usage', 'vimicate.billing.read', 'vimicate.files.exportChunk', 'vimicate.files.list', 'vimicate.files.read',
+    'vimicate.files.resolve', 'vimicate.history.family', 'vimicate.history.proof', 'vimicate.host.health', 'vimicate.narration.page',
+    'vimicate.projectFiles.list', 'vimicate.projectFiles.read', 'vimicate.registry.read', 'vimicate.runs.read',
+    'vimicate.sharedFiles.list', 'vimicate.sharedFiles.read', 'vimicate.sharedFiles.resolve', 'vimicate.talk.route.read'];
+  const byName = ([a], [b]) => a < b ? -1 : a > b ? 1 : 0;
+  assert.deepEqual(descriptors.map(({ name, scope }) => [name, scope]).sort(byName),
+    [...writeMethods.map(name => [name, 'operator.write']), ...readMethods.map(name => [name, 'operator.read'])].sort(byName));
   assert.equal(host.registry.diagnostics.filter(d => d.level === 'error').length, 0);
   const dispatch = version === '2026.11.7' ? (await load('server-methods-D6OrYwUt.mjs')).n : version === '2026.11.6' ? (await load('server-methods-DVB3XOFj.mjs')).n : version === '2026.11.4' ? (await load('server-methods-Cp2vrNTS.mjs')).n : version === '2026.11.3' ? (await load('server-methods-yyBtd2b8.mjs')).n : version === '2026.11.1' ? (await load('server-methods-DnNzgKWz.mjs')).n : version === '2026.10.10' ? (await load('server-methods-CVw-m1_3.mjs')).n : undefined;
   if (['2026.10.10', '2026.11.1', '2026.11.3', '2026.11.4', '2026.11.6', '2026.11.7'].includes(version)) {
@@ -265,7 +272,7 @@ if (process.env.VIMICATE_API_ACCEPTANCE_CHILD !== '1') {
       console.log('DISPATCH_PROBE started billing', JSON.stringify(billing).slice(0, 600));
       assert.equal(billing[0], true, JSON.stringify(billing[2]));
       assert.deepEqual(billing[1].sessions, [{ sessionKey: key, found: true, sessionId: id },
-        { sessionKey: billed, found: true, sessionId: billedId, authProfileId: 'fixture:home', authProfileSource: 'user' },
+        { sessionKey: billed, found: true, sessionId: billedId, authProfileId: 'fixture:alpha', authProfileSource: 'user' },
         { sessionKey: 'agent:main:absent', found: false }]);
       const unscoped = await invoke('vimicate.runs.read', { sessionKey: key }, [], started);
       assert.equal(unscoped[0], false);
@@ -330,6 +337,6 @@ if (process.env.VIMICATE_API_ACCEPTANCE_CHILD !== '1') {
   assert.equal(page.hasMore, false);
   for (const { service } of host.registry.services) await service.stop();
   clearActivePluginRegistry();
-  console.log(`native API acceptance: ${descriptors.length} scopes, current binding, nonmutating probe, 1 narration record`);
+  console.log('native API acceptance: exact method scopes, current binding, nonmutating probe, 1 narration record');
   process.exit(0);
 }

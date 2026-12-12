@@ -21,3 +21,12 @@ export function handleCommandLineKey<T extends CommandLineState>(state: T, event
   const character = hardwareTextCharacter(event);
   return character ? { state: { ...state, query: state.query + character }, action: 'none' } : { state, action: 'none' };
 }
+
+/** Search-line keys: Esc cancels, Enter submits, other keys edit the query. */
+export function routeSearchLineKey<T extends CommandLineState>(current: T | null, event: HardwareKeyEvent, set: (state: T | null) => void, submit: () => void) {
+  if (!current) return;
+  const result = handleCommandLineKey(current, event);
+  if (result.action === 'cancel') set(null);
+  else if (result.action === 'submit') submit();
+  else set(result.state);
+}

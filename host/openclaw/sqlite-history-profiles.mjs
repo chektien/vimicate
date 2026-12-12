@@ -2,6 +2,12 @@ import { LEGACY_PROFILES } from './sqlite-history-profiles-legacy.mjs';
 import { OCTOBER_PROFILES } from './sqlite-history-profiles-october.mjs';
 import { NOVEMBER_6_PROFILES } from './sqlite-history-profiles-november6.mjs';
 import { NOVEMBER_7_PROFILES } from './sqlite-history-profiles-november7.mjs';
+import { NOVEMBER_11_PROFILES } from './sqlite-history-profiles-november11.mjs';
+import { DECEMBER_3_PROFILES } from './sqlite-history-profiles-december3.mjs';
+import { DECEMBER_4_PROFILES } from './sqlite-history-profiles-december4.mjs';
+import { DECEMBER_5_PROFILES } from './sqlite-history-profiles-december5.mjs';
+import { DECEMBER_6_PROFILES } from './sqlite-history-profiles-december6.mjs';
+import { DECEMBER_7_PROFILES } from './sqlite-history-profiles-december7.mjs';
 
 // Private canonical functions: verify before importing, re-audit on upgrades.
 export const PROFILES = {
@@ -219,4 +225,10 @@ export const PROFILES = {
   },
   ...NOVEMBER_6_PROFILES,
   ...NOVEMBER_7_PROFILES,
+  ...NOVEMBER_11_PROFILES,
+  ...DECEMBER_3_PROFILES,
+  ...DECEMBER_4_PROFILES,
+  ...DECEMBER_5_PROFILES,
+  ...DECEMBER_6_PROFILES,
+  ...DECEMBER_7_PROFILES,
 };

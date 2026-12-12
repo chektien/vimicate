@@ -1,3 +1,4 @@
+import { lineFragmentStart } from './lineFragment';
 export type ResolvedProjectFileLink = { path: string; line?: number };
 
 export type ProjectFileLinkTarget = {
@@ -47,7 +48,7 @@ function parsedFileUrl(value: string): ParsedPath | null {
   try {
     const url = new URL(value);
     if (url.protocol !== 'file:' || url.hostname || url.username || url.password || url.port || url.search) return null;
-    const line = parsedLineFragment(url.hash);
+    const line = lineFragmentStart(url.hash);
     const path = decodeURIComponent(url.pathname);
     return path.startsWith('/') && !unsupportedPathShape(path) ? { path, ...(line ? { line } : {}) } : null;
   } catch {
@@ -58,19 +59,13 @@ function parsedFileUrl(value: string): ParsedPath | null {
 function separatedLineReference(value: string): ParsedPath | null {
   const hash = value.indexOf('#');
   if (hash >= 0) {
-    const line = parsedLineFragment(value.slice(hash));
+    const line = lineFragmentStart(value.slice(hash));
     return { path: value.slice(0, hash), ...(line ? { line } : {}) };
   }
   const suffix = value.match(/:(\d+)(?::\d+)?$/);
   if (!suffix) return { path: value };
   const line = Number(suffix[1]);
   return validLine(line) ? { path: value.slice(0, -suffix[0].length), line } : null;
-}
-
-function parsedLineFragment(fragment: string) {
-  const match = fragment.match(/^#L(\d+)$/i);
-  const line = match ? Number(match[1]) : 0;
-  return validLine(line) ? line : 0;
 }
 
 function validLine(line: number | undefined): boolean {

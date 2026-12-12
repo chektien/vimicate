@@ -1,5 +1,7 @@
-import { billingLabelsFor, billingSelections, type BillingSelection } from './billingAccount';
+import { accountKey, billingLabelsFor, billingSelections, profileLabel, type BillingSelection } from './billingAccount';
 import { gatewayOrigin, isConfiguredGatewayOrigin } from './gatewayOrigin';
+import { normalizedProvider } from './providerQuota';
+import { ANTIGRAVITY_PROVIDER, ANTIGRAVITY_USAGE_METHOD, antigravityProviderRows, antigravityUsageUnsupported, type AntigravityRows } from './antigravityUsage';
 
 type RecordValue = Record<string, unknown>;
 type WeeklyOnlyAccount = { gatewayOrigin: string; provider: string; profileId: string };
@@ -9,6 +11,8 @@ export type ProviderUsageRead = {
   billing: BillingSelection[] | null;
   /** Gateway clock minus device clock, estimated from the auth read; 0 when unknown. */
   clockOffsetMs: number;
+  /** When the host's Antigravity reading was taken, on the device clock; null when there is none. */
+  antigravityObservedAt?: number | null;
 };
 /** Thrown when the requesting owner retired before the next RPC was sent. */
 export class RetiredUsageRead extends Error {}
@@ -33,15 +37,65 @@ export async function readUsage(request: (method: string, params?: RecordValue, 
   const sentAt = Date.now();
   const identity = await readIdentity();
   const clockOffsetMs = record(identity) && typeof identity.ts === 'number' && Number.isFinite(identity.ts) ? identity.ts - (sentAt + Date.now()) / 2 : 0;
-  const payload = await send('usage.status');
-  if (!record(payload)) throw new Error('Invalid provider usage response');
-  const billing = billingSelections(identity, billingLabelsFor(endpoint, configured.billingAccountLabels), now, agentId);
-  const weeklyOnly = applicable.filter(policy => identityMatches(identity, policy, now));
-  if (!weeklyOnly.length || !Array.isArray(payload.providers)) return { payload, billing, clockOffsetMs };
-  return { billing, clockOffsetMs, payload: { ...payload, providers: payload.providers.map(value => {
-    if (!record(value) || !weeklyOnly.some(policy => policy.provider === value.provider) || !Array.isArray(value.windows)) return value;
+  // Antigravity's quota is not in `usage.status`; the plugin reads it from `agy usage`.
+  // An older plugin without the method contributes nothing; any other failure is an error row.
+  // Sent one microtask after `usage.status`, so a retirement in between rejects through
+  // Promise.all (which also observes `status`) instead of throwing past it.
+  const status = send('usage.status');
+  const antigravity = Promise.resolve().then(() => send(ANTIGRAVITY_USAGE_METHOD, {}, 8000)).then((value) => antigravityProviderRows(value, clockOffsetMs), (error: unknown): AntigravityRows => {
+    if (error instanceof RetiredUsageRead) throw error;
+    return antigravityUsageUnsupported(error) ? { rows: [], observedAt: null } : { rows: [{ provider: ANTIGRAVITY_PROVIDER, error: 'Antigravity usage unavailable' }], observedAt: null };
+  });
+  const [raw, extra] = await Promise.all([status, antigravity]);
+  if (!record(raw)) throw new Error('Invalid provider usage response');
+  const names = billingLabelsFor(endpoint, configured.billingAccountLabels);
+  const billing = billingSelections(identity, names, now, agentId);
+  const resolvedWeeklyOnly = applicable.filter(policy => identityMatches(identity, policy, now));
+  // The filter must see the named profile id before naming replaces it with a label.
+  const named = nameQuotaAccounts(weeklyOnlyWindows(raw, applicable, resolvedWeeklyOnly), names);
+  const payload = extra.rows.length ? { ...named, providers: [...(Array.isArray(named.providers) ? named.providers : []), ...extra.rows] } : named;
+  return { payload, billing, clockOffsetMs, antigravityObservedAt: extra.observedAt };
+}
+
+/** Drop the 5h window from a weekly-only account's reading. A Gateway that names the
+ * account of each reading (`quotaAuthProfileId`, the resolved profile's or another's) is
+ * followed for this Gateway origin and provider rather than the resolved order. A withheld
+ * id is unknown and keeps ordinary windows. An older Gateway that names none keeps the
+ * resolved-order policy. */
+function weeklyOnlyWindows(payload: RecordValue, applicable: WeeklyOnlyAccount[], resolved: WeeklyOnlyAccount[]): RecordValue {
+  if (!applicable.length || !Array.isArray(payload.providers)) return payload;
+  return { ...payload, providers: payload.providers.map(value => {
+    if (!record(value) || !Array.isArray(value.windows)) return value;
+    const id = typeof value.quotaAuthProfileId === 'string' ? value.quotaAuthProfileId.trim() : '';
+    const weeklyOnly = identifies(value)
+      ? !!id && applicable.some(policy => policy.provider === value.provider && policy.profileId.trim() === id)
+      : resolved.some(policy => policy.provider === value.provider);
+    if (!weeklyOnly) return value;
     return { ...value, windows: value.windows.filter(window => !record(window) || typeof window.label !== 'string' || window.label.trim().toLowerCase() !== '5h') };
-  }) } };
+  }) };
+}
+
+/** A current Gateway names the account of every Claude reading in `quotaAuthProfileId`,
+ * whether the resolved profile's own or another profile's, and marks every such reading
+ * with `observedFromOtherProfile` even when the id is withheld. The id names an account
+ * only within the auth store of the payload's `agentId`. */
+function identifies(value: RecordValue) {
+  return value.quotaAuthProfileId !== undefined || value.observedFromOtherProfile !== undefined;
+}
+
+/** Keep a reader label and a private identity key, never the raw id: `quotaAccount` is the
+ * display label, or '' when the account cannot be named, and `quotaAccountKey` is
+ * `accountKey(id, agentId)`, or '' when the id is withheld or the agent is not named. */
+function nameQuotaAccounts(payload: RecordValue, names: ReadonlyMap<string, string>): RecordValue {
+  if (!Array.isArray(payload.providers)) return payload;
+  const agentId = typeof payload.agentId === 'string' ? payload.agentId : '';
+  return { ...payload, providers: payload.providers.map(value => {
+    if (!record(value) || !identifies(value)) return value;
+    const { quotaAuthProfileId: id, observedFromOtherProfile: _marker, observedAuthProfileId: _legacy, ...rest } = value;
+    const provider = typeof value.provider === 'string' ? normalizedProvider(value.provider) : '';
+    const label = typeof id === 'string' && provider ? profileLabel(id.trim(), provider, names) : '';
+    return { ...rest, quotaAccount: label === 'account' ? '' : label, quotaAccountKey: typeof id === 'string' ? accountKey(id, agentId) : '' };
+  }) };
 }
 
 async function effectiveExtra(): Promise<{ weeklyOnlyQuotaAccounts?: unknown; billingAccountLabels?: unknown }> {

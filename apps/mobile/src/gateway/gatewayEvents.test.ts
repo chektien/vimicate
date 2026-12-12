@@ -8,6 +8,17 @@ describe('gateway event routing', () => {
     });
   });
 
+  it('reads a Live Voice line during a run, since it has no live row of its own', () => {
+    const voice = (role: string, provenance: Record<string, unknown>) => ({ event: 'session.message', payload: { sessionKey: 'agent:main:one', message: { role, provenance } } });
+    expect(refreshIntentForGatewayEvent(voice('assistant', { kind: 'realtime_voice', sourceChannel: 'talk' }), 'agent:main:one')).toMatchObject({ refreshHistory: true, refreshDuringRun: true, throttleDuringRun: true });
+    expect(refreshIntentForGatewayEvent(voice('user', { kind: 'realtime_voice', sourceChannel: 'talk' }), 'agent:main:one')).toMatchObject({ refreshDuringRun: true, throttleDuringRun: true });
+    expect(refreshIntentForGatewayEvent(voice('user', {}), 'agent:main:one')).not.toHaveProperty('throttleDuringRun'); // typed remote input stays urgent
+    expect(refreshIntentForGatewayEvent(voice('assistant', { kind: 'realtime_voice', sourceChannel: 'chat' }), 'agent:main:one')).not.toHaveProperty('refreshDuringRun');
+    expect(refreshIntentForGatewayEvent(voice('assistant', {}), 'agent:main:one')).not.toHaveProperty('refreshDuringRun');
+    expect(refreshIntentForGatewayEvent({ ...voice('assistant', { kind: 'realtime_voice', sourceChannel: 'talk' }), payload: { sessionKey: 'agent:main:two', message: { role: 'assistant', provenance: { kind: 'realtime_voice', sourceChannel: 'talk' } } } }, 'agent:main:one'))
+      .not.toHaveProperty('refreshDuringRun');
+  });
+
   it('does not replace the visible transcript for another session', () => {
     expect(refreshIntentForGatewayEvent({ event: 'session.message', payload: { sessionKey: 'agent:main:two' } }, 'agent:main:one')).toMatchObject({ detail: '', refreshHistory: false });
     expect(refreshIntentForGatewayEvent({ event: 'session.message', payload: {} }, 'agent:main:one')).toMatchObject({ detail: '', refreshHistory: false });

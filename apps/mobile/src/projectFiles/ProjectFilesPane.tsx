@@ -1,6 +1,6 @@
 import { ProjectFileShareFallback } from './ProjectFileShareFallback';
 import { ProjectFileSortMenu } from './ProjectFileSortMenu';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, View, type ViewToken } from 'react-native';
 import type { WorkspaceAttachment } from '../workspace/workspaceTypes';
 import { colors, space, type } from '../theme/tokens';
@@ -17,7 +17,13 @@ import { ProjectFileContents } from './ProjectFileContents';
 
 type FileFontStep = (region: 'list' | 'preview', direction: 1 | -1) => void;
 
-export function ProjectFilesPane({ controller, rootLabel = 'Project', rootPath = '', presentation, width, focused, onRequestFocus, onOpenMedia, onFontStep, listFontScale = 1, previewFontScale = 0.88 }: {
+// A closed pane renders nothing and owns no state that its props can change.
+// Opening it changes controller.open, which always renders.
+function closedFilesPaneUnchanged(previous: { controller: ProjectFilesController }, next: { controller: ProjectFilesController }) {
+  return !previous.controller.open && !next.controller.open;
+}
+
+export const ProjectFilesPane = memo(function ProjectFilesPane({ controller, rootLabel = 'Project', rootPath = '', presentation, width, focused, onRequestFocus, onOpenMedia, onFontStep, listFontScale = 1, previewFontScale = 0.88 }: {
   controller: ProjectFilesController;
   rootLabel?: string;
   rootPath?: string;
@@ -39,7 +45,7 @@ export function ProjectFilesPane({ controller, rootLabel = 'Project', rootPath =
     : rootLabel === 'Project' ? `./${controller.path}` : `${rootLabel}/${controller.path}`);
   const pane = <Pane expanded={showingExpanded} onToggleExpanded={() => setExpanded(value => !value)} controller={controller} rootLabel={rootLabel} directoryPath={directoryPath} focused={focused} listFontScale={listFontScale} previewFontScale={previewFontScale} split={split} onFontStep={onFontStep} onRequestFocus={onRequestFocus} onOpenMedia={onOpenMedia} />;
   return <View accessibilityViewIsModal={showingExpanded || presentation === 'overlay'} style={showingExpanded || presentation === 'overlay' ? styles.overlaySafe : [styles.sidebar, { width }]}>{pane}</View>;
-}
+}, closedFilesPaneUnchanged);
 
 function Pane({ expanded, onToggleExpanded, controller, rootLabel, directoryPath, focused, listFontScale, previewFontScale, split, onRequestFocus, onOpenMedia, onFontStep }: {
   controller: ProjectFilesController;

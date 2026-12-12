@@ -6,6 +6,8 @@ import { buildVisibleTranscriptRenderRows } from '../transcript/transcriptVisibl
 import { parsedTranscriptCache, serializedTranscriptCache } from '../gateway/persistentTranscriptCache';
 import { mergeLatestHistory } from '../gateway/historyPagination';
 import { retainedHistoryRecords } from '../gateway/retainedHistoryRecords';
+import { projectGatewayEvent } from '../gateway/gatewayEventProjection';
+import { refreshIntentForGatewayEvent } from '../gateway/gatewayEvents';
 
 const summary = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. Primary Request and Intent:\n   - Rename keys.';
 
@@ -96,5 +98,39 @@ describe('typed scheduler input imported in an assistant slot', () => {
       provenance: { kind: 'internal_system', sourceTool: 'subagents' } }]);
     expect(rows[0]?.role).toBe('system');
     expect(visibleText(rows)).toBe(failure);
+  });
+});
+
+const dispatchBody = 'Continue the synthetic follow-up question in this thread.\nThis is a question-only turn. Use the question tool and do not run updates.\n<!-- synthetic-question -->\n{"questions":[{"title":"Synthetic update","options":[{"label":"Update"},{"label":"Not now"}]}]}\n<!-- /synthetic-question -->';
+const dispatch = {
+  role: 'user', content: dispatchBody, timestamp: 1796000000000, idempotencyKey: 'dispatch-key',
+  provenance: { kind: 'internal_system', sourceTool: 'synthetic-dispatcher' },
+  __openclaw: { id: 'dispatch', idempotencyKey: 'dispatch-key', mirrorOrigin: 'codex-app-server', mirrorIdentity: 'turn:prompt',
+    senderIsOwner: true, seq: 4, transcriptPosition: { source: 'fixture-sqlite', rawSeq: 4 } },
+};
+
+describe('producer question dispatch carried as typed internal input', () => {
+  it('folds instructions and raw request JSON under a system headline, never as user text', () => {
+    let rows = project([dispatch]);
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) rows = parsedTranscriptCache(serializedTranscriptCache(mergeLatestHistory(project([dispatch]), rows, 'fixture')));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.role).toBe('system');
+      expect(rows[0]?.attachments).toBeUndefined();
+      const collapsed = visibleText(rows);
+      expect(collapsed).toContain('Continue the synthetic follow-up question');
+      for (const hidden of ['question-only', '"questions"', '<!--', 'Not now']) expect(collapsed).not.toContain(hidden);
+      expect(visibleText(rows, new Set(['dispatch']))).toContain('"questions"');
+    }
+  });
+
+  it('adds no live row and asks for a running canonical read when the dispatch arrives as a live frame', () => {
+    const frame = { type: 'event', event: 'session.message', payload: { sessionKey: 'fixture', message: dispatch } };
+    expect(projectGatewayEvent(frame, 'fixture')).toBeNull();
+    expect(refreshIntentForGatewayEvent(frame, 'fixture')).toMatchObject({ refreshHistory: true, refreshDuringRun: true });
+  });
+
+  it('keeps the same text authored by the owner as a user prompt', () => {
+    expect(project([{ ...dispatch, provenance: undefined }])[0]?.role).toBe('user');
   });
 });

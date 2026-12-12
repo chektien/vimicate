@@ -1,5 +1,5 @@
 import { useCommitActivity } from '../diagnostics/useCommitActivity';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewToken } from 'react-native';
 import { colors, type } from '../theme/tokens';
 import type { WorkspaceProject } from './workspaceTypes';
@@ -14,6 +14,7 @@ import { useActiveInterval } from '../lifecycle/useActiveInterval';
 import { workspaceThreadsFolded } from './workspacePresentation';
 import { ProjectRailCard } from './ProjectRailCard';
 import { useProjectRunPulse } from './useProjectRunPulse';
+import { projectRailVoiceMark } from './projectRailVoice';
 
 type ProjectRailProps = {
   projects: WorkspaceProject[];
@@ -30,6 +31,10 @@ type ProjectRailProps = {
   onToggleFold: (key: string) => void;
   onToggleStar: (key: string) => void;
   onRefresh: () => void;
+  /** The Live Voice call's bound thread, its root and its name, as scalars; empty when no call is on. */
+  voiceSessionKey?: string;
+  voiceRootKey?: string;
+  voiceThreadName?: string;
   visible?: boolean;
   compactDrawer?: boolean;
   onClose?: (() => void) | undefined;
@@ -37,7 +42,7 @@ type ProjectRailProps = {
 
 const projectKey = (project: WorkspaceProject) => project.id;
 
-export function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focused, fontScale, reflowSuppressed, sortMode, collapsedRootKeys, onToggleSort, onSelect, onToggleFold, onToggleStar, onRefresh, compactDrawer = false, visible = true, onClose }: ProjectRailProps) {
+export const ProjectRail = memo(function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focused, fontScale, reflowSuppressed, sortMode, collapsedRootKeys, onToggleSort, onSelect, onToggleFold, onToggleStar, onRefresh, voiceSessionKey = '', voiceRootKey = '', voiceThreadName = '', compactDrawer = false, visible = true, onClose }: ProjectRailProps) {
   useCommitActivity('commit rail');
   const list = useRef<FlatList<WorkspaceProject>>(null);
   const { fontScale: systemFontScale, scale: pixelScale } = useWindowDimensions();
@@ -89,9 +94,10 @@ export function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focus
   const ageClock = sortMode === 'activity' ? clock : null;
   const renderCard = useCallback(({ item: project, index }: { item: WorkspaceProject; index: number }) => {
     const active = project.sessionKey === activeKey;
+    const threadsFolded = project.kind !== 'thread' && workspaceThreadsFolded(project.sessionKey, sortMode, collapsedRootKeys);
     const card = <ProjectRailCard project={project} index={index} sortMode={sortMode} active={active} activeFamily={active || project.sessionKey === activeRootKey}
       cursor={project.sessionKey === cursorKey} collapsed={collapsedRootKeys.has(project.sessionKey)}
-      threadsFolded={project.kind !== 'thread' && workspaceThreadsFolded(project.sessionKey, sortMode, collapsedRootKeys)}
+      threadsFolded={threadsFolded} voice={projectRailVoiceMark(project, threadsFolded, { sessionKey: voiceSessionKey, rootKey: voiceRootKey, threadName: voiceThreadName })}
       parentLabel={projectParentLabel(project, projects)} hierarchyMeta={projectHierarchyMeta(project, projects)}
       tint={tintForWorkspaceGroup(project.group || project.projectName || project.name, groupTints)}
       age={ageClock !== null && project.updatedAt ? relativeAge(project.updatedAt, ageClock) : ''}
@@ -99,7 +105,7 @@ export function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focus
     return sortMode === 'manual' && index === firstAllProjectIndex
       ? <View><ManualAllHeader count={allRootCount} fontScale={fontScale} />{card}</View>
       : card;
-  }, [activeKey, activeRootKey, ageClock, allRootCount, collapsedRootKeys, cursorKey, firstAllProjectIndex, fontScale, groupTints, pixelScale, projects, pulse, select, sortMode, systemFontScale, toggleFold, toggleStar]);
+  }, [activeKey, activeRootKey, ageClock, allRootCount, collapsedRootKeys, cursorKey, firstAllProjectIndex, fontScale, groupTints, pixelScale, projects, pulse, select, sortMode, systemFontScale, toggleFold, toggleStar, voiceRootKey, voiceSessionKey, voiceThreadName]);
 
   return (
     <View accessibilityLabel={`Projects pane, ${focused ? 'focused' : 'not focused'}`} style={[styles.root, compactDrawer && styles.rootCompact, focused && styles.rootFocused]}>
@@ -127,7 +133,7 @@ export function ProjectRail({ projects, emptyLabel, activeKey, focusedKey, focus
       {!focused ? <View pointerEvents="none" style={styles.dim} /> : null}
     </View>
   );
-}
+});
 
 function ActivityHeader({ count, fontScale }: { count: number; fontScale: number }) {
   return <View style={styles.activityHeader}><Text adjustsFontSizeToFit minimumFontScale={0.7} numberOfLines={1} style={[styles.activityTitle, workspaceFontMetrics(11, fontScale)]}>latest activity</Text><Text numberOfLines={1} style={[styles.sectionCount, workspaceFontMetrics(9, fontScale)]}>{count}</Text></View>;

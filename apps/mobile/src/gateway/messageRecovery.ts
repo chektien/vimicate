@@ -1,5 +1,6 @@
 import { type WorkspaceAttachment, type WorkspaceMessage } from '../workspace/workspaceTypes';
 import { gatewayAttachments, gatewayContentText, messagesFromPayload } from '../workspace/historyMessageProjection';
+import { omittedAttachments, type OmittedAttachment } from '../workspace/contentText';
 import { answerContent } from '../workspace/reasoningContent';
 import { assistantTextIsGatewayIncomplete, assistantTextIsGatewayOversizedPlaceholder } from './messageCompleteness';
 
@@ -11,7 +12,7 @@ export function inactiveMessageRecovery(recovery: WorkspaceMessage['recovery']):
 export function recoveredAssistantContent(payload: Record<string, unknown>, workspacePath = '') {
   const source = record(payload.message) || record(payload.item) || record(payload.result) || payload;
   const content = answerContent(source, source.content ?? source.text ?? source.message ?? source.body);
-  return { text: gatewayContentText(content), attachments: gatewayAttachments(source, workspacePath) };
+  return { text: gatewayContentText(content), attachments: gatewayAttachments(source, workspacePath), omittedAttachments: omittedAttachments(content) };
 }
 
 export function terminalRecoveryDetail(payload: Record<string, unknown>) {
@@ -39,13 +40,13 @@ export function recoveredToolRows(message: WorkspaceMessage, payload: Record<str
   });
 }
 
-export function messageByApplyingRecovery(message: WorkspaceMessage, text: string, attachments: WorkspaceAttachment[]) {
+export function messageByApplyingRecovery(message: WorkspaceMessage, text: string, attachments: WorkspaceAttachment[], omitted: OmittedAttachment[] = []) {
   const mergedAttachments = mergeAttachments(message.attachments ?? [], attachments);
   const priorContentLength = assistantTextIsGatewayOversizedPlaceholder(message.text)
     ? 0 : message.text.replace(/(?:\.\.\.|…)?\(truncated\)(?:\.\.\.|…)?\s*$/i, '').length;
   const fuller = text.trim().length > priorContentLength && !assistantTextIsGatewayIncomplete(text);
   if (!fuller) return { ...message, recovery: { ...message.recovery!, state: 'failed' as const, detail: 'full response is not available yet · tap to retry' } };
-  return { ...message, text, ...(mergedAttachments.length ? { attachments: mergedAttachments } : {}), recovery: { ...message.recovery!, state: 'recovered' as const } };
+  return { ...message, text, ...(mergedAttachments.length ? { attachments: mergedAttachments } : {}), ...(omitted.length ? { omittedAttachments: omitted } : {}), recovery: { ...message.recovery!, state: 'recovered' as const } };
 }
 
 function mergeAttachments(current: WorkspaceAttachment[], recovered: WorkspaceAttachment[]) {

@@ -44,7 +44,8 @@ export function useAsyncGatewayQuestions({ messages, latestMessages: tail, endpo
     const before = owner.revision; owner.observe(rows); if (before !== owner.revision) publish();
   }, [owner, publish]);
   const selectedSessionKey = workspaceHistory?.selectedSessionKey;
-  const discovery = useAsyncQuestionDiscovery(workspaceHistory?.client, status, endpoint, projects, selectedSessionKey, authority, observeDiscovery, owner.catchupSessions(acceptsGeneration));
+  const discovery = useAsyncQuestionDiscovery(workspaceHistory?.client, status, endpoint, projects, selectedSessionKey, authority, observeDiscovery, owner.catchupSessions(acceptsGeneration),
+    () => owner.factGeneration);
   useEffect(() => {
     const observe = () => {
       if (!authority.current.isActive) return;
@@ -109,7 +110,7 @@ export function useAsyncGatewayQuestions({ messages, latestMessages: tail, endpo
     else owner[kind](id); publish();
   }, [dispatch, owner, publish]);
   const editing = useCallback((record: QuestionRecord, active: boolean) => setTextEditing(current => active ? record.id : current === record.id ? null : current), []);
-  const clear = useCallback(() => { discovery.retire(); interactionRef.current = null; setInteraction(null); const current = ownerRef.current; current.clear(); if (scopeRef.current) void saveValue(scopeRef.current, '[]').catch(() => {}); setTextEditing(null); setOtherFocus(null); setRevision(value => value + 1); }, [discovery]);
+  const clear = useCallback(() => { discovery.reset(); interactionRef.current = null; setInteraction(null); const current = ownerRef.current; current.clear(); if (scopeRef.current) void saveValue(scopeRef.current, '[]').catch(() => {}); setTextEditing(null); setOtherFocus(null); setRevision(value => value + 1); }, [discovery]);
   const pendingCounts = useMemo(() => owner.pendingCounts(acceptsGeneration), [owner, acceptsGeneration, revision, factRevision]);
   const deliveryCounts = useMemo(() => owner.deliveryCounts(acceptsGeneration), [owner, acceptsGeneration, revision, factRevision]);
   return { discover: discovery.refresh, projectionContext: useCallback(() => owner.projectionContext(), [owner]), pendingCounts, deliveryCounts, view: (message: WorkspaceMessage) => owner.view(message), handleKey, clear, action, loaded: loaded === owner, storageError: errors.storage, ui: {

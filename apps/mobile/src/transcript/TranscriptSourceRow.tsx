@@ -22,6 +22,7 @@ import { transcriptGutterRailKind } from './transcriptGutterRail';
 import { transcriptFocusMetrics } from './transcriptFocusMetrics';
 import { attachmentOnlyPromptLabel, transcriptMediaPresentation } from './transcriptMediaPresentation';
 import { TranscriptArtifactFileCard } from './TranscriptArtifactFileCard';
+import { TranscriptOmittedAttachments } from './TranscriptOmittedAttachments';
 import { shareableArtifactFile } from './gatewayArtifactFileShare';
 
 type TranscriptSourceRowProps = {
@@ -80,7 +81,8 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
   const marker = transcriptMessageMarker(message);
   const attachmentLabel = row.firstInMessage ? attachmentOnlyPromptLabel(message) : null;
   const current = row.sourceRow === navigation.cursor.row;
-  const authoredPrompt = transcriptAuthoredPromptChrome(message.role, row.firstInMessage, row.lastInMessage, current);
+  // A spoken Live Voice line is commentary, not an authored prompt landmark.
+  const authoredPrompt = transcriptAuthoredPromptChrome(message.voiceSpoken ? 'narration' : message.role, row.firstInMessage, row.lastInMessage, current);
   const readSkills = row.firstInMessage ? row.readSkills : undefined;
   const messageFocused = navigation.cursor.row >= row.firstSourceRowInMessage && navigation.cursor.row <= row.lastSourceRowInMessage;
   const grouped = row.groupPosition !== 'standalone';
@@ -95,7 +97,8 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
   useTranscriptRowExtent(row, `${Boolean(timestamp)}${message.question || message.asyncQuestion ? paneFocused && current : ''}`, onExtentChange);
   const gutterRail = transcriptGutterRailKind({ focused, current, authoredPrompt: authoredPrompt.band, grouped });
   const focusMetrics = transcriptFocusMetrics(fontScale, focused);
-  const spokenText = `${attachmentLabel ?? (row.compiled.source || 'blank')}${readSkills?.length ? `, skill read, ${readSkills.join(', ')}` : ''}${row.fold ? `, ${row.fold.expanded ? 'collapse' : 'expand'} details` : ''}`;
+  const voice = row.firstInMessage && message.voiceSpoken === true;
+  const spokenText = `${voice ? message.role === 'user' ? 'You said in Live Voice, ' : 'Live Voice said, ' : ''}${attachmentLabel ?? (row.compiled.source || 'blank')}${readSkills?.length ? `, skill read, ${readSkills.join(', ')}` : ''}${row.fold ? `, ${row.fold.expanded ? 'collapse' : 'expand'} details` : ''}`;
   return (
     <View>
       <Pressable accessible={false} onPress={onPress} style={[styles.root, { paddingTop: firstGap }, { paddingBottom: lastGap }, grouped && message.role !== 'tool' && styles.grouped, authoredPrompt.band && styles.authoredPrompt, focused && current && styles.current, focused && authoredPrompt.active && styles.authoredPromptActive]}>
@@ -130,6 +133,7 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
           {media.caption ? <Text numberOfLines={1} style={media.image ? styles.mediaSize : styles.mediaName}>{media.caption}</Text> : null}
         </Pressable>;
       })}</Pressable> : null}
+      {row.lastInMessage && message.omittedAttachments ? <TranscriptOmittedAttachments omitted={message.omittedAttachments} inset={gutterWidth + glyphWidth + 2} fontScale={fontScale} /> : null}
       {row.lastInMessage && message.recovery && message.recovery.state !== 'recovered' ? <Pressable
           accessibilityRole="button"
           accessibilityLabel={message.recovery.state === 'loading' ? 'Loading full response' : message.recovery.state === 'unavailable' ? 'Full response unavailable' : 'Load full response'}

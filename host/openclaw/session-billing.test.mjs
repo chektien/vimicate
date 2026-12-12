@@ -8,11 +8,11 @@ const CHI = 'agent:main:dashboard:chi';
 const HIDDEN = 'agent:main:dashboard:someone-elses-draft';
 const REPLACED = 'agent:main:direct:replaced';
 const entries = {
-  [DIA]: { sessionId: 'dia-1', authProfileOverride: 'anthropic:work', authProfileOverrideSource: 'user' },
-  [APP]: { sessionId: 'app-1', authProfileOverride: 'anthropic:fixture-home', authProfileOverrideSource: 'auto', authProfileOverrideCompactionCount: 41 },
-  [CHI]: { sessionId: 'chi-1', authProfileOverride: 'anthropic:work', authProfileOverrideSource: 'user-link' },
-  [HIDDEN]: { sessionId: 'hidden-1', authProfileOverride: 'anthropic:work', authProfileOverrideSource: 'user' },
-  [REPLACED]: { sessionId: 'replaced-2', authProfileOverride: 'anthropic:work', authProfileOverrideSource: 'user' },
+  [DIA]: { sessionId: 'dia-1', authProfileOverride: 'anthropic:beta', authProfileOverrideSource: 'user' },
+  [APP]: { sessionId: 'app-1', authProfileOverride: 'anthropic:alpha', authProfileOverrideSource: 'auto', authProfileOverrideCompactionCount: 41 },
+  [CHI]: { sessionId: 'chi-1', authProfileOverride: 'anthropic:beta', authProfileOverrideSource: 'user-link' },
+  [HIDDEN]: { sessionId: 'hidden-1', authProfileOverride: 'anthropic:beta', authProfileOverrideSource: 'user' },
+  [REPLACED]: { sessionId: 'replaced-2', authProfileOverride: 'anthropic:beta', authProfileOverrideSource: 'user' },
   'agent:other:direct:unpinned': { sessionId: 'other-1', model: 'claude-opus-5-5' },
 };
 const described = {
@@ -36,9 +36,9 @@ test('reports visible sessions\' pins with OpenClaw provenance, scoped to the ro
   const { ok, payload, lookups } = await call({ routes: [DIA, APP, CHI, 'agent:other:direct:unpinned'] });
   assert.equal(ok, true);
   assert.deepEqual(payload.sessions, [
-    { sessionKey: DIA, found: true, sessionId: 'dia-1', authProfileId: 'anthropic:work', authProfileSource: 'user' },
-    { sessionKey: APP, found: true, sessionId: 'app-1', authProfileId: 'anthropic:fixture-home', authProfileSource: 'auto' },
-    { sessionKey: CHI, found: true, sessionId: 'chi-1', authProfileId: 'anthropic:work', authProfileSource: 'user' },
+    { sessionKey: DIA, found: true, sessionId: 'dia-1', authProfileId: 'anthropic:beta', authProfileSource: 'user' },
+    { sessionKey: APP, found: true, sessionId: 'app-1', authProfileId: 'anthropic:alpha', authProfileSource: 'auto' },
+    { sessionKey: CHI, found: true, sessionId: 'chi-1', authProfileId: 'anthropic:beta', authProfileSource: 'user' },
     { sessionKey: 'agent:other:direct:unpinned', found: true, sessionId: 'other-1' },
   ]);
   assert.deepEqual(lookups.map(([agentId]) => agentId), ['main', 'main', 'main', 'other']);
@@ -93,8 +93,8 @@ test('deduplicates keys and rejects malformed or oversized requests without look
 test('treats an entry without a pin as unpinned and keeps legacy provenance rules', () => {
   assert.equal(sessionAuthProfileSource({}), undefined);
   assert.equal(sessionAuthProfileSource({ authProfileOverride: '  ' }), undefined);
-  assert.deepEqual(sessionAuthProfileSource({ authProfileOverride: ' anthropic:work ' }), { authProfileId: 'anthropic:work', authProfileSource: 'user' });
-  assert.deepEqual(sessionAuthProfileSource({ authProfileOverride: 'anthropic:fixture-home', authProfileOverrideCompactionCount: 0 }), { authProfileId: 'anthropic:fixture-home', authProfileSource: 'auto' });
+  assert.deepEqual(sessionAuthProfileSource({ authProfileOverride: ' anthropic:beta ' }), { authProfileId: 'anthropic:beta', authProfileSource: 'user' });
+  assert.deepEqual(sessionAuthProfileSource({ authProfileOverride: 'anthropic:alpha', authProfileOverrideCompactionCount: 0 }), { authProfileId: 'anthropic:alpha', authProfileSource: 'auto' });
 });
 
 test('registers one read-scoped method that fails closed and retries an unaudited runtime load', async () => {

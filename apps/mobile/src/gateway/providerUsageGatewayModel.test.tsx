@@ -23,8 +23,8 @@ import { useProviderUsage } from './useProviderUsage';
  * Gateway timestamp is on its own, possibly skewed, clock.
  */
 class GatewayUsageModel {
-  account: 'fixture-home' | 'work' = 'fixture-home';
-  usedPercent = { 'fixture-home': 93, work: 8 };
+  account: 'alpha' | 'beta' = 'alpha';
+  usedPercent = { alpha: 93, beta: 8 };
   fetches = 0;
   /** Device time the last published refresh completed. */
   publishedAt = 0;
@@ -57,15 +57,15 @@ class GatewayUsageModel {
   private async authStatus() {
     const key = this.key('auth');
     if (this.expired(this.matching(key))) void this.refresh(key);
-    return { ts: this.now(), providers: [{ provider: 'anthropic', profileOrder: [`anthropic:${this.account}`], profiles: [{ profileId: 'anthropic:fixture-home', type: 'token', status: 'static' }, { profileId: 'anthropic:work', type: 'token', status: 'static' }] }] };
+    return { ts: this.now(), providers: [{ provider: 'anthropic', profileOrder: [`anthropic:${this.account}`], profiles: [{ profileId: 'anthropic:alpha', type: 'token', status: 'static' }, { profileId: 'anthropic:beta', type: 'token', status: 'static' }] }] };
   }
 }
 
 const endpoint = 'wss://gateway.example';
-const labels = [{ gatewayOrigin: endpoint, profileId: 'anthropic:fixture-home', label: 'home' }, { gatewayOrigin: endpoint, profileId: 'anthropic:work', label: 'work' }];
+const labels = [{ gatewayOrigin: endpoint, profileId: 'anthropic:alpha', label: 'primary' }, { gatewayOrigin: endpoint, profileId: 'anthropic:beta', label: 'secondary' }];
 const profile: GatewayProfile = { endpoint, credentialKind: 'deviceToken', credential: 'one', sessionKey: 'agent:main:direct:usage' };
 /** The shipping policy, so every scenario exercises the weekly-only read path. */
-const policies = [{ gatewayOrigin: endpoint, provider: 'anthropic', profileId: 'anthropic:fixture-home' }];
+const policies = [{ gatewayOrigin: endpoint, provider: 'anthropic', profileId: 'anthropic:alpha' }];
 const project = { agentRuntime: 'claude-cli', model: 'claude-opus-5-5', sessionKey: 'agent:main:direct:usage' } as never;
 
 describe.each([[1_000, 0, false], [8_000, 0, false], [4_000, 30_000, false], [4_000, -30_000, false], [4_000, 0, true], [4_000, 30_000, true]] as const)('displayed quota against the Gateway cache model (refresh %i ms, Gateway clock %i ms off, shared key %s)', (refreshMs, skewMs, sharedKey) => {
@@ -87,16 +87,16 @@ describe.each([[1_000, 0, false], [8_000, 0, false], [4_000, 30_000, false], [4_
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
   it('shows the new account and its quota within about a minute of a switch', async () => {
-    expect(shown()).toEqual({ quota: 'Week 7%', account: 'home' });
-    gateway.account = 'work';
+    expect(shown()).toEqual({ quota: 'Week 7%', account: 'primary' });
+    gateway.account = 'beta';
     let elapsed = 0;
-    while (shown().account !== 'work' || shown().quota !== 'Week 92%') { await advance(1_000); elapsed += 1_000; if (elapsed > 90_000) break; }
-    expect(shown()).toEqual({ quota: 'Week 92%', account: 'work' });
+    while (shown().account !== 'secondary' || shown().quota !== 'Week 92%') { await advance(1_000); elapsed += 1_000; if (elapsed > 90_000) break; }
+    expect(shown()).toEqual({ quota: 'Week 92%', account: 'secondary' });
     expect(elapsed).toBeLessThanOrEqual(60_000 + refreshMs + 1_000);
   });
 
   it('shows quota a finished turn consumed without waiting a whole extra poll', async () => {
-    gateway.usedPercent['fixture-home'] = 95;
+    gateway.usedPercent['alpha'] = 95;
     owner!.noteTurnEnded({ sessionKey: profile.sessionKey, runId: 'run-1' });
     let elapsed = 0;
     while (shown().quota !== 'Week 5%') { await advance(1_000); elapsed += 1_000; if (elapsed > 150_000) break; }
@@ -106,7 +106,7 @@ describe.each([[1_000, 0, false], [8_000, 0, false], [4_000, 30_000, false], [4_
 
   it('coalesces a burst of finished turns instead of restarting Gateway refreshes', async () => {
     const before = gateway.fetches;
-    gateway.usedPercent['fixture-home'] = 97;
+    gateway.usedPercent['alpha'] = 97;
     for (let index = 0; index < 10; index += 1) {
       owner!.noteTurnEnded({ sessionKey: profile.sessionKey, runId: `burst-${index}` });
       await advance(1_000);
@@ -143,7 +143,7 @@ describe('displayed quota with a Gateway clock ahead of the device', () => {
       const published = gateway.publishedAt;
       while (gateway.publishedAt === published) await advance(500);
       await advance(10_000);
-      gateway.usedPercent['fixture-home'] = 96;
+      gateway.usedPercent['alpha'] = 96;
       owner!.noteTurnEnded({ sessionKey: profile.sessionKey, runId: 'skewed' });
       let elapsed = 0;
       while (quota() !== 'Week 4%') { await advance(1_000); elapsed += 1_000; if (elapsed > 180_000) break; }

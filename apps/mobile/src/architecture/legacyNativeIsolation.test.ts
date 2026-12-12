@@ -218,7 +218,7 @@ describe('RN architecture isolation invariants', () => {
     expect(source('src/gateway/olderHistoryLoading.ts')).not.toContain(".visible, 'older', ownsRequest");
     expect(latest).toContain('return published');
     expect(completion).toContain('hasRenderedAssistantFinalForRun');
-    expect(completion).toContain("message.role === 'user' && message.runId === runId");
+    expect(completion).toContain("message.runId ? message.runId === runId : message.idempotencyKey === `${runId}:user`");
     expect(runMonitor).toContain('latest && hasRenderedAssistantFinalForRun(latest, acceptedRunId)');
     // This boundary checks the shared authority, not the loop variable name.
     // Recovery lifetime tests exercise independent run settlement behavior.
@@ -229,15 +229,20 @@ describe('RN architecture isolation invariants', () => {
     const history = source('src/gateway/useGatewayHistory.ts');
     const workspace = source('src/gateway/useGatewayWorkspace.ts');
     const submission = source('src/gateway/useGatewaySubmission.ts');
+    const lifecycle = source('src/gateway/useGatewayLifecycleSubscription.ts');
     expect(history).toContain('sessionOwnsVisiblePublication(sessionKey, selectedRef.current, activeSessionKey.current)');
     expect(workspace).not.toMatch(/\bsetMessages\s*\(/);
+    expect(lifecycle).not.toMatch(/\bsetMessages\s*\(/);
     expect(submission).not.toMatch(/\bsetMessages\s*\(/);
-    expect(workspace).toContain('updateSessionMessages(publicationSessionKey');
-    expect(workspace).toContain('approvalReconciliationCandidates(messagesRef.current, sessionKey)');
-    expect(workspace).toContain('approvalReconciliationAction(pending, sessionKey, reconciliationCandidates, reconciliationNow)');
+    expect(lifecycle).toContain('updateSessionMessages(publicationSessionKey');
+    const approvals = source('src/gateway/useGatewayPendingApprovals.ts');
+    expect(approvals).toContain('approvalReconciliationCandidates(messagesRef.current, sessionKey)');
+    expect(approvals).toContain('approvalReconciliationAction(pending, sessionKey, reconciliationCandidates, reconciliationNow)');
+    expect(approvals).not.toContain('updateSessionMessages(sessionKey, reconciliation.messages)');
     expect(workspace).not.toContain('updateSessionMessages(sessionKey, reconciliation.messages)');
-    expect(workspace).toContain('bindRunLifecycleSignal(observedLifecycle');
-    expect(workspace).toContain('projectRegisteredGatewayEvent(frame, projectsRef.current)');
+    expect(approvals).not.toMatch(/\bsetMessages\s*\(/);
+    expect(lifecycle).toContain('bindRunLifecycleSignal(observedLifecycle');
+    expect(lifecycle).toContain('projectRegisteredGatewayEvent(frame, projectsRef.current)');
     expect(submission).toContain('updateSessionMessages(sessionKey');
   });
 
@@ -275,8 +280,9 @@ describe('RN architecture isolation invariants', () => {
   });
 
   it('does not decode persistence from the Gateway event path', () => {
-    const workspace = source('src/gateway/useGatewayWorkspace.ts');
-    const eventPath = workspace.slice(workspace.indexOf('client.onEvent ='), workspace.indexOf("const appStateSubscription = AppState.addEventListener"));
+    const lifecycle = source('src/gateway/useGatewayLifecycleSubscription.ts');
+    const eventPath = lifecycle.slice(lifecycle.indexOf('client.onEvent ='), lifecycle.indexOf("const appStateSubscription = AppState.addEventListener"));
+    expect(eventPath).toContain('projectRegisteredGatewayEvent(frame');
     expect(eventPath).not.toMatch(/loadValue|loadTranscriptCache|SQLite|JSON\.parse/);
     expect(source('src/gateway/historyWindow.ts')).toContain('MAX_VISIBLE_HISTORY_ROWS = 480');
   });

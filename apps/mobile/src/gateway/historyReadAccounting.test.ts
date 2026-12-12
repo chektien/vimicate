@@ -77,6 +77,21 @@ describe('history read accounting on the Gateway transport', () => {
     client.disconnect();
   });
 
+  it('sends tool-result previews and delta cursors on discovery reads only, and counts delta probes separately', async () => {
+    const { client, socket } = connectedClient();
+    ScriptedSocket.reply = () => ({ payload: { sessionKey: 'k', messages: [] } });
+    await client.discoveryHistory('k', { limit: 80, offset: 0, toolResultMaxChars: 256 });
+    await client.discoveryHistory('k', { cursor: 'opaque' });
+    for (const origin of ['latest', 'runCompletion', 'finalRecovery', 'olderPaging', 'newerPaging', 'manual', 'discovery'] as const) await client.history('k', 80, 0, origin);
+    expect(socket.sent.map(frame => frame.params)).toEqual([
+      { sessionKey: 'k', limit: 80, offset: 0, toolResultMaxChars: 256 }, { sessionKey: 'k', cursor: 'opaque' },
+      ...Array.from({ length: 7 }, () => ({ sessionKey: 'k', limit: 80, offset: 0 })),
+    ]);
+    expect(counts(row('discovery'))).toEqual({ sent: 2, ok: 2, error: 0, timeout: 0, dropped: 0, late: 0 });
+    expect(counts(row('discoveryDelta'))).toEqual({ sent: 1, ok: 1, error: 0, timeout: 0, dropped: 0, late: 0 });
+    client.disconnect();
+  });
+
   it('sizes a frame without reading its characters', () => {
     const unread = () => { throw new Error('read a character of a history frame'); };
     const frame = { length: 218_000, search: unread, charCodeAt: unread, codePointAt: unread, [Symbol.iterator]: unread } as unknown as string;

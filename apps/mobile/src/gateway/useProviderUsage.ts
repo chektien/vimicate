@@ -5,6 +5,7 @@ import { useActiveInterval } from '../lifecycle/useActiveInterval';
 import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import type { GatewayProfile } from './setupCode';
 import { USAGE_FOLLOW_UP_BUDGET, usageFollowUpDelay } from './providerUsageFreshness';
+import { antigravityFollowUpDelay } from './antigravityUsage';
 import { sessionAgentId } from './billingAccount';
 import { mergeSessionPins, readSessionBilling, type SessionPins } from './sessionBilling';
 
@@ -64,7 +65,9 @@ export function useProviderUsage(client: OpenClawClient, profile: GatewayProfile
       void readPinRef.current?.(selectedKeyRef.current);
       // `updatedAt` is Gateway time; compare it on the device clock.
       const updatedAt = typeof result.payload.updatedAt === 'number' ? result.payload.updatedAt - (Number.isFinite(result.clockOffsetMs) ? result.clockOffsetMs : 0) : result.payload.updatedAt;
-      const delay = usageFollowUpDelay({ updatedAt, requestedAt, requiredAt: followUp.current.requiredAt, now: receivedAt });
+      const delays = [usageFollowUpDelay({ updatedAt, requestedAt, requiredAt: followUp.current.requiredAt, now: receivedAt }),
+        antigravityFollowUpDelay({ observedAt: result.antigravityObservedAt, requiredAt: followUp.current.requiredAt, now: receivedAt })].filter((value): value is number => value !== null);
+      const delay = delays.length ? Math.min(...delays) : null;
       if (delay === null || followUp.current.remaining <= 0) return;
       followUp.current.remaining -= 1;
       // Admit the follow-up only while this read still owns the account, scene and socket.

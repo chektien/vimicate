@@ -20,7 +20,7 @@ import {
 } from './terminalPublicationStressFixture';
 import { acceptedPromptWindowStressFixture } from './acceptedPromptWindowStressFixture';
 import { SIMULATOR_TRANSCRIPT_FIXTURE_MODE, simulatorTranscriptFixtureMessages } from './simulatorTranscriptFixtures';
-import { QUESTION_PROMPT_FIXTURE_MODE, questionPromptFixtureMessages } from './questionPromptFixture';
+import { isQuestionFixtureMode, questionFixtureMessages } from './questionPromptFixture';
 
 export type VimicateUIFixtureMode =
   | 'qa-transcript-v1'
@@ -100,7 +100,7 @@ export function fixtureMessagesForMode(
 ): WorkspaceMessage[] | undefined {
   if (fixtureMode === SIMULATOR_WORKSPACE_MEDIA_FIXTURE_MODE) return simulatorWorkspaceMediaMessages(streamTick);
   if (fixtureMode === SIMULATOR_TRANSCRIPT_FIXTURE_MODE) return simulatorTranscriptFixtureMessages();
-  if (fixtureMode === QUESTION_PROMPT_FIXTURE_MODE) return questionPromptFixtureMessages();
+  if (isQuestionFixtureMode(fixtureMode)) return questionFixtureMessages(fixtureMode);
   if (fixtureMode === 'image-stream-limits') return imageStreamFixture();
   if (fixtureMode === 'late-final-replay') return lateFinalReplayFixture();
   if (fixtureMode === 'canonical-first-live') return lateFinalReplayFixture('canonical-first');

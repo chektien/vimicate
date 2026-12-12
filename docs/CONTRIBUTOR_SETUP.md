@@ -10,6 +10,7 @@ account or Expo account. It leaves an existing Gateway installation alone.
 - [Pair and check a complete interaction](#pair-and-check-a-complete-interaction)
 - [Run it again](#run-it-again)
 - [Use a physical iPad or iPhone](#use-a-physical-ipad-or-iphone)
+- [Optional Antigravity CLI models (ACP)](#optional-antigravity-cli-models-acp)
 - [Update OpenClaw](#update-openclaw)
 - [Troubleshooting](#troubleshooting)
 - [Optional Release simulator build](#optional-release-simulator-build)
@@ -196,6 +197,92 @@ endpoint. The loopback recipe above is for a simulator on the same Mac.
 Contributor builds do not receive the maintainer's OTA updates. To use your
 own OTA workflow, configure your own Expo update project and install a native
 build compatible with it. Native module changes always require a new build.
+
+## Optional Antigravity CLI models (ACP)
+
+Vimicate supports Antigravity CLI sessions exposed through OpenClaw's built-in
+`acpx` backend. The app renders ACP threads, preserves split assistant text,
+opens `#Lstart-Lend` file links at their start line, and shows Antigravity
+quota in the status bar through the `vimicate.antigravity.usage` method inside
+the included `vimicate-history-family` plugin.
+
+### Prerequisites
+
+1. Install an OpenClaw version that ships the built-in `acpx` plugin and is
+   supported by `host/openclaw` (for example, `openclaw@2026.12.7`).
+2. Install the Antigravity CLI (`agy`) on the Gateway host and sign in locally.
+   Run `agy usage --json` to confirm it returns quota data. The included
+   Vimicate plugin looks for `agy` at `/opt/homebrew/bin/agy` or
+   `/usr/local/bin/agy`.
+
+### Enable ACP and Antigravity in OpenClaw
+
+Add `acpx` alongside `vimicate-history-family` in your Gateway configuration
+and point the `antigravity` agent at `agy acp`. Wrapping `agy` with the
+included `host/openclaw/acp-file-link-proxy.mjs` helper is recommended because
+Antigravity emits `file:///` Markdown citations that OpenClaw's media parser
+otherwise strips into file attachment errors. The proxy rewrites only those
+Markdown link targets to plain local paths so Vimicate opens them inline.
+
+Save a sanitized patch fragment outside the repository, replacing the
+placeholder paths with your local Node, Vimicate checkout, `agy` binary, and
+allowed workspace directories.
+
+```json
+{
+  "acp": {
+    "enabled": true,
+    "backend": "acpx"
+  },
+  "plugins": {
+    "allow": [
+      "vimicate-history-family",
+      "acpx"
+    ],
+    "entries": {
+      "acpx": {
+        "enabled": true,
+        "config": {
+          "nativeAgents": {
+            "antigravity": true
+          },
+          "permissionMode": "approve-reads",
+          "agents": {
+            "antigravity": {
+              "command": "/path/to/node",
+              "args": [
+                "/path/to/vimicate/host/openclaw/acp-file-link-proxy.mjs",
+                "--",
+                "/path/to/agy",
+                "acp",
+                "--add-dir",
+                "/path/to/your/repos"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Use `"permissionMode": "approve-reads"` as a safe starting default. Switch to
+`"approve-all"` or pass non-interactive agent flags only when you trust the
+configured workspace boundaries.
+
+Preview and apply the fragment with `openclaw config patch`, then restart the
+Gateway.
+
+```sh
+node "$CONTRIBUTOR_OPENCLAW_BIN" config patch --file /path/to/antigravity-fragment.json --dry-run
+node "$CONTRIBUTOR_OPENCLAW_BIN" config patch --file /path/to/antigravity-fragment.json
+```
+
+In Vimicate, run `:model` inside a thread, choose an `acp-antigravity/...`
+model from the completion menu, and send a short prompt. Once `agy` is
+installed and the Vimicate plugin is loaded, the status bar displays
+Antigravity quota automatically on `acp-antigravity` threads.
 
 ## Update OpenClaw
 

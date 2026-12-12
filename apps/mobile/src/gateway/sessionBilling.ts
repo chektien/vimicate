@@ -1,8 +1,10 @@
-import { billingLabelsFor, profileLabel } from './billingAccount';
+import { accountKey, billingLabelsFor, profileLabel, sessionAgentId } from './billingAccount';
 import { normalizedProvider } from './providerQuota';
 
-/** A thread's explicitly pinned billing account, as a reader-facing label. */
-export type SessionPin = { provider: string; label: string };
+/** A thread's explicitly pinned billing account: a reader-facing label for display
+ * and a private identity key (`accountKey`, scoped to the thread's agent) for
+ * matching. Never the raw profile id. */
+export type SessionPin = { provider: string; label: string; key: string };
 /** Per requested session: its generation with a user pin or `null` for no user
  * pin (the configured order applies), or `'unknown'` (hidden, missing, replaced,
  * malformed or contradictory). */
@@ -38,21 +40,21 @@ export async function readSessionBilling(request: (method: string, params?: Reco
     // Contradictory duplicate rows for one session leave it unknown.
     if (seen.has(row.sessionKey)) { read[row.sessionKey] = 'unknown'; continue; }
     seen.add(row.sessionKey);
-    const parsed = parseRow(row, names);
+    const parsed = parseRow(row, row.sessionKey, names);
     if (parsed) read[row.sessionKey] = parsed;
   }
   return read;
 }
 
 /** One visible session's row: a generation plus a user pin or none; anything malformed is unknown. */
-function parseRow(row: Record<string, unknown>, names: ReadonlyMap<string, string>) {
+function parseRow(row: Record<string, unknown>, sessionKey: string, names: ReadonlyMap<string, string>) {
   const entry = parseSessionBillingProfile(row);
   if (!entry) return undefined;
   const { sessionId, profileId } = entry;
   if (!profileId) return { sessionId, pin: null };
   const separator = profileId.indexOf(':');
   const provider = separator > 0 ? normalizedProvider(profileId.slice(0, separator)) : '';
-  return provider ? { sessionId, pin: { provider, label: profileLabel(profileId, provider, names) } } : undefined;
+  return provider ? { sessionId, pin: { provider, label: profileLabel(profileId, provider, names), key: accountKey(profileId, sessionAgentId(sessionKey)) } } : undefined;
 }
 
 /** Raw profile identities are for command verification only, not display state. */

@@ -24,6 +24,7 @@ if (process.env.VIMICATE_RUN_TRUTH_ACCEPTANCE_CHILD !== '1') {
   test('captured reader observes the native steering backend, not a duplicate module-local registry',
     { skip: !target }, async t => {
       const metadata = JSON.parse(await fs.readFile(path.join(target, 'package.json')));
+      if (['2026.12.3', '2026.12.4', '2026.12.5'].includes(metadata.version)) return t.skip('12.3, 12.4 and 12.5 have no native run registry here; runtime-20261203-acceptance, runtime-20261204-acceptance, runtime-20261205-acceptance and the isolated Gateway accept them');
       if (!fixtures[metadata.version]) return t.skip('no run-truth fixture for this runtime');
       const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-run-truth-')));
       t.after(() => fs.rm(root, { recursive: true, force: true }));

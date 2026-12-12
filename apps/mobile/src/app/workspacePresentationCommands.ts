@@ -10,6 +10,8 @@ export type WorkspacePresentationCommandContext = {
   reloadProjects: () => void;
   showShortcuts: () => void;
   applyThreadSortCommand: (argumentsInput: string) => string;
+  /** Live Voice's `:voice` commands; true when the input was one. */
+  runVoiceCommand?: (input: string) => boolean;
 };
 
 /** Local colon commands the shell owns; never sent to the Gateway as text. */
@@ -23,6 +25,7 @@ export function runWorkspacePresentationCommand(input: string, context: Workspac
   if (name === ':reload-projects') { if (argumentsList.length) context.setStatus('usage: :reload-projects'); else context.reloadProjects(); return true; }
   if (name === ':files') { if (argumentsList.length) context.setStatus('usage: :files'); else context.openProjectFiles(); return true; }
   if ([':help', ':h', ':shortcuts'].includes(name)) { if (argumentsList.length) context.setStatus('usage: :help'); else context.showShortcuts(); return true; }
+  if (name === ':voice') return context.runVoiceCommand?.(input) ?? false;
   if (name !== ':thread-sort') return false;
   context.setStatus(context.applyThreadSortCommand(argumentsList.join(' ')));
   return true;

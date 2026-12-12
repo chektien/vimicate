@@ -230,3 +230,31 @@ test('warm-up starts each census port once, concurrently, without blocking a cen
   // The stalled entry probe does not hold the census back.
   assert.deepEqual(Object.keys(await owner.readCurrentGenerations(['main'], undefined, performance.now() + 1000)), [key]);
 });
+
+// 12.3 stores transcript account provenance on the entry as the private `cliHistoryBoundary`, beside the CLI
+// session bindings. Generations, the census and billing read named fields only, so every boundary state,
+// including one naming another generation, leaves the result unchanged and is never echoed.
+test('entries carrying a CLI history boundary read like any other and never echo it', async () => {
+  const { createSessionBillingReader } = await import('./session-billing.mjs');
+  const fingerprint = 'c1'.repeat(32);
+  const boundaries = [{ version: 1, sessionId: id, state: 'known', authFingerprint: fingerprint },
+    { version: 1, sessionId: id, state: 'unknown' }, { version: 1, sessionId: id, state: 'mixed' },
+    { version: 1, sessionId: fresh, state: 'known', authFingerprint: fingerprint }];
+  const base = { sessionId: id, sessionStartedAt: 100, lifecycleRevision: 'life', authProfileOverride: 'anthropic:beta', authProfileOverrideSource: 'user' };
+  const read = async entry => {
+    const sync = fixture({ current: () => entry, list: () => [{ sessionKey: key, entry }] }).owner;
+    const worker = asyncFixture({ listAsync: async () => [{ sessionKey: key, entry }], currentAsync: async () => entry }).owner;
+    let billed;
+    await createSessionBillingReader({ describe: async ({ params, respond }) => respond(true, { session: { key: params.key, sessionId: id } }),
+      getSessionEntry: async () => entry })({ params: { routes: [key] }, respond: (...reply) => { billed = reply; } });
+    return { current: sync.readCurrent(key), census: await sync.readCurrentGenerations(['main']), worker: await worker.readCurrentGenerations(['main']), billed };
+  };
+  const plain = await read(base);
+  assert.deepEqual(plain.billed[1].sessions, [{ sessionKey: key, found: true, sessionId: id, authProfileId: 'anthropic:beta', authProfileSource: 'user' }]);
+  for (const cliHistoryBoundary of boundaries) {
+    const carried = await read({ ...base, cliHistoryBoundary, cliSessionBindings: { 'claude-cli': { sessionId: 'cli-1', authFingerprint: fingerprint } },
+      cliSessionIds: { 'claude-cli': 'cli-1' }, claudeCliSessionId: 'cli-1' });
+    assert.deepEqual(carried, plain, cliHistoryBoundary.state);
+    assert.doesNotMatch(JSON.stringify(carried), new RegExp(`${fingerprint}|cliHistoryBoundary|cli-1`, 'u'));
+  }
+});

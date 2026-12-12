@@ -1,14 +1,23 @@
 import { sessionStatusSupplement } from './sessionStatusTruth';
+import { agentRuntimeLabel, isAcpBackendRuntime, sessionModelIdentity } from '../workspace/acpSessionIdentity';
 
 export function sessionStatusText(payload: Record<string, unknown>, fallbackKey: string) {
-  const session = record(payload.session); const runtime = record(session.agentRuntime);
+  const session = record(payload.session);
+  const key = text(session.key) || fallbackKey;
   const label = text(session.label) || text(session.displayName) || fallbackKey;
-  const tokens = number(session.totalTokens); const context = number(session.contextTokens); const cost = number(session.estimatedCostUsd);
+  // An ACP child's projected model is its parent's; only the row's own ACP facts are shown.
+  const identity = sessionModelIdentity(key, session, {});
+  const acp = isAcpBackendRuntime(identity.agentRuntime);
+  const model = [identity.modelProvider, identity.model].filter(Boolean).join('/') || (acp ? 'not reported by the Gateway' : 'default');
+  const thinking = identity.thinkingLevel || (acp ? '' : text(session.thinkingDefault)) || 'default';
+  const tokens = number(session.totalTokens);
+  const context = identity.contextTokens ?? 0;
+  const cost = number(session.estimatedCostUsd);
   return [
     `:status — ${label}`,
-    `session ${text(session.key) || fallbackKey}`,
-    `state ${text(session.status) || 'idle'}  model ${[text(session.modelProvider), text(session.model)].filter(Boolean).join('/') || 'default'}  runtime ${text(runtime.id) || 'default'}`,
-    `thinking ${text(session.thinkingLevel) || text(session.thinkingDefault) || 'default'}  fast ${session.effectiveFastMode === true ? 'on' : 'off'}`,
+    `session ${key}`,
+    `state ${text(session.status) || 'idle'}  model ${model}  runtime ${agentRuntimeLabel(identity) || 'default'}`,
+    `thinking ${thinking}  fast ${session.effectiveFastMode === true ? 'on' : 'off'}`,
     `tokens ${tokens || 0}${context ? ` / ${context}` : ''}${cost ? `  cost $${cost.toFixed(4)}` : ''}`,
     ...sessionStatusSupplement(payload),
   ].join('\n');
@@ -18,7 +27,8 @@ export function commandListText(commands: { name: string; description: string }[
   return commands.length ? commands.map((command) => `:${command.name}${command.description ? `  ${command.description}` : ''}`).join('\n') : 'No OpenClaw commands are currently advertised.';
 }
 
-export function workspaceContextText(project: { name: string; id: string; path: string; group?: string; sessionKey: string; sessionId?: string; parentSessionKey?: string; modelProvider?: string; model?: string }, gatewayStatus: string, activeRun: boolean, commandCount: number) {
+export function workspaceContextText(project: { name: string; id: string; path: string; group?: string; sessionKey: string; sessionId?: string; parentSessionKey?: string; modelProvider?: string; model?: string; agentRuntime?: string }, gatewayStatus: string, activeRun: boolean, commandCount: number) {
+  const unreported = isAcpBackendRuntime(project.agentRuntime) ? 'not reported (ACP)' : 'default';
   return [
     ':context',
     `workspace=${project.name} id=${project.id} group=${project.group || 'none'}`,
@@ -26,7 +36,7 @@ export function workspaceContextText(project: { name: string; id: string; path: 
     `session=${project.sessionKey}`,
     `currentSessionID=${project.sessionId || 'unknown'} parentSessionKey=${project.parentSessionKey || 'none'}`,
     `gateway=${gatewayStatus} run=${activeRun ? 'active' : 'idle'}`,
-    `model=${[project.modelProvider, project.model].filter(Boolean).join('/') || 'default'}`,
+    `model=${[project.modelProvider, project.model].filter(Boolean).join('/') || unreported}`,
     `commands=${commandCount}`,
   ].join('\n');
 }

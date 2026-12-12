@@ -15,7 +15,9 @@ export class AsyncQuestionOwner {
   private facts = new Map<string, Fact>();
   private history = new Map<string, AsyncQuestionHistoryEntry>();
   revision = 0; epoch = 0;
-  clear() { this.facts.clear(); this.history.clear(); this.revision++; this.epoch++; }
+  /** Moves when a fact may go without its transcript changing (clear or eviction), so discovery's delta cursors are dropped. */
+  factGeneration = 0;
+  clear() { this.facts.clear(); this.history.clear(); this.revision++; this.epoch++; this.factGeneration++; }
   observe(messages: WorkspaceMessage[]) {
     for (const entry of asyncQuestionHistory(messages)) {
       const record = asyncQuestionRecord(entry.question, entry.message.sessionKey!, entry.message.runId);
@@ -24,8 +26,12 @@ export class AsyncQuestionOwner {
       if (!fact) {
         if (this.facts.size >= LIMIT) {
           const disposable = [...this.facts.values()].find(f => !f.delivery || f.delivery.state === 'confirmed');
-          if (!disposable) continue;
-          this.facts.delete(disposable.id); this.history.delete(disposable.id);
+          // A dropped question also moves the generation, so no delta cursor hides it from the next read.
+          if (!disposable) {
+            this.factGeneration++;
+            continue;
+          }
+          this.facts.delete(disposable.id); this.history.delete(disposable.id); this.factGeneration++;
         }
         fact = { ...(entry.message.transcriptSessionId ? { generation: entry.message.transcriptSessionId } : {}), id: record.id, signature, draft: { ...emptyQuestionDraft(), selected: Object.fromEntries(record.questions.map(q => [q.questionId, q.options.slice(0, 1).map(o => o.label)])) } };
         this.facts.set(record.id, fact); this.revision++;

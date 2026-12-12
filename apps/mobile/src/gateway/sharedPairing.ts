@@ -2,11 +2,10 @@ import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { getSharedKeychainItem, setSharedKeychainItem } from '../../modules/vimicate-shared-keychain';
 import type { GatewayProfile } from './setupCode';
-import { profileFromSharedRecords } from './sharedPairingRecords';
+import { profileFromSharedRecords, type StoredCredential } from './sharedPairingRecords';
 
 const DETACHED_KEY = 'org.vimicate.rn.dev.shared-pairing-detached.v1';
 
-type StoredCredential = { kind: string; token: string; scopes?: string[]; authorityGeneration?: string };
 type StoredEndpoint = { host: string; port: number; useTLS: boolean; path?: string; sessionKey: string };
 
 export async function loadSharedGatewayProfile(): Promise<GatewayProfile | null> {
@@ -19,10 +18,17 @@ export async function loadSharedGatewayProfile(): Promise<GatewayProfile | null>
   return profileFromSharedRecords(credentialJSON, endpointJSON);
 }
 
-export async function saveSharedPairedProfile(profile: GatewayProfile, token: string, scopes: string[]) {
+/**
+ * Writes the paired token to the shared pairing. It always overwrites: callers run only when
+ * OpenClaw has just issued or accepted this token, so it is current, and the device clock that
+ * stamps `issuedAt` can step backwards, so a stored stamp never outranks it.
+ */
+export async function saveSharedPairedProfile(profile: GatewayProfile, token: string, scopes: string[]): Promise<void> {
   const current = await getSharedKeychainItem('credential');
   let generation = Crypto.randomUUID();
-  try { generation = (JSON.parse(current ?? '{}') as StoredCredential).authorityGeneration || generation; } catch { /* use new generation */ }
+  let stored: StoredCredential | null = null;
+  try { stored = JSON.parse(current ?? 'null') as StoredCredential | null; } catch { /* replace an unreadable record */ }
+  if (stored?.authorityGeneration) generation = stored.authorityGeneration;
   const url = new URL(profile.endpoint);
   const endpoint: StoredEndpoint = {
     host: url.hostname,
@@ -32,6 +38,7 @@ export async function saveSharedPairedProfile(profile: GatewayProfile, token: st
     sessionKey: profile.sessionKey || 'agent:main:direct:vimicate-ios',
   };
   const credential: StoredCredential = { kind: 'pairedDeviceToken', token, scopes, authorityGeneration: generation };
+  if (typeof profile.tokenIssuedAt === 'number') credential.issuedAt = profile.tokenIssuedAt;
   await Promise.all([
     setSharedKeychainItem('credential', JSON.stringify(credential)),
     setSharedKeychainItem('endpoint', JSON.stringify(endpoint)),

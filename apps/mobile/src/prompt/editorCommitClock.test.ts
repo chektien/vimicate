@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EditorCommitClock } from './editorCommitClock';
-import { createPromptState } from './vimPromptCore';
+import { createPromptState, enterPromptInsertMode, handlePromptKey } from './vimPromptCore';
 
 describe('controlled editor commit clock', () => {
   it('changes revision and scope when an identical prompt belongs to another session', () => {
@@ -30,6 +30,17 @@ describe('controlled editor commit clock', () => {
     const initial = createPromptState('draft');
     expect(clock.commit({ ...initial, authority: 4 }).revision).toBe(1);
     expect(clock.commit({ ...initial, authority: 5 }).revision).toBe(2);
+  });
+
+  it('acknowledges Escape when React commits only the reentry to Insert', () => {
+    const clock = new EditorCommitClock();
+    const insert = enterPromptInsertMode(createPromptState('affiliation'));
+    const before = clock.commit(insert);
+    const exited = handlePromptKey(insert, { key: 'escape' }).state;
+    const reentered = handlePromptKey(exited, { key: 'a' }).state;
+    expect(clock.commit(reentered)).toEqual({
+      ...before, revision: before.revision + 1, insertExitRevision: before.insertExitRevision + 1,
+    });
   });
 
   it('serializes a large unchanged prompt only once across unrelated parent renders', () => {

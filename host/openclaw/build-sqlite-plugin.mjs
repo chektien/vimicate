@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SQLITE_HISTORY_RUNTIME, SQLITE_HISTORY_SUPPORTED_RUNTIMES } from './sqlite-history-runtime.mjs';
 import { PLUGIN_PAYLOAD_FILES, writeArtifactIntegrity } from './plugin-artifact-integrity.mjs';
+import { VIMICATE_CONFIG_SCHEMA, VIMICATE_PLUGIN_INDEX } from './openclaw-plugin-admission.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 export const sqlitePluginManifest = {
@@ -12,13 +13,12 @@ export const sqlitePluginManifest = {
   activation: { onStartup: true },
   // 11.5+ run truth composes sessions.describe as the current client (#175837).
   contracts: { gatewayMethodDispatch: ['authenticated-request'] },
-  configSchema: { type: 'object', additionalProperties: false,
-    required: ['packageRoot', 'stateDir', 'vimicateDir', 'manifestPath', 'secretPath'],
-    properties: Object.fromEntries(['packageRoot', 'stateDir', 'vimicateDir', 'manifestPath', 'secretPath']
-      .map(name => [name, { type: 'string', minLength: 1 }])) },
+  // The update checker validates an entry's config against this same schema and the plugin's guard.
+  configSchema: VIMICATE_CONFIG_SCHEMA,
 };
 const notices = ['LICENSE', 'THIRD_PARTY_NOTICES.md'];
 const files = PLUGIN_PAYLOAD_FILES.filter(name => !['index.mjs', 'package.json', 'openclaw.plugin.json', ...notices].includes(name));
+const auditedRuntimes = SQLITE_HISTORY_SUPPORTED_RUNTIMES;
 
 /** Build an explicit, new artifact directory. Installation/activation belongs
  * to OpenClaw's plugin installer; this does not modify a running package. */
@@ -52,11 +52,8 @@ export async function buildSqlitePlugin(destination) {
   const generated = {
     'openclaw.plugin.json': JSON.stringify(sqlitePluginManifest, null, 2) + '\n',
     'package.json': JSON.stringify({ name: '@vimicate/openclaw-integration', version: '2.1.3-files-preview.1', license: 'MIT',
-      private: true, type: 'module', vimicate: { auditedRuntimes: SQLITE_HISTORY_SUPPORTED_RUNTIMES }, openclaw: { extensions: ['./index.mjs'] } }, null, 2) + '\n',
-    'index.mjs': `import { registerVimicateSqliteGateway } from './sqlite-gateway-plugin.mjs';
-export default { id: 'vimicate-history-family', name: 'Vimicate integration',
-  register(api) { registerVimicateSqliteGateway(api, api.pluginConfig); } };
-`,
+      private: true, type: 'module', vimicate: { auditedRuntimes }, openclaw: { extensions: ['./index.mjs'] } }, null, 2) + '\n',
+    'index.mjs': VIMICATE_PLUGIN_INDEX,
   };
   for (const [name, bytes] of Object.entries(generated)) {
     await fs.writeFile(path.join(destination, name), bytes, { flag: 'wx', mode: 0o600 });

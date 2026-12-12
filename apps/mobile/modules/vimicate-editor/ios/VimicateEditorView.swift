@@ -47,6 +47,7 @@ private final class VimicateKeyRepeat {
 private struct ControlledEditorState: Decodable {
   let revision: Int
   let authority: Int
+  let insertExitRevision: Int?
   let text: String
   let mode: String
   let selectionStart: Int
@@ -64,7 +65,8 @@ private struct ControlledNavigationCommand: Decodable {
 }
 
 private final class HardwareKeyboardTextView: UITextView, UITextPasteDelegate {
-  var vimMode = "insert" { didSet { updateCursor() } }
+  var vimMode = "insert" { didSet { insertExitPending = false; updateCursor() } }
+  var insertExitPending = false
   var cursorVisible = true { didSet { updateCursor() } }
   var captureAllKeys = false
   var routePastedTextExternally = false
@@ -353,10 +355,9 @@ private final class HardwareKeyboardTextView: UITextView, UITextPasteDelegate {
 
   private func prepareImmediateModeTransition(key: String, control: Bool) {
     guard key == "escape" || (control && key == "[") else { return }
-    // React state arrives on a later bridge turn. Switch the native routing
-    // authority now so a fast Escape+Enter cannot leak Enter into UITextView
-    // as a newline before the controlled Normal-mode commit returns.
+    let pending = insertExitPending || (vimMode == "insert" && !captureAllKeys)
     vimMode = "normal"
+    insertExitPending = pending
   }
 
   private func emitHardwareKey(_ key: String, shift: Bool, control: Bool, option: Bool, command: Bool, isRepeat: Bool) {
@@ -469,6 +470,7 @@ final class VimicateEditorView: ExpoView, UITextViewDelegate {
   private var appliedStateRevision = -1
   private var appliedEditorScope = ""
   private var appliedTextAuthority = 0
+  private var appliedInsertExitRevision: Int?
   private var appliedNavigationCommandRevision = 0
   private var requestedFocus = false
   private lazy var previewFocusRecovery = VimicatePreviewFocusRecovery(owner: editor) { [weak self] in self?.requestedFocus == true }
@@ -681,6 +683,8 @@ final class VimicateEditorView: ExpoView, UITextViewDelegate {
 
     let forceText = state.authority != appliedTextAuthority
     if forceText { appliedTextAuthority = state.authority }
+    if !forceText, !scopeChanged, state.mode == "insert", editor.insertExitPending,
+       state.insertExitRevision == appliedInsertExitRevision { return }
     if !forceText, !scopeChanged,
        editor.vimMode == "insert",
        state.mode == "insert",
@@ -714,6 +718,7 @@ final class VimicateEditorView: ExpoView, UITextViewDelegate {
     // edits/history, so those ranges must never survive a replacement or scope
     // handoff (including equal-text threads). Ordinary native echoes keep undo.
     if textChanged || scopeChanged || forceText { editor.undoManager?.removeAllActions() }
+    appliedInsertExitRevision = state.insertExitRevision
     editor.vimMode = state.mode
     let nativeTouchOwnsSelection = CACurrentMediaTime() <= touchSelectionDeadline && state.mode == "insert"
     if !nativeTouchOwnsSelection, editor.selectedRange != range { editor.selectedRange = range }

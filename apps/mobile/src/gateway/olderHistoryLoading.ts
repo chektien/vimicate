@@ -93,7 +93,9 @@ export function createOlderHistoryAction(owner: Context) {
       if (batch.problem) {
         const problem = settled ? EARLIER_HISTORY_NOT_FOUND : batch.problem instanceof Error ? batch.problem.message : 'older history failed';
         historyFailure.current = 'older';
-        if (!cursor.current?.hasMore && archive.current) archive.current = { ...archive.current, blocked: problem };
+        // The batch cursor is the one just published. React may not have
+        // applied that publication yet, so `cursor.current` can still be older.
+        if (!batch.cursor?.hasMore && archive.current) archive.current = { ...archive.current, blocked: problem };
         setHistoryProblem(problem);
         onDetail(problem);
       } else if (!hasCurrentPage) onDetail(batch.older.length

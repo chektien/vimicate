@@ -1,4 +1,5 @@
 import { queuedInputRows } from './historyQueuedInputRows';
+import { contentText, omittedAttachments, omittedField } from './contentText';
 import { compatibleQuestionGeneration, normalizedSubmissionIdentity } from '../questions/asyncQuestionReplyIdentity';
 import { isReasoningContent } from './reasoningContent';
 import { isSessionNotice, projectSessionNotice, foldedSessionNoticeMirrors } from './sessionNoticeProjection';
@@ -13,7 +14,7 @@ import { displayedCommandTextFromWire } from '../gateway/gatewayCommands';
 import { projectAssistantProtocolContent } from '../gateway/assistantProtocolProjection';
 import { compactEmptyConversationBoundaries } from '../gateway/conversationBoundaries';
 import { historyMessageRecoveryDescriptor } from '../gateway/messageCompleteness';
-import { toolActivitiesFromContent, toolActivityFromContent, toolActivityPairedWithCall, toolCallActivityIndex, toolContentPartKind, toolResultEvidence, toolRowText, toolSkillEvidence } from '../tooling/toolActivity';
+import { toolActivitiesFromContent, toolActivityFromContent, toolActivityPairedWithCall, toolCallActivityIndex, toolResultEvidence, toolRowText, toolSkillEvidence } from '../tooling/toolActivity';
 import { conversationalToolProtocol } from '../tooling/embeddedToolProtocol';
 import { historyDisplayOrder } from './historyDisplayOrder';
 import { claudeOversizedRecordContent } from './claudeOversizedRecord';
@@ -49,7 +50,8 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
       && typeof fallback.itemId === 'string' && fallback.itemId.length > 0 && fallback.itemId.length <= 256 ? fallback.itemId : undefined;
     const declaredRole = runFailure ? 'error' : internalRole ?? (narrationItemId || isClaudeCliCommentary(raw) ? 'narration' : workspaceRole(stringAt(raw, ['role', 'kind', 'type'])));
     const content = claudeOversizedRecordContent(raw);
-    const extractedText = extractText(content);
+    const extractedText = contentText(content, declaredRole === 'assistant' || declaredRole === 'narration' ? 'inline' : 'lines');
+    const omitted = declaredRole === 'assistant' ? omittedAttachments(content) : [];
     const backgroundNotice = historyBackgroundNotice(raw, extractedText, sessionKey, transcriptSessionId);
     const compactionBoundary = isCompactionControlMessage(extractedText);
     const role = compactionBoundary ? 'boundary' : semanticWorkspaceRole(declaredRole, content);
@@ -84,7 +86,7 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
     const asyncAnswerText = role === 'user' && (asyncMetadata.asyncQuestionReplyToId || rowScopeCompatible && (knownSubmission || candidates.length === 1)) ? assistantContent.text : undefined;
     const projectedText = runFailure?.text ?? backgroundNotice ?? (asyncAnswerText ? privateQuestionText(asyncAnswerText) : raw.openclawAsyncDelivery ? asyncMetadata.asyncQuestionPrivate ? 'Private input · Answer elsewhere in OpenClaw.' : privateQuestionText(assistantContent.text) : assistantContent.text);
     const attachments = assistantContent.attachments;
-    const conversational = role !== 'tool' && Boolean(projectedText || attachments.length);
+    const conversational = role !== 'tool' && Boolean(projectedText || attachments.length || omitted.length);
     if (!conversational && !activities.length && !attachments.length) return [];
     const timestamp = timestampAt(raw, ['timestamp', 'createdAt']);
     const native = nativeTranscriptMetadata(raw);
@@ -98,7 +100,9 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
     // keys, and every further row derives a deterministic, stable identity.
     const pendingAcceptedAtMs = pendingAcceptance.get(raw as typeof pendingRows[number]);
     const inputAcceptedAtMs = pendingAcceptedAtMs ?? native.inputAcceptedAtMs;
-    const shared = { source: 'history' as const, ...(sessionKey ? { sessionKey } : {}), ...(transcriptSessionId ? { transcriptSessionId } : {}), ...(native.displayPosition ? { displayPosition: native.displayPosition } : {}), ...(native.cliProvenance ? { cliProvenance: native.cliProvenance } : {}), ...(native.cliEndTurn ? { cliEndTurn: true as const } : {}), ...(native.cliToolUse ? { cliToolUse: true as const } : {}), ...(timestamp ? { timestamp } : {}), ...(runId ? { runId } : {}) };
+    // All rows of one wire message share its native evidence.
+    const { id: _id, idempotencyKey: _key, runId: _run, inputAcceptedAtMs: _a, inputRecordedAtMs: recorded, deliveryProvenance: _d, ...nativeShared } = native;
+    const shared = { source: 'history' as const, ...(sessionKey ? { sessionKey } : {}), ...(transcriptSessionId ? { transcriptSessionId } : {}), ...nativeShared, ...(timestamp ? { timestamp } : {}), ...(runId ? { runId } : {}) };
     const published: Array<Pick<WorkspaceMessage, 'role' | 'text' | 'state' | 'tool'>> = [
       ...(conversational ? [{ role, text: projectedText, ...(runFailure ? { state: 'error' as const } : {}) }] : []),
       ...activities.map((activity) => ({
@@ -118,12 +122,14 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
       ...(index === 0 && runFailure ? { runFailure: 'before-reply' as const } : {}),
       ...(index === 0 && role === 'user' && pendingAcceptedAtMs !== undefined && runId && sessionKey && transcriptSessionId ? { inputQueueState: 'queued' as const, inputPendingId: id } : {}),
       ...(index === 0 && role === 'user' && inputAcceptedAtMs !== undefined ? { inputAcceptedAtMs } : {}),
+      ...(index === 0 && role === 'user' && recorded !== undefined ? { inputRecordedAtMs: recorded } : {}),
       ...(index === 0 && role === 'user' && pendingAcceptedAtMs !== undefined && runId ? { inputReceiptRunId: runId } : {}),
       ...(index === 0 ? asyncMetadata : {}), ...(index === 0 && asyncAnswerText ? { asyncQuestionAnswerText: asyncAnswerText } : {}),
       ...(index === 0 && native.deliveryProvenance ? { deliveryProvenance: native.deliveryProvenance } : {}),
       ...(index === 0 && narrationItemId ? { narrationItemId } : {}),
       ...(index === 0 && idempotencyKey ? { idempotencyKey } : {}),
       ...(index === 0 && attachments.length ? { attachments } : {}),
+      ...(index === 0 && omitted.length ? { omittedAttachments: omitted } : {}),
       ...(index === 0 && placeholder ? { stagedImagePlaceholder: true as const } : {}),
       ...(index === 0 && recovery ? { recovery } : {}),
     })).map((row, index) => index === 0 ? projectSessionNotice(projectExecutionNotice(row, raw), raw) : row);
@@ -150,30 +156,18 @@ function isCompactionControlMessage(value: string) {
 }
 
 
+/** Live and recovered assistant content, joined exactly as the history row is. */
 export function gatewayContentText(value: unknown): string {
-  return extractText(value);
+  return contentText(value, 'inline');
 }
+
+export { omittedField };
 
 export function gatewayAttachments(value: unknown, workspacePath = ''): WorkspaceAttachment[] {
   return extractAttachments(value, workspacePath);
 }
 
 function timestampAt(value: Record<string, unknown>, keys: string[]) { for (const key of keys) { const candidate = value[key]; if (typeof candidate === 'string') return candidate; if (typeof candidate === 'number' && Number.isFinite(candidate)) return String(candidate); } return ''; }
-function extractText(value: unknown): string {
-  if (typeof value === 'string') return withoutConsumedMediaMarkers(value);
-  if (Array.isArray(value)) return value.map((part) => {
-    if (!isRecord(part)) return extractText(part);
-    const type = stringAt(part, ['type']).toLowerCase();
-    // A tool part is machine evidence with its own transcript row. Nothing it
-    // carries belongs to the prose a reader scans for the answer.
-    if (toolContentPartKind(part) || isReasoningContent(part)) return '';
-    if (type.includes('image') || type.includes('media')) return '';
-    return extractText(part.text ?? part.content);
-  }).filter(Boolean).join('\n');
-  if (isRecord(value)) return isReasoningContent(value) ? '' : extractText(value.text ?? value.content ?? value.message ?? value.result ?? value.output);
-  return '';
-}
-
 function extractAttachments(value: unknown, workspacePath: string, scanText = true): WorkspaceAttachment[] {
   const extracted = extractAttachmentCandidates(value, workspacePath, scanText);
   const seen = new Set<string>();
@@ -246,13 +240,6 @@ function textMediaAttachments(text: string, workspacePath: string): WorkspaceAtt
     const uri = gatewayMediaURI(resolved); const filename = alt.trim() || filenameForMediaURI(clean) || 'image'; const mimeType = imageMimeType(clean);
     return [{ id: `media-${stableTextHash(`${uri}\u0000${filename}`)}`, filename, mimeType, uri }];
   });
-}
-
-function withoutConsumedMediaMarkers(text: string) {
-  const directives = mediaDirectiveLines(text);
-  if (!directives.size) return text;
-  return text.split('\n').flatMap((line, index) => !directives.has(index) ? [line]
-    : directives.get(index) ? [] : ['image unavailable']).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
 function gatewayMediaURI(source: string) {

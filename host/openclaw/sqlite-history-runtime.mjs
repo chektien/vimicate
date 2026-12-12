@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 
 export const SQLITE_HISTORY_RUNTIME = '2026.11.7';
 import { PROFILES } from './sqlite-history-profiles.mjs';
+import { verifyPinnedClosure } from './runtime-closure-november11.mjs';
 
 export const SQLITE_HISTORY_SUPPORTED_RUNTIMES = Object.freeze(Object.keys(PROFILES));
 export function sqliteHistoryCheck(condition, message) {
@@ -25,6 +26,8 @@ export async function loadSqliteHistoryRuntime(packageRoot) {
   const info = JSON.parse(await fs.readFile(path.join(packageRoot, 'package.json'), 'utf8'));
   const profile = Object.hasOwn(PROFILES, info.version) ? PROFILES[info.version] : undefined;
   sqliteHistoryCheck(info.name === 'openclaw' && profile, 'unsupported OpenClaw runtime');
+  if (profile.closure) await verifyPinnedClosure(path.join(await fs.realpath(packageRoot), 'dist'), profile.closure,
+    'vimicate sqlite history: private native reader fingerprint mismatch');
   for (const [filename, expected] of Object.entries(profile.pins)) {
     const bytes = await fs.readFile(path.join(packageRoot, 'dist', filename));
     const allowed = Array.isArray(expected) ? expected : [expected];

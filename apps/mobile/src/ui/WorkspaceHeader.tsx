@@ -1,16 +1,18 @@
+import { memo } from 'react';
 import * as Application from 'expo-application';
 import * as Updates from 'expo-updates';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, type } from '../theme/tokens';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
+import { agentRuntimeLabel } from '../workspace/acpSessionIdentity';
 import type { BillingPresentation } from '../gateway/billingAccount';
 import { WORKSPACE_HEADER_IDENTITY_COMPACT_FONT_SIZE, WORKSPACE_HEADER_IDENTITY_FONT_SIZE } from './workspaceHeaderTypography';
 import { nativeBuildIdentity, runtimeUpdateIdentity } from '../updates/nativeBuildIdentity';
 
-export function WorkspaceHeader({ project, billing = null, compact = false }: { project: WorkspaceProject | undefined; billing?: BillingPresentation | null; compact?: boolean }) {
+export const WorkspaceHeader = memo(function WorkspaceHeader({ project, billing = null, compact = false }: { project: WorkspaceProject | undefined; billing?: BillingPresentation | null; compact?: boolean }) {
   const title = project?.kind === 'thread' && project.projectName ? `${project.projectName} › ${project.name}` : project?.name ?? 'workspace';
-  const identity = [project?.agentRuntime, project?.model, project?.thinkingLevel, project?.fastMode ? 'fast' : null].filter(Boolean).join(' · ');
-  // The billing account follows the first identity part, e.g. `claude-cli (home)`.
+  const identity = [agentRuntimeLabel(project), project?.model, project?.thinkingLevel, project?.fastMode ? 'fast' : null].filter(Boolean).join(' · ');
+  // The billing account follows the first identity part, e.g. `claude-cli (primary)`.
   const [lead = '', ...rest] = identity ? identity.split(' · ') : [];
   const trailing = rest.length ? ` · ${rest.join(' · ')}` : '';
   const buildIdentity = nativeBuildIdentity(Application.nativeApplicationVersion, Application.nativeBuildVersion);
@@ -18,7 +20,9 @@ export function WorkspaceHeader({ project, billing = null, compact = false }: { 
   // Like the status line, the row scrolls sideways instead of cutting text short.
   // When everything fits, the spacer still pushes the model details to the right.
   // Each thread opens at its start, while updates within a thread keep the offset.
-  return (
+  // The Live Voice control stays fixed outside the scrolling row; its call bar sits below.
+  return (<>
+    <View style={styles.bar}>
     <View accessible={!compact} accessibilityLabel={`${title}, ${identity || 'OpenClaw session'}${billing ? `, ${billing.accessibilityLabel}` : ''}, ${buildIdentity}, ${updateIdentity}`} style={styles.viewport}>
       <ScrollView key={project?.sessionKey ?? ''} scrollsToTop={false} horizontal directionalLockEnabled focusable={false} keyboardDismissMode="none" keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.root, compact && styles.rootCompact]}>
         <Text style={styles.folder}>▰</Text>
@@ -33,11 +37,13 @@ export function WorkspaceHeader({ project, billing = null, compact = false }: { 
         ) : identity ? <Text accessibilityLabel={`Model ${identity}`} numberOfLines={1} style={[styles.context, compact && styles.contextCompact]}>{identity}</Text> : null}
       </ScrollView>
     </View>
-  );
-}
+    </View>
+  </>);
+});
 
 const styles = StyleSheet.create({
-  viewport: { height: 44, backgroundColor: colors.canvas },
+  bar: { height: 44, flexDirection: 'row', alignItems: 'center', backgroundColor: colors.canvas },
+  viewport: { flex: 1, height: 44, backgroundColor: colors.canvas },
   // Grows to the viewport when the row is short, and past it when the row overflows.
   root: { flexGrow: 1, height: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 8 },
   rootCompact: { paddingHorizontal: 7, gap: 6 },

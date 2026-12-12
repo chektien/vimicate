@@ -15,6 +15,8 @@ vi.mock('react-native', () => ({
 }));
 
 import { WorkspaceHeader } from './WorkspaceHeader';
+import { projectsFromPayload } from '../workspace/workspaceTypes';
+import { parseAcpIdentity, withAcpChildIdentity } from '../gateway/acpChildIdentity';
 
 type Project = Parameters<typeof WorkspaceHeader>[0]['project'];
 const identity = { agentRuntime: 'codex', model: 'gpt-6.1-sol', thinkingLevel: 'xhigh' };
@@ -66,24 +68,71 @@ it.each(titles)('places the transport label right after the %s regular-width tit
 
 it.each([true, false])('shows the billing account in brackets after the runtime, in bright ink, untruncated, at compact=%s', async (compact) => {
   const project = { id: 'project', kind: 'project', name: 'vimicate', agentRuntime: 'claude-cli', model: 'claude-opus-5-5', thinkingLevel: 'high' } as Project;
-  await act(async () => root.render(<WorkspaceHeader compact={compact} project={project} billing={{ text: 'home', pinned: false, tone: 'normal', accessibilityLabel: 'Billing account home' }} />));
+  await act(async () => root.render(<WorkspaceHeader compact={compact} project={project} billing={{ text: 'primary', pinned: false, tone: 'normal', accessibilityLabel: 'Billing account primary' }} />));
   const spans = [...container.querySelectorAll('span')];
-  const lead = spans.find(node => node.textContent === 'claude-cli (home)')!;
-  const account = spans.find(node => node.textContent === 'home')!;
+  const lead = spans.find(node => node.textContent === 'claude-cli (primary)')!;
+  const account = spans.find(node => node.textContent === 'primary')!;
   expect(account.parentElement).toBe(lead);
   expect(flatStyle(account).color).toBe('#fbf1c7');
   const trailing = lead.nextElementSibling as HTMLElement;
   expect(trailing.textContent).toBe(' · claude-opus-5-5 · high');
   for (const part of [lead, trailing]) { expect(part.dataset.ellipsize).toBeUndefined(); for (const sizing of truncation) expect(flatStyle(part)[sizing]).toBeUndefined(); }
-  expect((lead.parentElement as HTMLElement).textContent).toBe('claude-cli (home) · claude-opus-5-5 · high');
+  expect((lead.parentElement as HTMLElement).textContent).toBe('claude-cli (primary) · claude-opus-5-5 · high');
 });
 
 it('dims an offline last known account and leaves the line plain when unknown', async () => {
   const project = { id: 'project', kind: 'project', name: 'dia', agentRuntime: 'claude-cli', model: 'claude-opus-5-5' } as Project;
-  await act(async () => root.render(<WorkspaceHeader project={project} billing={{ text: 'homework', pinned: true, tone: 'offline', accessibilityLabel: 'Billing account homework, pinned to this thread, last known' }} />));
-  const account = [...container.querySelectorAll('span')].find(node => node.textContent === 'homework')!;
+  await act(async () => root.render(<WorkspaceHeader project={project} billing={{ text: 'secondary', pinned: true, tone: 'offline', accessibilityLabel: 'Billing account secondary, pinned to this thread, last known' }} />));
+  const account = [...container.querySelectorAll('span')].find(node => node.textContent === 'secondary')!;
   expect(flatStyle(account).color).not.toBe('#fbf1c7');
   await act(async () => root.render(<WorkspaceHeader project={project} billing={null} />));
   expect([...container.querySelectorAll('span')].some(node => node.textContent === 'claude-cli · claude-opus-5-5')).toBe(true);
   expect([...container.querySelectorAll('span')].some(node => node.textContent?.includes('('))).toBe(false);
+});
+
+it('shows a spawned ACP child as ACP, never as acpx with its parent model', async () => {
+  // OpenClaw 2026.12.7 lists the child with the parent's model, inherited, on runtime acpx.
+  const sessions = [
+    { key: 'agent:main:direct:vimicate-ios:project:owl', modelProvider: 'openai', model: 'gpt-6.2-sol', agentRuntime: { id: 'codex' } },
+    { key: 'agent:main:acp:00000000-0000-4000-8000-0000000000a2', label: 'review (Neon)', classification: 'acp', parentSessionKey: 'agent:main:direct:vimicate-ios:project:owl', modelProvider: 'openai', model: 'gpt-6.2-sol', modelOverrideSource: 'inherited', agentRuntime: { id: 'acpx' } },
+  ];
+  const child = projectsFromPayload({ defaults: { thinkingDefault: 'high' }, sessions }).find(entry => entry.sessionKey.includes(':acp:'));
+  await act(async () => root.render(<WorkspaceHeader project={child} />));
+  const texts = [...container.querySelectorAll('span')].map(node => node.textContent ?? '');
+  expect(texts).toContain('ACP');
+  expect(texts.join(' ')).not.toMatch(/gpt-6\.2-sol|acpx/);
+  const harness = { ...child!, modelProvider: 'acp-antigravity', model: 'gemini-4-neon' };
+  await act(async () => root.render(<WorkspaceHeader project={harness} />));
+  expect([...container.querySelectorAll('span')].map(node => node.textContent)).toContain('acp-antigravity · gemini-4-neon');
+});
+
+it('shows an ACP child without ACP meta as ACP, never as its inherited claude-cli runtime', async () => {
+  // Without ACP meta, OpenClaw 2026.12.7 derives the runtime from the inherited parent model.
+  const sessions = [{ key: 'agent:main:acp:00000000-0000-4000-8000-0000000000a3', classification: 'acp', modelProvider: 'anthropic', model: 'claude-opus-5-5', modelOverrideSource: 'inherited', agentRuntime: { id: 'claude-cli' } }];
+  const child = projectsFromPayload({ defaults: { thinkingDefault: 'high' }, sessions })[0];
+  await act(async () => root.render(<WorkspaceHeader project={child} />));
+  const texts = [...container.querySelectorAll('span')].map(node => node.textContent ?? '');
+  expect(texts).toContain('ACP');
+  expect(texts.join(' ')).not.toMatch(/claude/);
+});
+
+it('shows a child the plugin resolves exactly like a thread switched with :model neon', async () => {
+  const owl = 'agent:main:direct:vimicate-ios:project:owl';
+  const childKey = 'agent:main:acp:00000000-0000-4000-8000-0000000000a3';
+  const sessions = [
+    { key: owl, sessionId: 'owl-1', modelProvider: 'openai', model: 'gpt-6.2-sol', agentRuntime: { id: 'codex' } },
+    { key: childKey, sessionId: 'gen-1', label: 'review (Neon)', classification: 'acp', parentSessionKey: owl, modelProvider: 'openai', model: 'gpt-6.2-sol', modelOverrideSource: 'inherited', agentRuntime: { id: 'acpx' } },
+    { key: `${owl}:thread:perf`, sessionId: 'perf-1', label: 'perf upgrade', parentSessionKey: owl, modelProvider: 'acp-antigravity', model: 'gemini-4-neon', thinkingLevel: 'high', modelOverrideSource: 'user', agentRuntime: { id: 'acp-antigravity' } },
+  ];
+  const rows = projectsFromPayload({ defaults: { thinkingDefault: 'high' }, sessions });
+  const read = parseAcpIdentity({ schemaVersion: 1, sessionKey: childKey, sessionId: 'gen-1',
+    identity: { provider: 'acp-antigravity', model: 'gemini-4-neon', modelRef: 'acp-antigravity/gemini-4-neon', runtime: 'acp-antigravity', thinking: 'high' } }, childKey, 'gen-1');
+  const child = withAcpChildIdentity(rows.find(entry => entry.sessionKey === childKey)!, read.kind === 'resolved' ? read.identity : null);
+  const identityText = async (project: Project) => {
+    await act(async () => root.render(<WorkspaceHeader project={project} />));
+    return container.querySelector('[aria-label^="Model "]')?.textContent ?? [...container.querySelectorAll('span')].map(node => node.textContent).at(-1);
+  };
+  const perf = await identityText(rows.find(entry => entry.sessionKey.endsWith(':thread:perf')));
+  expect(perf).toBe('acp-antigravity · gemini-4-neon · high');
+  expect(await identityText(child)).toBe(perf);
 });

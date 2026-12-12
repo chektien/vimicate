@@ -26,9 +26,9 @@ test('update fixtures work with a symlinked Terminal temporary directory', async
     // Three cold readers each own 180s setup + 30s operations, plus 90s for checker/build overhead.
     env, timeout: 720000,
   });
-  assert.match(stdout, /# tests 2\b/);
+  assert.match(stdout, /# tests 12\b/);
   assert.match(stdout, /# fail 0\b/);
-  if (env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT) assert.match(stdout, /# skipped 0\b/);
+  if (env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT) assert.doesNotMatch(stdout, /exact audited runtime archived[^\n]*# SKIP/u);
 });
 
 test('packaged integration explicitly activates at startup and excludes old JSONL writers', async t => {
@@ -38,8 +38,21 @@ test('packaged integration explicitly activates at startup and excludes old JSON
   assert.equal(sqlitePluginManifest.activation.onStartup, true);
   assert.equal(result.runtime, '2026.11.7');
   assert.deepEqual(sqlitePluginManifest.contracts, { gatewayMethodDispatch: ['authenticated-request'] });
-  assert.equal(Object.keys(result.files).length, 49);
+  assert.equal(Object.keys(result.files).length, 152);
+  for (const name of ['acp-identity.mjs', 'question-context-order.mjs', 'history-proof.mjs']) assert.ok(result.files[name], name);
+  for (const name of ['talk-consult-runtime-profiles.mjs', 'talk-consult-runtime-core-profiles.mjs']) assert.ok(result.files[name], name);
+  for (const name of ['runtime-closure-november11.mjs', 'sqlite-history-profiles-november11.mjs',
+    ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map(part => `host-closure-november11-${part}.mjs`)]) assert.ok(result.files[name], name);
+  for (const release of ['december3', 'december4', 'december5', 'december6', 'december7']) {
+    for (const name of [`runtime-closure-${release}.mjs`, `sqlite-history-profiles-${release}.mjs`,
+      ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map(part => `host-closure-${release}-${part}.mjs`)]) assert.ok(result.files[name], name);
+  }
+  for (const name of ['talk-consult-route.mjs', 'talk-consult-runtime.mjs', ...['a', 'b', 'c', 'd'].map(part => `talk-closure-november11-${part}.mjs`),
+    ...['december3', 'december4', 'december5', 'december6', 'december7'].flatMap(release => ['a', 'b', 'c', 'd', 'e'].map(part => `talk-closure-${release}-${part}.mjs`))]) {
+    assert.ok(result.files[name], name);
+  }
   assert.ok(result.files['session-billing.mjs']);
+  assert.ok(result.files['acp-identity.mjs']);
   assert.ok(result.files['host-health.mjs']);
   assert.ok(result.files['sqlite-history-profiles-november7.mjs']);
   for (const name of ['runtime-reach-november7.mjs', 'runtime-reach-november7-dispatch.mjs', 'runtime-reach-november7-display.mjs', 'sqlite-history-profiles-november7-closure.mjs']) assert.ok(result.files[name], name);
@@ -81,6 +94,13 @@ test('packaged integration explicitly activates at startup and excludes old JSON
   assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.6'));
   assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.7'));
   assert.equal(metadata.vimicate.auditedRuntimes.includes('2026.11.2'), false);
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.11.11'));
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.12.3'));
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.12.4'));
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.12.5'));
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.12.6'));
+  assert.ok(metadata.vimicate.auditedRuntimes.includes('2026.12.7'));
+  for (const unaudited of ['2026.12.1', '2026.12.2', '2026.12.8']) assert.equal(metadata.vimicate.auditedRuntimes.includes(unaudited), false);
   assert.equal(Object.keys(result.files).some(name => name.includes('ledger') || name.includes('installer')), false);
   const split = path.join(result.destination, 'sqlite-history-profiles-october.mjs');
   const splitBytes = await fs.readFile(split);
@@ -116,7 +136,7 @@ test('source archives build licensed hash-verified artifacts without borrowing e
   await assert.rejects(build(destination), /finalized project MIT license/);
   await fs.writeFile(path.join(archive, 'LICENSE'), license);
   const result = await build(destination), integrity = await verify(destination);
-  assert.equal(integrity.schemaVersion, 14);
+  assert.equal(integrity.schemaVersion, 24);
   assert.equal(integrity.sourceRevision, null);
   assert.equal(integrity.sourceDirty, null);
   assert.equal(integrity.files.LICENSE, crypto.createHash('sha256').update(license).digest('hex'));
@@ -139,7 +159,7 @@ const legacyPayload = [
   'vimicate-narration-record-contract.mjs', 'vimicate-narration-state-store.mjs',
   'vimicate-narration-page-views.mjs', 'index.mjs', 'openclaw.plugin.json', 'package.json',
 ];
-for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
+for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]) {
   test(`existing v${schemaVersion} artifacts retain their exact historical payload set`, async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `vimicate-v${schemaVersion}-integrity-`)));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -158,6 +178,12 @@ for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
         'session-run-truth-profiles-november7.mjs', 'sqlite-history-profiles-november7-closure.mjs'] : []),
       ...(schemaVersion >= 13 ? ['runtime-reach-november7-backfill.mjs', 'worker-bundle-november7-state-a.mjs', 'worker-bundle-november7-state-b.mjs',
         'worker-bundle-november7-transcript-a.mjs', 'worker-bundle-november7-transcript-b.mjs'] : []),
+      ...(schemaVersion >= 14 ? ['worker-bundle-november7-sqlite-a.mjs', 'worker-bundle-november7-sqlite-b.mjs'] : []),
+      ...(schemaVersion >= 15 ? ['talk-consult-route.mjs', 'talk-consult-runtime.mjs'] : []),
+      ...(schemaVersion >= 16 ? ['a', 'b', 'c', 'd'].map(part => `talk-closure-november11-${part}.mjs`) : []),
+      ...(schemaVersion >= 17 ? ['runtime-closure-november11.mjs', 'sqlite-history-profiles-november11.mjs',
+        ...(schemaVersion >= 18 ? ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'] : ['a', 'b', 'c', 'd', 'e', 'f', 'g'])
+          .map(part => `host-closure-november11-${part}.mjs`)] : []),
     ].sort();
     const files = {};
     for (const name of names) {
@@ -177,7 +203,7 @@ for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
       await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
     }
     // Historical schemas cannot silently acquire a module added after them.
-    const later = schemaVersion < 6 ? 'vimicate-narration-validation.mjs' : schemaVersion < 7 ? 'session-billing.mjs' : schemaVersion < 8 ? 'session-run-truth-dispatch.mjs' : schemaVersion < 9 ? 'sqlite-history-profiles-november6-closure.mjs' : schemaVersion < 10 ? 'host-health.mjs' : schemaVersion < 11 ? 'sqlite-history-profiles-november7.mjs' : schemaVersion < 12 ? 'runtime-reach-november7.mjs' : schemaVersion < 13 ? 'worker-bundle-november7-state-a.mjs' : 'worker-bundle-november7-sqlite-a.mjs';
+    const later = schemaVersion < 6 ? 'vimicate-narration-validation.mjs' : schemaVersion < 7 ? 'session-billing.mjs' : schemaVersion < 8 ? 'session-run-truth-dispatch.mjs' : schemaVersion < 9 ? 'sqlite-history-profiles-november6-closure.mjs' : schemaVersion < 10 ? 'host-health.mjs' : schemaVersion < 11 ? 'sqlite-history-profiles-november7.mjs' : schemaVersion < 12 ? 'runtime-reach-november7.mjs' : schemaVersion < 13 ? 'worker-bundle-november7-state-a.mjs' : schemaVersion < 14 ? 'worker-bundle-november7-sqlite-a.mjs' : schemaVersion < 15 ? 'talk-consult-route.mjs' : schemaVersion < 16 ? 'talk-closure-november11-a.mjs' : schemaVersion < 17 ? 'runtime-closure-november11.mjs' : schemaVersion < 18 ? 'host-closure-november11-h.mjs' : 'runtime-closure-december3.mjs';
     await fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify({ ...manifest,
       files: { ...files, [later]: '0'.repeat(64) } }));
     await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);

@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { accountKey } from './billingAccount';
 import { mergeSessionPins, readSessionBilling } from './sessionBilling';
 
 const endpoint = 'wss://home.example/socket';
 const labels = [
-  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:fixture-home', label: 'home' },
-  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:work', label: 'homework' },
+  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:alpha', label: 'primary' },
+  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:beta', label: 'secondary' },
 ];
 const dia = 'agent:main:direct:app:project:dia-admin';
 const app = 'agent:main:direct:app';
@@ -13,24 +14,24 @@ const chi = 'agent:main:dashboard:chi';
 describe("threads' own billing pins", () => {
   it('labels user pins, follows the order for automatic bindings, and leaves hidden or malformed rows unknown', async () => {
     const request = vi.fn(async () => ({ sessions: [
-      { sessionKey: dia, found: true, sessionId: 'd', authProfileId: 'anthropic:work', authProfileSource: 'user' },
-      { sessionKey: app, found: true, sessionId: 'a', authProfileId: 'anthropic:fixture-home', authProfileSource: 'auto' },
-      { sessionKey: chi, found: true, sessionId: 'c', authProfileId: 'anthropic:work', authProfileSource: 'user' },
+      { sessionKey: dia, found: true, sessionId: 'd', authProfileId: 'anthropic:beta', authProfileSource: 'user' },
+      { sessionKey: app, found: true, sessionId: 'a', authProfileId: 'anthropic:alpha', authProfileSource: 'auto' },
+      { sessionKey: chi, found: true, sessionId: 'c', authProfileId: 'anthropic:beta', authProfileSource: 'user' },
       { sessionKey: 'agent:main:direct:unpinned', found: true, sessionId: 'u' },
-      { sessionKey: 'agent:main:direct:no-generation', found: true, authProfileId: 'anthropic:work', authProfileSource: 'user' },
-      { sessionKey: 'agent:main:direct:contradicted', found: true, sessionId: 'x', authProfileId: 'anthropic:work', authProfileSource: 'user' },
+      { sessionKey: 'agent:main:direct:no-generation', found: true, authProfileId: 'anthropic:beta', authProfileSource: 'user' },
+      { sessionKey: 'agent:main:direct:contradicted', found: true, sessionId: 'x', authProfileId: 'anthropic:beta', authProfileSource: 'user' },
       { sessionKey: 'agent:main:direct:contradicted', found: false },
       { sessionKey: 'agent:main:direct:hidden', found: false },
       { sessionKey: 'agent:main:direct:opaque', found: true, sessionId: 'o', authProfileId: 'billing-key', authProfileSource: 'user' },
-      { sessionKey: 'agent:main:direct:odd-source', found: true, sessionId: 'z', authProfileId: 'anthropic:work', authProfileSource: 'magic' },
+      { sessionKey: 'agent:main:direct:odd-source', found: true, sessionId: 'z', authProfileId: 'anthropic:beta', authProfileSource: 'magic' },
       { sessionKey: 'agent:main:direct:no-id', found: true, sessionId: 'n', authProfileSource: 'user' },
-      { sessionKey: 'agent:main:direct:unrequested', found: true, authProfileId: 'anthropic:work', authProfileSource: 'user' },
+      { sessionKey: 'agent:main:direct:unrequested', found: true, authProfileId: 'anthropic:beta', authProfileSource: 'user' },
     ] }));
     const keys = [dia, app, chi, 'agent:main:direct:unpinned', 'agent:main:direct:no-generation', 'agent:main:direct:contradicted', 'agent:main:direct:hidden', 'agent:main:direct:opaque', 'agent:main:direct:odd-source', 'agent:main:direct:no-id', 'agent:main:direct:silent'];
     expect(await readSessionBilling(request, endpoint, keys, labels)).toEqual({
-      [dia]: { sessionId: 'd', pin: { provider: 'anthropic', label: 'homework' } },
+      [dia]: { sessionId: 'd', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') } },
       [app]: { sessionId: 'a', pin: null },
-      [chi]: { sessionId: 'c', pin: { provider: 'anthropic', label: 'homework' } },
+      [chi]: { sessionId: 'c', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') } },
       'agent:main:direct:unpinned': { sessionId: 'u', pin: null },
       'agent:main:direct:no-generation': 'unknown',
       'agent:main:direct:contradicted': 'unknown',
@@ -56,8 +57,8 @@ describe("threads' own billing pins", () => {
   });
 
   it('keeps a bounded, timestamped record per thread and clears a pin that becomes unknown', () => {
-    let pins = mergeSessionPins({}, { [dia]: { sessionId: 'd', pin: { provider: 'anthropic', label: 'homework' } }, [app]: { sessionId: 'a', pin: null } }, 100);
-    expect(pins).toEqual({ [dia]: { sessionId: 'd', pin: { provider: 'anthropic', label: 'homework' }, readAt: 100 }, [app]: { sessionId: 'a', pin: null, readAt: 100 } });
+    let pins = mergeSessionPins({}, { [dia]: { sessionId: 'd', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') } }, [app]: { sessionId: 'a', pin: null } }, 100);
+    expect(pins).toEqual({ [dia]: { sessionId: 'd', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') }, readAt: 100 }, [app]: { sessionId: 'a', pin: null, readAt: 100 } });
     pins = mergeSessionPins(pins, { [dia]: 'unknown' }, 200);
     expect(pins).toEqual({ [app]: { sessionId: 'a', pin: null, readAt: 100 } });
     const many = mergeSessionPins({}, Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`agent:main:${i}`, { sessionId: `s${i}`, pin: null }])), 300);

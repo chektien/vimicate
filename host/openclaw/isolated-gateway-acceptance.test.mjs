@@ -10,6 +10,7 @@ import { runIsolatedGateway, sandboxProfile } from './test-support/isolated-gate
 // Opt in with installed-layout stock and composed trees and the core audit of the same release. Supply
 // OPENCLAW_ISOLATED_PLUGIN to check a sealed artifact. Otherwise one is built from this source.
 const { OPENCLAW_ISOLATED_STOCK: stock, OPENCLAW_ISOLATED_COMPOSED: composed, OPENCLAW_ISOLATED_AUDIT: audit, OPENCLAW_ISOLATED_PLUGIN: supplied, OPENCLAW_ISOLATED_REPORT: reportFile } = process.env;
+const variant = process.env.OPENCLAW_ISOLATED_VARIANT ?? 'full';
 
 test('the isolated Gateway sandbox names only its two fixture ports and its own sockets', () => {
   const profile = sandboxProfile({ root: '/private/var/fixture', home: '/Users/fixture', port: 45_001, modelPort: 45_002 });
@@ -33,10 +34,10 @@ test('a started, isolated, composed Gateway serves every Vimicate read through i
     await fs.writeFile(`${reportFile}.log`, output ?? '', { mode: 0o600 });
   };
   let report;
-  try { report = await runIsolatedGateway({ stock, composed, audit, plugin, log: line => t.diagnostic(line) }); }
+  try { report = await runIsolatedGateway({ stock, composed, audit, plugin, variant, log: line => t.diagnostic(line) }); }
   catch (error) { if (error.report) await write(error.report); throw error; }
   await write(report);
-  assert.equal(Object.keys(report.checks).length, report.version === '2026.11.7' ? 19 : 18);
+  assert.equal(Object.keys(report.checks).length, variant === 'restart' ? 4 : variant !== 'full' ? 3 : { '2026.12.7': 25, '2026.12.6': 24, '2026.12.5': 25, '2026.12.4': 24, '2026.12.3': 24, '2026.11.11': 23, '2026.11.7': 22 }[report.version] ?? 20);
   assert.deepEqual([report.stopped.exit, report.stopped.processesLeft, report.stopped.listenerLeft, report.stopped.brokerFoldersLeft, report.stateDeleted], [0, 0, false, 0, true]);
   console.log(JSON.stringify({ version: report.version, buildId, notes: report.notes, stopped: report.stopped, stateDeleted: report.stateDeleted }));
 });

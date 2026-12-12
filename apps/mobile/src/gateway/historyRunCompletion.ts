@@ -7,8 +7,8 @@ import { runElapsedDescription } from './runCompletionMessage';
  * completion footer from those authoritative timestamps and discard orphaned
  * live `start` rows that survived a relaunch.
  */
-export function withHistoryRunCompletions(input: WorkspaceMessage[]) {
-  const messages = input.filter((message) => !(message.role === 'run' && message.state === 'streaming'));
+export function withHistoryRunCompletions(input: WorkspaceMessage[], previous: readonly WorkspaceMessage[] = []) {
+  const messages = withRunStillActive(input, previous).filter((message) => !(message.role === 'run' && message.state === 'streaming'));
   const output: WorkspaceMessage[] = [];
   let index = 0;
   while (index < messages.length) {
@@ -54,10 +54,35 @@ export function withHistoryRunCompletions(input: WorkspaceMessage[]) {
   return output;
 }
 
+/**
+ * Dropping a streaming lifecycle row would erase the only transcript witness
+ * that its run is still going. Each message-tool mirror of that run keeps the
+ * witness instead, carried from the rows a merge replaced, until the run's own
+ * witnessed live completion in the mirror's generation (never an aborted end).
+ * The cache serializer writes it too, since a restore drops the streaming row.
+ */
+export function withRunStillActive(input: WorkspaceMessage[], previous: readonly WorkspaceMessage[]) {
+  const key = (row: WorkspaceMessage) => `${row.sessionKey ?? ''}\u0000${row.runId}`;
+  const running = new Set([...input.filter(row => row.role === 'run' && row.state === 'streaming' && row.runId),
+    ...[...previous, ...input].filter(row => row.runStillActive && row.runId)].map(key));
+  if (!running.size) return input;
+  return input.map((row) => {
+    if (row.source !== 'history' || !row.runId || !row.idempotencyKey?.startsWith(`${row.runId}:message-tool:`)) return row;
+    const finished = input.some(other => other.id === `live-run-${row.runId}` && other.role === 'run' && other.state === 'complete'
+      && other.runId === row.runId && other.sessionKey === row.sessionKey && !other.runAborted
+      && Boolean(row.transcriptSessionId) && other.transcriptSessionId === row.transcriptSessionId);
+    const active = running.has(key(row)) && !finished;
+    if (active === Boolean(row.runStillActive)) return row;
+    if (active) return { ...row, runStillActive: true as const };
+    const { runStillActive: _active, ...settled } = row;
+    return settled;
+  });
+}
+
 /** A settled assistant row with nothing to read, such as one whose only content was reasoning. */
 function carriesNoAnswer(message: WorkspaceMessage) {
   return message.role === 'assistant' && message.state !== 'streaming' && !message.asyncMessage && !message.asyncQuestion
-    && !message.text.trim() && !message.attachments?.length;
+    && !message.text.trim() && !message.attachments?.length && !message.omittedAttachments?.length;
 }
 
 function timestampMilliseconds(value: string | undefined) {

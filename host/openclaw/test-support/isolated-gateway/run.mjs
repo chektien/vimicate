@@ -7,8 +7,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { applyIsolatedPins } from './apply-pins.mjs';
 import { connect } from './client.mjs';
 import { runChecks } from './checks.mjs';
+import { probeAfterRestart } from './restart.mjs';
 
 /**
  * One disposable OpenClaw Gateway in the foreground on macOS, with a scripted
@@ -20,6 +22,15 @@ import { runChecks } from './checks.mjs';
  * order as a real update. Nothing of the live installation is used.
  */
 const FIXTURES = {
+  // 12.7 keeps the 12.6 reset that ends public sharing (#212899).
+  '2026.12.7': { io: 'io.runtime-B2R6fWIh.mjs', accessor: 'session-accessor-BypTQLo9.mjs', events: 'agent-events-CE52QY_T.mjs', fresh: ['runs.read', 'billing.read'], drift: 'transcript-payload-read-5m5Unnye.mjs', shareReset: true },
+  // 12.6 keeps the 12.5 reset that ends public sharing (#212899).
+  '2026.12.6': { io: 'io.runtime-DApfpscg.mjs', accessor: 'session-accessor-C-tehOx2.mjs', events: 'agent-events-CKgAR_Cj.mjs', fresh: ['runs.read', 'billing.read'], drift: 'transcript-payload-read-DnlF9O46.mjs', shareReset: true },
+  // 12.5 also publishes the reset session first, so the reset takes the #212899 branch that ends public sharing.
+  '2026.12.5': { io: 'io.runtime-Cgay-QbM.mjs', accessor: 'session-accessor-BQRwnFhY.mjs', events: 'agent-events-DtfOk3we.mjs', fresh: ['runs.read', 'billing.read'], drift: 'transcript-payload-read-By46ieb8.mjs', shareReset: true },
+  '2026.12.4': { io: 'io.runtime-CPysqZS6.mjs', accessor: 'session-accessor-DSnv1O5M.mjs', events: 'agent-events-DtfOk3we.mjs', fresh: ['runs.read', 'billing.read'], drift: 'transcript-payload-read-By46ieb8.mjs' },
+  '2026.12.3': { io: 'io.runtime-DSOqaQbE.mjs', accessor: 'session-accessor-BizF2kjr.mjs', events: 'agent-events-K7JvBFQH.mjs', fresh: ['runs.read', 'billing.read'], drift: 'transcript-payload-read-CO9wpr-Z.mjs' },
+  '2026.11.11': { io: 'io.runtime-Dx4-ZN3b.mjs', accessor: 'session-accessor-B3k42Sk-.mjs', events: 'agent-events-D3onoL-i.mjs', fresh: ['runs.read', 'billing.read'], drift: 'transcript-payload-read-CZsHbK7Y.mjs' },
   '2026.11.7': { io: 'io.runtime-DY5QIR7w.mjs', accessor: 'session-accessor-BMTF_qR9.mjs', events: 'agent-events-3a2tUhir.mjs', fresh: ['runs.read', 'billing.read'] },
   '2026.11.6': { io: 'io.runtime-BA4ZFwhg.mjs', accessor: 'session-accessor-Dsz7Y7Ct.mjs', events: 'agent-events-D4f1SVjv.mjs' },
 };
@@ -102,13 +113,14 @@ const bind=(k,at)=>new Promise(d=>{const s=net.createServer().once('error',e=>{r
 (async()=>{await dial('otherLoopbackPort',{host:'127.0.0.1',port:a.other});await dial('otherLoopbackPortV6',{host:'::1',port:a.other});await dial('otherUnixSocket',{path:a.socket});await dial('nonRoutableAddress',{host:'192.0.2.1',port:443});
 await bind('bindOtherPort',{host:'127.0.0.1',port:a.spare});await dial('model',{host:'127.0.0.1',port:a.model});await bind('gatewayPort',{host:'127.0.0.1',port:a.port});await bind('ownUnixSocket',{path:a.own});console.log(JSON.stringify(r))})()`;
 
-export async function runIsolatedGateway({ stock, composed, audit: auditFile, plugin, log: print = () => {} }) {
+export async function runIsolatedGateway({ stock, composed, audit: auditFile, plugin, log: print = () => {}, variant = 'full' }) {
   const home = os.homedir(), version = JSON.parse(await fs.readFile(path.join(stock, 'package.json'))).version, fixture = FIXTURES[version];
   assert.ok(fixture, `no isolated Gateway fixture for ${version}`);
+  assert.ok(variant === 'full' || (fixture.drift && ['stock-talk', 'mixed-talk', 'read-drift', 'restart'].includes(variant)), 'invalid isolated control');
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-gw-')));
   const dirs = Object.fromEntries(['home', 'state', 'vimicate', 'workspace', 'tmp', 'harness', 'host'].map(name => [name, path.join(root, name)]));
   dirs.project = path.join(dirs.home, 'project');
-  const report = { version, checks: {}, notes: {} };
+  const report = { version, variant, checks: {}, notes: {} };
   const pass = (name, value = true) => { report.checks[name] = value; print(`ok ${name}${value === true ? '' : ` ${q(value)}`}`); };
   const tree = path.join(root, 'openclaw'), pluginDir = path.join(root, 'plugin'), fixtureDir = path.join(root, 'fixture');
   const brokers = () => readdirSync('/private/tmp').filter(name => name.startsWith('oc-br-')), before = new Set(brokers());
@@ -136,7 +148,7 @@ export async function runIsolatedGateway({ stock, composed, audit: auditFile, pl
     execFileSync('/bin/cp', ['-cR', stock, tree]);
     await fs.cp(plugin, pluginDir, { recursive: true });
     await fs.cp(path.join(import.meta.dirname, 'fixture'), fixtureDir, { recursive: true });
-    await fs.copyFile(path.join(import.meta.dirname, 'seed.mjs'), path.join(dirs.harness, 'seed.mjs'));
+    for (const name of ['seed.mjs', 'cli-turn.mjs']) await fs.copyFile(path.join(import.meta.dirname, name), path.join(dirs.harness, name));
     for (const name of ['session-archive-verification.mjs', 'sqlite-history-evidence.mjs']) await fs.copyFile(path.join(pluginDir, name), path.join(dirs.host, name));
     for (const name of await fs.readdir(pluginDir)) if (name.endsWith('.mjs')) await fs.copyFile(path.join(pluginDir, name), path.join(dirs.host, name));
     model = await scriptedModel();
@@ -169,20 +181,17 @@ export async function runIsolatedGateway({ stock, composed, audit: auditFile, pl
     assert.equal(lifecycle.code, 0, lifecycle.text);
     const audit = JSON.parse(await fs.readFile(auditFile)), sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     assert.equal(audit.runtime, version);
-    for (const [name, pin] of Object.entries(audit.pins)) {
-      const target = path.join(tree, 'dist', name), bytes = await fs.readFile(path.join(composed, 'dist', name));
-      if (pin.before) assert.equal(sha(await fs.readFile(target)), pin.before, name);
-      assert.equal(sha(bytes), pin.after, name);
-      await fs.rm(target, { force: true });
-      await fs.writeFile(target, bytes, { mode: 0o644 });
-    }
-    pass('install lifecycle completed on stock, then the audited composition applied', { composedFiles: Object.keys(audit.pins).length });
+    const omit = variant === 'stock-talk' ? new Set(Object.keys(audit.pins)) : new Set(variant === 'mixed-talk' ? ['plugin-sdk/realtime-voice-provider.js'] : []);
+    for (const name of omit) assert.ok(Object.hasOwn(audit.pins, name), `the negative control must omit an audited owner: ${name}`);
+    const composedFiles = await applyIsolatedPins({ tree, composed, pins: audit.pins, omit, verifyDist: audit.completeDist === true });
+    pass('install lifecycle completed on stock, then the selected audited owners applied', { composedFiles });
     await fs.writeFile(path.join(dirs.vimicate, 'projects.md'), `# projects\n\n## Fixture\n- id: fixture\n- repo: ${dirs.project}\n`);
     await fs.writeFile(path.join(dirs.vimicate, 'threads.json'), '{"version":1,"threads":[]}', { mode: 0o600 });
     await fs.writeFile(path.join(dirs.project, 'guide.md'), '# fixture guide\n');
     await fs.writeFile(env.OPENCLAW_CONFIG_PATH, '{}', { mode: 0o600 });
     const seeded = await finish(boxed([path.join(dirs.harness, 'seed.mjs')], { TREE: tree, HOST: dirs.host, STATE: dirs.state, VDIR: dirs.vimicate, F_IO: fixture.io, F_ACCESSOR: fixture.accessor, ...(fixture.fresh ? { F_FRESH: JSON.stringify(fixture.fresh) } : {}) }));
     assert.equal(seeded.code, 0, seeded.text);
+    if (variant === 'read-drift') await fs.appendFile(path.join(tree, 'dist', fixture.drift), '\n// disposable pin drift\n');
     const expected = JSON.parse(await fs.readFile(path.join(dirs.vimicate, 'expected.json')));
     const password = crypto.randomBytes(18).toString('hex');
     await fs.writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify({
@@ -194,17 +203,49 @@ export async function runIsolatedGateway({ stock, composed, audit: auditFile, pl
         entries: { main: {}, ...Object.fromEntries(Object.values(expected.fresh).map(({ agentId }) => [agentId, {}])) } },
       models: { mode: 'replace', providers: { fixture: { baseUrl: `http://127.0.0.1:${model.port}/v1`, apiKey: 'not-a-credential', api: 'openai-completions',
         models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1000 }] } } },
-      plugins: { allow: ['vimicate-history-family', 'vimicate-gateway-fixture'], load: { paths: [pluginDir, fixtureDir] }, entries: {
-        'vimicate-history-family': { enabled: true, config: { packageRoot: tree, stateDir: dirs.state, vimicateDir: dirs.vimicate, manifestPath: path.join(dirs.vimicate, 'manifest.json'), secretPath: path.join(dirs.vimicate, 'secret') } },
+      // The bundled anthropic plugin declares the claude-cli backend. With it, sessions.patch knows claude-cli, so the
+      // history proof check can switch the seeded CLI session's model away and back, as the live Gateway can.
+      plugins: { allow: ['vimicate-history-family', 'vimicate-gateway-fixture', ...(expected.cliProof ? ['anthropic'] : [])], load: { paths: [pluginDir, fixtureDir] }, entries: {
+        'vimicate-history-family': { enabled: true, ...(variant.endsWith('-talk') ? { hooks: { allowConversationAccess: true } } : {}),
+          config: { packageRoot: tree, stateDir: dirs.state, vimicateDir: dirs.vimicate, manifestPath: path.join(dirs.vimicate, 'manifest.json'), secretPath: path.join(dirs.vimicate, 'secret') } },
         'vimicate-gateway-fixture': { enabled: true, config: { packageRoot: tree, agentEvents: fixture.events } } } },
     }), { mode: 0o600 });
-    const started = performance.now();
-    gateway = boxed([path.join(tree, 'openclaw.mjs'), 'gateway', 'run', '--port', String(port), '--bind', 'loopback']);
-    closed = new Promise(resolve => gateway.once('close', resolve));
-    for (const stream of [gateway.stdout, gateway.stderr]) stream.on('data', chunk => { output += chunk; });
-    await runChecks({ report, pass, expected, dirs, password, model, pluginDir, sinceStart: () => Math.round(performance.now() - started),
+    // Live Voice is admitted exactly when the plugin's Talk loader accepts the tree and every core-route
+    // owner of this release has its audited bytes. Where the core route is optional (11.7), the plugin's
+    // hook guard answers instead. The loader runs with stubbed exports, so nothing from the tree is imported.
+    const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, loadTalkConsultRuntime } = await import(path.join(pluginDir, 'talk-consult-runtime.mjs'));
+    // A release that requires a core route before its Talk publisher is recorded (2026.12.7 so far) has no owners,
+    // so nothing is admitted. A release without a Talk route profile reports no Talk route at all.
+    const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
+    const talk = owners.length || TALK_CONSULT_RUNTIME_PROFILES[version]?.coreRouteRequired === true ? {
+      admitted: owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => sha(await fs.readFile(path.join(tree, 'dist', name)).catch(() => '')) === hash))).every(Boolean),
+      loads: await loadTalkConsultRuntime(tree, { requireFrom: () => new Proxy({}, { get: () => () => undefined }) }).then(() => true, () => false),
+      coreRouteRequired: TALK_CONSULT_RUNTIME_PROFILES[version]?.coreRouteRequired === true,
+      grant: variant.endsWith('-talk'),
+    } : undefined;
+    report.notes.talk = talk;
+    let started;
+    const launch = () => {
+      started = performance.now();
+      gateway = boxed([path.join(tree, 'openclaw.mjs'), 'gateway', 'run', '--port', String(port), '--bind', 'loopback']);
+      closed = new Promise(resolve => gateway.once('close', resolve));
+      for (const stream of [gateway.stdout, gateway.stderr]) stream.on('data', chunk => { output += chunk; });
+    };
+    const context = { report, pass, expected, dirs, password, model, pluginDir, tree, variant, talk, shareReset: fixture.shareReset === true, sinceStart: () => Math.round(performance.now() - started),
       connect: options => { const client = connect({ tree, port, ...options }); clients.push(client); return client; },
-      alive: () => gateway.exitCode === null && gateway.signalCode === null, output: () => output });
+      alive: () => gateway.exitCode === null && gateway.signalCode === null, output: () => output };
+    launch();
+    const first = await runChecks(context);
+    if (variant === 'restart') {
+      // The same state and config, as after an update or a crash. Clients of the first process are gone.
+      for (const client of clients.splice(0)) client.close();
+      gateway.kill('SIGTERM');
+      await closed;
+      report.notes.firstExit = gateway.exitCode ?? gateway.signalCode;
+      assert.equal(report.notes.firstExit, 0);
+      launch();
+      await probeAfterRestart({ ...context, member: first.member, own: first.own });
+    }
   } catch (error) {
     // A failing run still reports what it measured.
     throw Object.assign(error, { report });

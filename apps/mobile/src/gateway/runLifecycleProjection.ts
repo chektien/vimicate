@@ -1,6 +1,6 @@
 import type { GatewayFrame } from './gatewayEvents';
 import type { SessionRunPhase, SessionRunRegistry } from './sessionRunRegistry';
-import { isAssistantProjectionDiagnostic } from './gatewayDiagnosticProjection';
+import { isAgentEventSequenceGap, isAssistantProjectionDiagnostic } from './gatewayDiagnosticProjection';
 
 export type RunLifecycleSignal = { sessionKey: string; runId: string; phase: SessionRunPhase; approvalResolved?: boolean; startedAtMs?: number; endedAtMs?: number; durationMs?: number };
 
@@ -44,6 +44,8 @@ export function runLifecycleSignalForGatewayFrame(frame: GatewayFrame): RunLifec
   }
   if (event === 'agent') {
     const stream = text(payload.stream).toLocaleLowerCase(); const phase = text(data.phase).toLocaleLowerCase();
+    // A sequence gap is the Gateway's frame-counter diagnostic, not an outcome.
+    if (stream === 'error' && isAgentEventSequenceGap(data)) return null;
     if (stream === 'error' || phase === 'error' || phase === 'failed') return { sessionKey, runId, phase: isAssistantProjectionDiagnostic(printable(data)) ? 'uncertain' : 'failed', ...timing };
     if (stream === 'lifecycle' && ['end', 'done', 'complete', 'completed'].includes(phase)) return { sessionKey, runId, phase: 'completed', ...timing };
     if (phase === 'approval') return { sessionKey, runId, phase: 'needs-user', ...timing };

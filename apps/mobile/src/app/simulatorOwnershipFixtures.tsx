@@ -189,7 +189,7 @@ function OwnershipProbe() {
     persistRuns: () => undefined, loadHistory: async () => [], loadPendingApprovals: async () => undefined,
     decideApproval: async () => false, loadSessions: async () => undefined, acceptThreadRegistryMutation: () => undefined,
     startRunMonitor: () => undefined, reconnect: async () => undefined, repair: async () => undefined,
-    recordLocalInteraction: () => undefined, scenePublicationAuthority: draftScene,
+    recordLocalInteraction: () => undefined, scenePublicationAuthority: draftScene, models: { catalog: { fetch: async () => ({}) } },
   });
   const beginRejectedSend = () => {
     const origin = draftSession;

@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  ACCEPTED_PAYLOAD_FILES, PLUGIN_PAYLOAD_FILES, PLUGIN_SCHEMA_VERSION, verifyArtifactIntegrity, writeArtifactIntegrity,
+} from './plugin-artifact-integrity.mjs';
+
+const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
+const listDigest = list => `${list.length}:${sha256(JSON.stringify(list))}`;
+
+// Every payload list a schema has ever accepted. Shipped builds carry these exact key sets.
+// If this test fails because PLUGIN_PAYLOAD_FILES changed, do not edit an existing entry. Bump
+// PLUGIN_SCHEMA_VERSION and freeze the previous list under its old schema, then pin the new one.
+// Schema 19 holds two lists only because 2026.12.4 joined it after the 83-file builds of
+// 7 December (2026.11.11 ea1c7c9e and 2026.12.3 ebb90bc4) had shipped. The 99-file list is
+// the 2026.12.4 build cad50d33. Schema 20 is the 115-file list that adds 2026.12.5, and schema 21
+// the 133-file list that adds the 2026.12.6 host closure, history profile and Talk closure plus the two
+// Talk profile files split out of talk-consult-runtime.mjs. Schema 22 is the 149-file list that adds the
+// 2026.12.7 host closure, history profile and stock Talk closure. Schema 23 is the 151-file list that adds
+// acp-identity.mjs, the read-only ACP child identity method, and the ask_user context-order guard. It became
+// 151 files before any schema 23 build was recorded, so the staged 150-file ACP candidate 441e7bd5 is not accepted.
+// Schema 24 is the 152-file list that adds history-proof.mjs, the read-only history completeness proof.
+const PINNED = {
+  1: ['23:cb17aa69a200ac6501db58f69b1acb123ee840fb0ed53ffed2b26abf1bb3ce65'],
+  2: ['25:8a9451a201b3208fe516cd69396b8a294a136cfb7967404166b45a32b788d57a'],
+  3: ['28:2ff6eb6324354479adc028750e480d39d2ab3d16d8d6641a2d958f4d53cdc47c'],
+  4: ['29:68d690580b612972b1e5b29a9c401fba0069469c485729f271c76df100252539'],
+  5: ['30:38c3f94b1100d862183f15760a1a5cad28d475714278b5da1a5850fb75584d9a'],
+  6: ['31:bdc2d9db32e439cd6fa29122162bc0b0f452d4c228028d55f93a71d718dabb8b'],
+  7: ['32:9d313d6f504ff4068829ed3697c537ec23d865c484d22fdc3d80adb9c7272b62'],
+  8: ['34:6254beb8dba83e33810ad2a972fbd2593e061e8f01b06c16272417eba59b8cfc'],
+  9: ['35:69568ebe7bc6cb3bb5477d8382bfd590deafb5b5bafd083973cd3d1263a5707a'],
+  10: ['36:618843e478facda29f5e4766901c18e64869792e97d57e6ecf552e40d1127ae9'],
+  11: ['37:d82c3ea5965961bd9e161b8f36476d04b8c761e0fbca3904907cc233bb2716f7'],
+  12: ['42:ca000948cec91535c574303bc2881520d560d497337afebcab0b39cf80cc7e75'],
+  13: ['47:aa283911dda686bb60d7e34969603665e1ce54c532126f11c53b687f4f74d5ea'],
+  14: ['49:cc7bb3938c0bb7069b3ed3fe606583ff8e9651127819aab20e643471f23059d1'],
+  15: ['51:9302303844f363a3330f71d11c78e7f418a5f93f3d644dd0923b6f925538a21c'],
+  16: ['55:685676b4945621d1b0798e5a785b1d7fd57408b697593fa5e3985a4413b30d30'],
+  17: ['64:e4d45bd09400d8e3eb4094ebb4520a760111986521ae954256b7c9b524cc8672'],
+  18: ['67:56fc93ec5373eeeb040a73d8558e1d7efe4ac92c9c4745032d2c8e4f1966716f'],
+  19: ['83:a93b1cba7e6db1a889d77f56da7ac3303ea21f3d03c1a41f1910c231c814a75b',
+    '99:7b4b027ce251d426b2d1ea878a991e3d931cf3c747aa056631fcc10596fa40f4'],
+  20: ['115:17561a5b04ab1b5e323438fb3df642aa3b34893868f1372cb54c353d854d2e45'],
+  21: ['133:23198fe26761b75a5e6505b91917b1b760a6587002ed9e2b94c946d9b1e10bde'],
+  22: ['149:dfba5efa5bb456e3f273eb8635fccd4ec32fcb2307ed80650c491564c621baf0'],
+  23: ['151:07206f3890762be86b7e7dbfbc852a26a0d39eb6d943f6e10013c88266ca7251'],
+  24: ['152:fac3fdf6cb84f64ba45b666ea69de61bc213bd1299e59e7b953f205f6e1ec693'],
+};
+const [V19_83, V19_99] = ACCEPTED_PAYLOAD_FILES[19];
+const [V20_115] = ACCEPTED_PAYLOAD_FILES[20];
+const [V21_133] = ACCEPTED_PAYLOAD_FILES[21];
+const [V22_149] = ACCEPTED_PAYLOAD_FILES[22];
+const [V23_151] = ACCEPTED_PAYLOAD_FILES[23];
+const [V24_152] = ACCEPTED_PAYLOAD_FILES[24];
+const DECEMBER4 = V19_99.filter(name => !V19_83.includes(name));
+const DECEMBER5 = V20_115.filter(name => !V19_99.includes(name));
+const DECEMBER6 = V21_133.filter(name => !V20_115.includes(name));
+const DECEMBER7 = V22_149.filter(name => !V21_133.includes(name));
+
+test('every accepted payload list is pinned and the current list is the newest list of the current schema', () => {
+  const actual = Object.fromEntries(Object.entries(ACCEPTED_PAYLOAD_FILES).map(([schema, lists]) => [schema, lists.map(listDigest)]));
+  assert.deepEqual(actual, Object.fromEntries(Object.entries(PINNED).map(([schema, lists]) => [schema, lists])),
+    'a shipped payload list changed: bump PLUGIN_SCHEMA_VERSION and freeze the old list instead');
+  assert.equal(PLUGIN_SCHEMA_VERSION, Math.max(...Object.keys(ACCEPTED_PAYLOAD_FILES).map(Number)));
+  assert.equal(ACCEPTED_PAYLOAD_FILES[PLUGIN_SCHEMA_VERSION].at(-1), PLUGIN_PAYLOAD_FILES);
+  for (const lists of Object.values(ACCEPTED_PAYLOAD_FILES)) {
+    assert.ok(Object.isFrozen(lists));
+    for (const list of lists) {
+      assert.ok(Object.isFrozen(list));
+      assert.deepEqual([...list], [...new Set(list)].sort());
+    }
+  }
+  assert.ok(Object.isFrozen(ACCEPTED_PAYLOAD_FILES));
+  assert.equal(DECEMBER4.length, 16);
+  assert.ok(DECEMBER4.every(name => name.includes('december4')));
+  assert.ok(V19_83.every(name => V19_99.includes(name)));
+  assert.equal(DECEMBER5.length, 16);
+  assert.ok(DECEMBER5.every(name => name.includes('december5')));
+  assert.ok(V19_99.every(name => V20_115.includes(name)));
+  assert.equal(DECEMBER6.length, 18);
+  assert.deepEqual(DECEMBER6.filter(name => !name.includes('december6')), ['talk-consult-runtime-core-profiles.mjs', 'talk-consult-runtime-profiles.mjs']);
+  assert.ok(V20_115.every(name => V21_133.includes(name)));
+  assert.equal(DECEMBER7.length, 16);
+  assert.ok(DECEMBER7.every(name => name.includes('december7')));
+  assert.ok(V21_133.every(name => V22_149.includes(name)));
+  assert.deepEqual(V23_151.filter(name => !V22_149.includes(name)), ['acp-identity.mjs', 'question-context-order.mjs']);
+  assert.ok(V22_149.every(name => V23_151.includes(name)));
+  assert.deepEqual(V24_152.filter(name => !V23_151.includes(name)), ['history-proof.mjs']);
+  assert.ok(V23_151.every(name => V24_152.includes(name)));
+});
+
+async function fixture(t, names, overrides = {}) {
+  const exact = list => names.length === list.length && names.every(name => list.includes(name));
+  const schemaVersion = exact(V24_152) ? 24 : exact(V23_151) ? 23 : exact(V22_149) ? 22 : exact(V21_133) ? 21 : exact(V20_115) ? 20 : 19;
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-s19-integrity-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const files = {};
+  for (const name of names) {
+    const bytes = `fixture ${name}`;
+    await fs.writeFile(path.join(root, name), bytes);
+    files[name] = sha256(bytes);
+  }
+  const buildId = sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))));
+  const manifest = { schemaVersion, buildId, sourceRevision: 'c'.repeat(40), sourceDirty: false, files, ...overrides };
+  await fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify(manifest));
+  return { root, manifest };
+}
+const rewrite = (root, manifest) => fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify(manifest));
+
+for (const [label, names, schema] of [['83-file (11.11 and 12.3)', () => V19_83, 19], ['99-file (12.4)', () => V19_99, 19], ['115-file (12.5)', () => V20_115, 20],
+  ['133-file (12.6)', () => V21_133, 21], ['149-file (12.7)', () => V22_149, 22],
+  ['151-file (ACP identity and context-order guard)', () => V23_151, 23], ['152-file (history proof)', () => V24_152, 24]]) {
+  test(`schema ${schema} accepts the exact ${label} list and still verifies every hash and the build ID`, async t => {
+    const { root, manifest } = await fixture(t, names());
+    assert.equal((await verifyArtifactIntegrity(root)).buildId, manifest.buildId);
+    await rewrite(root, { ...manifest, sourceRevision: null, sourceDirty: null });
+    assert.equal((await verifyArtifactIntegrity(root)).buildId, manifest.buildId);
+    const changed = names()[0];
+    await rewrite(root, { ...manifest, files: { ...manifest.files, [changed]: '0'.repeat(64) } });
+    await assert.rejects(verifyArtifactIntegrity(root), /integrity mismatch/);
+    await rewrite(root, { ...manifest, buildId: '0'.repeat(64) });
+    await assert.rejects(verifyArtifactIntegrity(root), /integrity mismatch/);
+    await rewrite(root, manifest);
+    await fs.appendFile(path.join(root, changed), 'tampered');
+    await assert.rejects(verifyArtifactIntegrity(root), /integrity mismatch/);
+  });
+}
+
+const refusals = [
+  ['the 83-file list plus one 12.4 file', () => [...V19_83, DECEMBER4[0]]],
+  ['the 99-file list without one 12.4 file', () => V19_99.filter(name => name !== DECEMBER4.at(-1))],
+  ['the 83-file list plus an unknown file', () => [...V19_83, 'unlisted.mjs']],
+  ['the 99-file list plus an unknown file', () => [...V19_99, 'unlisted.mjs']],
+  ['the 83-file list without one file', () => V19_83.slice(1)],
+  ['the schema 18 list', () => ACCEPTED_PAYLOAD_FILES[18][0]],
+  ['the 99-file list plus one 12.5 file', () => [...V19_99, DECEMBER5[0]]],
+];
+for (const [label, names] of refusals) {
+  test(`schema 19 refuses ${label} even when every hash is consistent`, async t => {
+    const { root } = await fixture(t, names(), { schemaVersion: 19 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  });
+}
+
+test('schema 20 refuses the 115-file list without one 12.5 file, plus an unknown file, and every v19 list', async t => {
+  for (const names of [V20_115.filter(name => name !== DECEMBER5.at(-1)), [...V20_115, 'unlisted.mjs'], V19_83, V19_99]) {
+    const { root } = await fixture(t, names, { schemaVersion: 20 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+});
+
+test('schema 21 refuses the 133-file list without one 12.6 file, plus an unknown file, and the v20 list', async t => {
+  for (const names of [V21_133.filter(name => name !== DECEMBER6.at(-1)), [...V21_133, 'unlisted.mjs'], V20_115,
+    [...V20_115, ...DECEMBER6.slice(1)]]) {
+    const { root } = await fixture(t, names, { schemaVersion: 21 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+  const { root } = await fixture(t, [...V20_115, DECEMBER6[0]], { schemaVersion: 20 });
+  await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+});
+
+test('schema 22 refuses the 149-file list without one 12.7 file, plus an unknown file, and the v21 list', async t => {
+  for (const names of [V22_149.filter(name => name !== DECEMBER7.at(-1)), [...V22_149, 'unlisted.mjs'], V21_133,
+    [...V21_133, ...DECEMBER7.slice(1)]]) {
+    const { root } = await fixture(t, names, { schemaVersion: 22 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+  const { root } = await fixture(t, [...V21_133, DECEMBER7[0]], { schemaVersion: 21 });
+  await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+});
+
+test('schema 23 refuses the list without either new module, plus an unknown file, and the v22 list', async t => {
+  for (const names of [V23_151.filter(name => name !== 'acp-identity.mjs'), V23_151.filter(name => name !== 'question-context-order.mjs'),
+    [...V23_151, 'unlisted.mjs'], V22_149, [...V22_149, 'unlisted.mjs']]) {
+    const { root } = await fixture(t, names, { schemaVersion: 23 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+  const { root } = await fixture(t, V23_151, { schemaVersion: 22 });
+  await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+});
+
+test('schema 24 refuses the list without the history proof, plus an unknown file, and the v23 list', async t => {
+  for (const names of [V24_152.filter(name => name !== 'history-proof.mjs'), [...V24_152, 'unlisted.mjs'], [...V23_151, 'unlisted.mjs']]) {
+    const { root } = await fixture(t, names, { schemaVersion: 24 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+  const { root } = await fixture(t, V24_152, { schemaVersion: 23 });
+  await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+});
+
+test('the v19 to v24 lists are not accepted under another or a malformed schema version', async t => {
+  for (const [names, versions] of [[V19_83, [18, 20, '19', 19.5, null]], [V19_99, [18, 20, '19', 19.5, null]], [V20_115, [19, 21, '20', 20.5, null]],
+    [V21_133, [20, 22, '21', 21.5, null]], [V22_149, [21, 23, '22', 22.5, null]],
+    [V23_151, [22, 24, '23', 23.5, null]], [V24_152, [23, 25, '24', 24.5, null]]]) {
+    for (const schemaVersion of versions) {
+      const { root } = await fixture(t, names, { schemaVersion });
+      await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+    }
+  }
+});
+
+test('new builds are written with the current schema and the current list', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-s19-write-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const name of PLUGIN_PAYLOAD_FILES) await fs.writeFile(path.join(root, name), `fixture ${name}`);
+  const written = await writeArtifactIntegrity(root);
+  assert.equal(written.schemaVersion, PLUGIN_SCHEMA_VERSION);
+  assert.deepEqual(Object.keys(written.files).sort(), [...PLUGIN_PAYLOAD_FILES]);
+  assert.equal((await verifyArtifactIntegrity(root)).buildId, written.buildId);
+});

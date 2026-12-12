@@ -34,9 +34,13 @@ export function refreshIntentForGatewayEvent(frame: GatewayFrame, selectedSessio
     // non-assistant deliveries still need a canonical read while running.
     const questions = Array.isArray(delivery.questions) && delivery.questions.length > 0;
     const asyncDelivery = Boolean(delivery.itemId) && (message.role !== 'assistant' || questions);
+    // Live Voice lines have no live row and no call panel any more, so read them while a run is going.
+    const provenance = recordValue(message.provenance);
+    const voice = provenance.kind === 'realtime_voice' && provenance.sourceChannel === 'talk';
     return { detail: concernsSelectedSession ? event : '', refreshSessions: false, refreshRegistry: false, refreshHistory: concernsSelectedSession,
-      ...(concernsSelectedSession && (remoteInput || asyncDelivery) ? { refreshDuringRun: true } : {}),
-      ...(concernsSelectedSession && asyncDelivery && !remoteInput ? { throttleDuringRun: true } : {}) };
+      ...(concernsSelectedSession && (remoteInput || asyncDelivery || voice) ? { refreshDuringRun: true } : {}),
+      // Spoken lines come in bursts, so they share the two-second batch instead of the urgent path.
+      ...(concernsSelectedSession && ((asyncDelivery && !remoteInput) || voice) ? { throttleDuringRun: true } : {}) };
   }
 
   if (event === 'sessions.changed') {

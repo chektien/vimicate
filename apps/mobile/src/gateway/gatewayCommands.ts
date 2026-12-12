@@ -13,7 +13,7 @@ export const LOCAL_COMMANDS: GatewayCommand[] = [
   { name: 'commands', description: 'list Vimicate and OpenClaw commands', acceptsArgs: false, aliases: [] },
   { name: 'context', description: 'show selected workspace context', acceptsArgs: false, aliases: [] },
   { name: 'deny', description: 'deny a pending approval', acceptsArgs: true, aliases: [] },
-  { name: 'diagnostics', description: 'show the retained RN fatal breadcrumb and history read counts (reset-reads starts a new count window, lag shows recorded stalls)', acceptsArgs: false, aliases: [] },
+  { name: 'diagnostics', description: 'show the retained RN fatal breadcrumb and history read counts (reset-reads starts a new count window, lag shows recorded stalls, voice shows the Live Voice mic uplink)', acceptsArgs: false, aliases: [] },
   { name: 'files', description: 'browse project files', acceptsArgs: false, aliases: [] },
   { name: 'help', description: 'show Vim and keyboard shortcuts', acceptsArgs: false, aliases: ['h', 'shortcuts'] },
   { name: 'healthcheck', description: 'read Gateway health', acceptsArgs: false, aliases: [] },
@@ -33,6 +33,7 @@ export const LOCAL_COMMANDS: GatewayCommand[] = [
   { name: 'thread-sort', description: 'set activity or manual project order', acceptsArgs: true, aliases: [] },
   { name: 'update-notes', description: 'reopen and focus the latest app update notes', acceptsArgs: false, aliases: [] },
   { name: 'verbose', description: 'show or hide raw detail rows', acceptsArgs: true, aliases: [] },
+  { name: 'voice', description: 'start Live Voice in this thread (:voice show goes to the call, :voice end ends it)', acceptsArgs: true, aliases: [] },
   { name: 'write', description: 'send the current prompt', acceptsArgs: false, aliases: ['w', 'send'] },
 ];
 

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useCommittedHandlers } from '../ui/useCommittedHandlers';
 import { promptTouchRequestsSoftwareKeyboard } from './softwareKeyboardPolicy';
 import type { Selection } from './vimPromptCore';
 
@@ -16,5 +17,7 @@ export function usePromptKeyboardController(enterAndFocus: (selection?: Selectio
     setHardwareConnected(connected);
     if (connected) hide();
   };
-  return { requested, forced: requested && hardwareConnected, hardwareConnected, activateFromTouch, request, hide, dismiss, recordHardware };
+  // Stable identities keep the memoised prompt pane out of unrelated shell commits.
+  const handlers = useCommittedHandlers({ activateFromTouch, request, hide, dismiss, recordHardware });
+  return { requested, forced: requested && hardwareConnected, hardwareConnected, ...handlers };
 }

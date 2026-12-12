@@ -5,7 +5,26 @@ export const disconnectedSendNotice = 'Message not sent. Your draft is kept and 
 export const activeCommandBlockedNotice = 'Command not sent. Your draft is kept. Wait for this task to finish, or send ordinary text to update it. Use :interrupt <prompt> only if you want to stop it and start a new turn.';
 export const busyConversationNotice = 'This conversation is busy. Your draft is kept. Try again when the current task finishes.';
 
-export function runFailureNoticeText(detail: string, options: { recorded?: boolean; background?: boolean; label?: string } = {}) {
+// A Live Voice consult run the Vimicate route guard did not admit: the run id
+// names a Talk consult and the error names the guard's reserved route.
+const TALK_CONSULT_RUN = /^talk-realtime-(?:relay-)?consult-/u;
+const LIVE_VOICE_REFUSAL = /^Unknown model: vimicate-live-voice\/blocked-([a-z-]+)$/u;
+const LIVE_VOICE_CAUSE: Record<string, string> = {
+  'runtime-unsupported': "This thread's runtime can't take voice work yet.",
+  'auth-profile-pinned': 'This thread pins an auth profile that Live Voice cannot carry yet.',
+  'model-selection-locked': "This thread's model selection is locked.",
+};
+
+function liveVoiceRefusalNotice(detail: string) {
+  const refusal = LIVE_VOICE_REFUSAL.exec(detail.trim());
+  if (!refusal) return null;
+  const cause = LIVE_VOICE_CAUSE[refusal[1] ?? ''] ?? "The Gateway couldn't confirm this thread's model.";
+  return `Live Voice did not hand this request to the agent. ${cause} Nothing ran and the thread's model is unchanged. Type the request to run it.\nTechnical details\n${detail.trim().slice(0, 1600)}`;
+}
+
+export function runFailureNoticeText(detail: string, options: { recorded?: boolean; background?: boolean; label?: string; runId?: string } = {}) {
+  const refusal = !options.background && options.runId && TALK_CONSULT_RUN.test(options.runId) ? liveVoiceRefusalNotice(detail) : null;
+  if (refusal) return refusal;
   const saved = options.recorded ? 'Message saved. ' : 'This error does not confirm whether your message was saved. ';
   const label = options.label ?? 'Assistant could not complete this turn';
   const headline = options.background
@@ -21,6 +40,7 @@ export function runFailureDetail(value: string) {
   const offset = value.indexOf(separator);
   if (offset < 0) return value;
   const detail = value.slice(offset + separator.length);
+  if (liveVoiceRefusalNotice(detail) === value) return detail;
   for (const label of ['Run failed', 'Run timed out', 'Assistant could not complete this turn', 'The assistant reported an error']) {
     if (runFailureNoticeText(detail, { label }) === value) return detail;
   }

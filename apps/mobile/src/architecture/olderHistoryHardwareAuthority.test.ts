@@ -8,9 +8,11 @@ describe('explicit older-history input authority', () => {
     const pane = readFileSync(new URL('../transcript/TranscriptPane.tsx', import.meta.url), 'utf8');
     const viewport = readFileSync(new URL('../transcript/useTranscriptViewport.ts', import.meta.url), 'utf8');
     const request = readFileSync(new URL('../transcript/useOlderHistoryRequestPresentation.ts', import.meta.url), 'utf8');
-    const handler = source.slice(source.indexOf('const onTranscriptKey'), source.indexOf('const handoffResponse'));
+    const keys = readFileSync(new URL('../app/workspaceTranscriptKeys.ts', import.meta.url), 'utf8');
+    const handler = keys.slice(keys.indexOf('export function routeWorkspaceTranscriptKey'), keys.indexOf('function handoffResponse'));
 
     expect(source).not.toContain('useOlderHistoryHardwareAuthority');
+    expect(source).toContain('const onTranscriptKey = (event: HardwareKeyEvent) => routeWorkspaceTranscriptKey(event, {');
     expect(handler).toContain('requestsOlderTranscriptAtReviewTop(');
     expect(handler).toContain('transcriptNavigationRef.current.cursor.row');
     expect(handler).toContain('transcript.current?.navigationSourceRows() ?? []');

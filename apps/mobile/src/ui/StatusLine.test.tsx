@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({
   View: ({ children, style }: { children?: React.ReactNode; style?: unknown }) => <div data-style={JSON.stringify(style)}>{children}</div>,
-  Text: ({ children, style }: { children?: React.ReactNode; style?: unknown }) => <span data-style={JSON.stringify(style)}>{children}</span>,
+  Text: ({ children, style, accessibilityLabel, accessibilityRole }: { children?: React.ReactNode; style?: unknown; accessibilityLabel?: string; accessibilityRole?: string }) =>
+    <span data-style={JSON.stringify(style)} aria-label={accessibilityLabel} data-role={accessibilityRole}>{children}</span>,
   Pressable: ({ children, onPress, style, accessibilityLabel }: { children?: React.ReactNode; onPress?: () => void; style?: unknown; accessibilityLabel?: string }) =>
     <button data-style={JSON.stringify(style)} aria-label={accessibilityLabel} onClick={onPress}>{children}</button>,
   ScrollView: ({ children, contentContainerStyle, style, ...props }: { children?: React.ReactNode; contentContainerStyle?: unknown; style?: unknown; [key: string]: unknown }) =>
@@ -77,4 +78,41 @@ it.each([true, false])('shows host overload beside quota only when unhealthy, in
   await act(async () => root.render(<StatusLine {...base} hostHealth={{ segment: { text: 'gw slow', tone: 'critical', label: 'Critical: Gateway history reads are slow' }, rows }} />));
   expect(container.textContent).not.toContain('longest freeze');
   expect((container.querySelector('[aria-label^="Critical"]') as HTMLElement).querySelector('span')!.dataset.style).toContain('#fb4934');
+});
+
+it.each([true, false])('renders the Live Voice segment right after the mode with the footer layout at compact=%s', async (compact) => {
+  await act(async () => root.render(<StatusLine compact={compact} mode="insert" path="p" branch="main" detail="d" position="1:1"
+    voice={(segmentCompact) => <span data-voice>{`voice-${segmentCompact}`}</span>} />));
+  const voice = container.querySelector('[data-voice]')!;
+  expect(voice.textContent).toBe(`voice-${compact}`);
+  expect(voice.previousElementSibling?.textContent).toBe('insert');
+});
+
+it('lets the compact detail yield room while a Live Voice notice shows, and only then', async () => {
+  const detailStyle = () => JSON.stringify([...container.querySelectorAll('span')].find(node => node.textContent === 'a long status detail')?.getAttribute('data-style') ?? '');
+  await act(async () => root.render(<StatusLine compact mode="insert" path="p" branch="main" detail="a long status detail" position="1:1" />));
+  const without = detailStyle();
+  await act(async () => root.render(<StatusLine compact mode="insert" path="p" branch="main" detail="a long status detail" position="1:1" voice={() => <span>≋ busy</span>} />));
+  expect(detailStyle()).not.toBe(without);
+  expect(detailStyle()).toContain('maxWidth');
+});
+
+it.each([true, false])('names a startup state as plain text, never through the quota control, at compact=%s', async (compact) => {
+  const refresh = vi.fn();
+  await act(async () => root.render(<StatusLine compact={compact} mode="normal" path="~" branch=""
+    detail="project registry unavailable; refresh to retry" startup="can't reach Gateway" position="1:1" onRefreshQuota={refresh} />));
+  const startup = container.querySelector('[aria-label="Workspace status can\'t reach Gateway"]') as HTMLElement;
+  expect(startup.tagName).toBe('SPAN');
+  expect(startup.dataset.role).toBe('text');
+  expect(startup.textContent).toBe("can't reach Gateway");
+  expect(container.querySelector('button')).toBeNull();
+  expect(container.innerHTML).not.toContain('Provider quota');
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('shows no startup segment once a conversation supplies quota', async () => {
+  await act(async () => root.render(<StatusLine mode="normal" path="~/repos/demo" branch="" detail="projects ready" position="1:1"
+    quota={{ text: '5h 80% 2h', tone: 'normal', provider: 'openai' }} />));
+  expect(container.querySelector('[aria-label^="Workspace status"]')).toBeNull();
+  expect((container.querySelector('button') as HTMLButtonElement).getAttribute('aria-label')).toBe('Provider quota 5h 80% 2h');
 });

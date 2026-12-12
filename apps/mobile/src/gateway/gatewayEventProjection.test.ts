@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
-import { pendingApprovalMessages, projectGatewayEvent, projectRegisteredGatewayEvent, reconcilePendingApprovalMessages, upsertLiveMessage } from './gatewayEventProjection';
+import { pendingApprovalMessages, projectGatewayEvent, projectRegisteredGatewayEvent, upsertLiveMessage } from './gatewayEventProjection';
+import { reconcilePendingApprovalMessages } from './pendingApprovalReconciliation';
 import { transcriptMessageIsFoldedByDefault } from '../transcript/transcriptRowBudget';
 import { buildTranscriptRenderRows } from '../transcript/transcriptRenderRows';
 import { LiveMessagePublicationBuffer, flushBufferedLiveMessages } from './liveMessagePublication';
@@ -48,6 +49,20 @@ describe('structured gateway event projection', () => {
       state: 'complete',
       attachments: [{ filename: 'capture.png', mimeType: 'image/png', uri: '/api/chat/media/outgoing/capture.png' }],
     });
+  });
+
+  // The /restart command replies in OpenClaw 2026.11.11 (patched scheduled, stock
+  // scheduled, disabled, non-owner and failed), as its gateway-injected final.
+  it.each([
+    '⚙️ Restart requested. OpenClaw first lets running turns finish, for up to 5 minutes, and then stops them, so this can take several minutes. A "Gateway restart ok" message follows when it is back.',
+    '⚙️ Restarting OpenClaw in-process (SIGUSR2); back in a few seconds.',
+    '⚠️ /restart is disabled (commands.restart=false).',
+    'You are not authorized to use this owner-only command.',
+    '⚠️ Restart failed (launchctl). Details: exit 5',
+    '⚠️ Restart failed: could not persist the post-restart acknowledgement.',
+  ])('shows the Gateway /restart reply as its own assistant row: %s', text => {
+    const message = { role: 'assistant', content: [{ type: 'text', text }], model: 'gateway-injected', excludeFromContext: true, __openclaw: { contextFreeCommand: true } };
+    expect(projectGatewayEvent({ event: 'chat', payload: { sessionKey: 'one', runId: 'restart-run', state: 'final', message } }, 'one')?.message).toMatchObject({ role: 'assistant', text });
   });
 
   it('suppresses assistant sentinels without discarding media or ordinary NO', () => {

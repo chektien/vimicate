@@ -18,10 +18,12 @@ describe('project rail startup presentation', () => {
     expect(projectRailStartupPresentation([realProject], { paired: false, registryReady: false, fixture: false })).toEqual({
       projects: [],
       emptyLabel: 'pair to load projects',
+      awaitingRegistry: false,
     });
     expect(projectRailStartupPresentation([realProject], { paired: true, registryReady: false, fixture: false })).toEqual({
       projects: [],
       emptyLabel: 'loading projects…',
+      awaitingRegistry: true,
     });
   });
 
@@ -29,10 +31,12 @@ describe('project rail startup presentation', () => {
     expect(projectRailStartupPresentation([realProject], { paired: true, registryReady: true, fixture: false })).toEqual({
       projects: [realProject],
       emptyLabel: 'no projects found',
+      awaitingRegistry: false,
     });
     expect(projectRailStartupPresentation([realProject], { paired: false, registryReady: false, fixture: true })).toEqual({
       projects: [realProject],
       emptyLabel: 'no projects found',
+      awaitingRegistry: false,
     });
   });
 });

@@ -4,16 +4,18 @@ import { providerQuotaForProject } from './providerQuota';
 
 const now = Date.UTC(2026, 10, 10);
 const endpoint = 'wss://home.example/socket';
-const policies = [{ gatewayOrigin: 'wss://home.example', provider: 'anthropic', profileId: 'anthropic:home' }];
+const policies = [{ gatewayOrigin: 'wss://home.example', provider: 'anthropic', profileId: 'anthropic:alpha' }];
 const usage = () => ({ updatedAt: now, providers: [
   { provider: 'anthropic', observedAt: now - 120000, source: 'cli-rate-limit-event', windows: [
     { label: '5h', usedPercent: 99, resetAt: now + 3600000 }, { label: 'Week', usedPercent: 20 },
   ] },
   { provider: 'openai', windows: [{ label: '5h', usedPercent: 50 }] },
 ] });
-const auth = (profileOrder: unknown = ['anthropic:home']) => ({ ts: now, providers: [{
+/** A plugin without the Antigravity quota method answers the way an older Gateway plugin does. */
+const unknownAntigravity = () => Object.assign(new Error('unknown method: vimicate.antigravity.usage'), { gatewayCode: 'INVALID_REQUEST' });
+const auth = (profileOrder: unknown = ['anthropic:alpha']) => ({ ts: now, providers: [{
   provider: 'anthropic', profileOrder,
-  profiles: [{ profileId: 'anthropic:home', type: 'token', status: 'static' }],
+  profiles: [{ profileId: 'anthropic:alpha', type: 'token', status: 'static' }],
 }] });
 function fixture(identity: unknown = auth(), target = endpoint, policy: unknown = policies) {
   const payload = usage();
@@ -22,6 +24,7 @@ function fixture(identity: unknown = auth(), target = endpoint, policy: unknown 
       if (identity instanceof Error) throw identity;
       return identity as Record<string, unknown>;
     }
+    if (method === 'vimicate.antigravity.usage') throw unknownAntigravity();
     return payload;
   });
   return { payload, request, load: async () => (await readUsage(request, target, policy, now)).payload };
@@ -68,7 +71,7 @@ describe('account-scoped weekly-only quota policy', () => {
       expect(quota(await fixture(auth(), target, [{ ...policies[0]!, gatewayOrigin: 'wss://[0:0:0:0:0:0:0:1]' }]).load())).toMatchObject({ text: expect.stringContaining('5h 1%') });
     }
   });
-  it.each([['anthropic:work'], ['anthropic:home', 'anthropic:work'], [], null, 'anthropic:home'])('does not hide another or ambiguous account %j', async (order) => {
+  it.each([['anthropic:beta'], ['anthropic:alpha', 'anthropic:beta'], [], null, 'anthropic:alpha'])('does not hide another or ambiguous account %j', async (order) => {
     const test = fixture(auth(order)); expect(await test.load()).toEqual(test.payload);
   });
   it.each([null, {}, { providers: null }, { ...auth(), ts: now - 60001 }, new Error('unsupported')])('fails open to ordinary reported windows if identity is unavailable %#', async (identity) => {
@@ -93,26 +96,43 @@ describe('account-scoped weekly-only quota policy', () => {
     expect(quota(await failed.load())?.text).toBe('quota rate-limited');
   });
   it('accepts that a switch between selection and usage can filter one reading, corrected by the next read', async () => {
-    const payload = usage(); let selected = 'anthropic:home';
+    const payload = usage(); let selected = 'anthropic:alpha';
     const request = vi.fn(async (method: string) => {
       if (method === 'models.authStatus') return auth([selected]);
-      selected = 'anthropic:work'; return payload;
+      if (method === 'vimicate.antigravity.usage') throw unknownAntigravity();
+      selected = 'anthropic:beta'; return payload;
     });
     // No trailing auth read: it would refresh the shared Gateway usage slot under another key on every read.
     expect(quota((await readUsage(request, endpoint, policies, now)).payload)?.text).toBe('last known 2m · Week 80%');
-    expect(request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status']);
+    expect(request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status', 'vimicate.antigravity.usage']);
     expect((await readUsage(request, endpoint, policies, now)).payload).toEqual(payload);
   });
   it('reads selection once, before usage, when no weekly-only policy applies', async () => {
-    const test = fixture(auth(['anthropic:work']));
+    const test = fixture(auth(['anthropic:beta']));
     await test.load();
     // A trailing auth read would refresh the Gateway usage cache under another key.
-    expect(test.request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status']);
+    expect(test.request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status', 'vimicate.antigravity.usage']);
   });
   it('sends nothing further once its owner retires', async () => {
     let owned = true;
     const request = vi.fn(async (method: string) => { if (method === 'models.authStatus') { owned = false; return auth(); } return usage(); });
     await expect(readUsage(request, endpoint, policies, now, undefined, () => owned)).rejects.toThrow('retired');
     expect(request.mock.calls.map(call => call[0])).toEqual(['models.authStatus']);
+  });
+  it('sends no Antigravity read once its owner retires during usage, and leaves no rejection unobserved', async () => {
+    let owned = true;
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const request = vi.fn(async (method: string) => {
+        if (method === 'models.authStatus') return auth();
+        if (method === 'usage.status') { owned = false; throw new Error('Gateway disconnected'); }
+        return usage();
+      });
+      await expect(readUsage(request, endpoint, policies, now, undefined, () => owned)).rejects.toThrow();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(request.mock.calls.map(call => call[0])).toEqual(['models.authStatus', 'usage.status']);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally { process.off('unhandledRejection', unhandled); }
   });
 });

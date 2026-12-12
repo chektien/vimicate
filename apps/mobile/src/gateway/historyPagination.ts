@@ -108,11 +108,13 @@ function retainingRecoveredHistoryContent(previous: WorkspaceMessage | undefined
     ...(previous.role === 'tool' ? { role: 'tool' as const, ...(previous.tool ? { tool: previous.tool } : {}) } : {}),
     text: previous.text,
     ...(previous.attachments ? { attachments: previous.attachments } : {}),
+    ...(previous.omittedAttachments ? { omittedAttachments: previous.omittedAttachments } : {}),
     recovery: previous.recovery,
   };
 }
 
-export function mergeOlderHistory(older: WorkspaceMessage[], current: WorkspaceMessage[], sessionKey: string) {
+/** `at` is where the older rows join `current` before chronology, normally its start, else beside their own turn. */
+export function mergeOlderHistory(older: WorkspaceMessage[], current: WorkspaceMessage[], sessionKey: string, at = 0) {
   const scopedOlder = older.filter((message) => message.sessionKey === sessionKey);
   const previous = new Map(current.filter(row => row.source === 'history').map(row => [JSON.stringify([row.sessionKey, row.transcriptSessionId, row.id]), row]));
   const fresh = scopedOlder.map(row => {
@@ -121,8 +123,9 @@ export function mergeOlderHistory(older: WorkspaceMessage[], current: WorkspaceM
   });
   const retained = retainedHistoryRecords(current.filter(row => row.source === 'history'), fresh);
   const retainedSet = new Set(retained);
+  const kept = (rows: WorkspaceMessage[]) => rows.filter(row => row.source !== 'history' || retainedSet.has(row));
   const merged = withoutAmbiguousAcceptedAliases(authoritativeHistoryChronology(
-    deduplicated([...fresh, ...current.filter(row => row.source !== 'history' || retainedSet.has(row))].filter((message) => !isSyntheticHistoryCompletion(message))),
+    deduplicated([...kept(current.slice(0, at)), ...fresh, ...kept(current.slice(at))].filter((message) => !isSyntheticHistoryCompletion(message))),
     (message) => message.source === 'history',
   ));
   // Older paging may restore an orphan's exact saved proof. Do not run the

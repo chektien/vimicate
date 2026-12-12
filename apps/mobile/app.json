@@ -26,6 +26,10 @@
       "infoPlist": {
         "UIRequiresFullScreen": false,
         "NSLocalNetworkUsageDescription": "Vimicate connects directly to your private OpenClaw Gateway on the local network.",
+        "NSMicrophoneUsageDescription": "Vimicate uses the microphone only while a Live Voice call with your agent is on.",
+        "UIBackgroundModes": [
+          "audio"
+        ],
         "VimicateKeychainScope": "application"
       }
     },
@@ -56,6 +60,7 @@
         "expo-camera",
         {
           "cameraPermission": "Allow Vimicate to scan an OpenClaw setup code.",
+          "microphonePermission": "Vimicate uses the microphone only while a Live Voice call with your agent is on.",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true
         }

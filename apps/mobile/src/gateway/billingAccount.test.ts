@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { billingForProject, billingLabelsFor, billingSelections } from './billingAccount';
+import { accountKey, billingForProject, billingLabelsFor, billingSelections, normalizedAgentId } from './billingAccount';
 import { readUsage } from './providerUsagePolicy';
 import { providerChrome } from './providerChrome';
 
 const now = Date.UTC(2026, 10, 20, 11, 20);
 const endpoint = 'wss://home.example/socket';
 const labels = [
-  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:fixture-home', label: 'home' },
-  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:work', label: 'work' },
+  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:alpha', label: 'primary' },
+  { gatewayOrigin: 'wss://home.example', profileId: 'anthropic:beta', label: 'secondary' },
   { gatewayOrigin: 'wss://other.example', profileId: 'openai:me@example.com', label: 'elsewhere' },
 ];
 const anthropic = (profileOrder?: unknown) => ({
   provider: 'anthropic', ...(profileOrder === undefined ? {} : { profileOrder }),
-  profiles: [{ profileId: 'anthropic:fixture-home', type: 'token', status: 'static' }, { profileId: 'anthropic:work', type: 'token', status: 'static' }],
+  profiles: [{ profileId: 'anthropic:alpha', type: 'token', status: 'static' }, { profileId: 'anthropic:beta', type: 'token', status: 'static' }],
 });
 const openai = { provider: 'openai', profiles: [{ profileId: 'openai:me@example.com', type: 'oauth', status: 'ok' }] };
 const auth = (...providers: unknown[]) => ({ ts: now, providers });
@@ -22,36 +22,36 @@ const snapshot = (identity: unknown, receivedAt = now, configured: unknown = lab
 
 describe('configured billing account', () => {
   it('names the single account a fail-closed Claude order bills to', () => {
-    expect(billingForProject(snapshot(auth(anthropic(['anthropic:fixture-home']))), claude, 'connected', now, null)).toEqual({
-      text: 'home', pinned: false, tone: 'normal', accessibilityLabel: 'Billing account home',
+    expect(billingForProject(snapshot(auth(anthropic(['anthropic:alpha']))), claude, 'connected', now, null)).toEqual({
+      text: 'primary', pinned: false, tone: 'normal', accessibilityLabel: 'Billing account primary',
     });
   });
 
   it("shows no chip for another agent's conversation, whose order may differ", () => {
-    expect(billingForProject(snapshot(auth(anthropic(['anthropic:fixture-home']))), { agentRuntime: 'claude-cli', sessionKey: 'agent:other:direct:x' } as never, 'connected', now, null)).toBeNull();
+    expect(billingForProject(snapshot(auth(anthropic(['anthropic:alpha']))), { agentRuntime: 'claude-cli', sessionKey: 'agent:other:direct:x' } as never, 'connected', now, null)).toBeNull();
   });
 
   it('names no account for a thread without a pin when the order lists several, as managed Claude CLI refuses that run', () => {
-    expect(billingForProject(snapshot(auth(anthropic(['anthropic:work', 'anthropic:fixture-home']))), claude, 'connected', now, null)).toBeNull();
+    expect(billingForProject(snapshot(auth(anthropic(['anthropic:beta', 'anthropic:alpha']))), claude, 'connected', now, null)).toBeNull();
   });
 
   it("prefers the thread's own pin over the configured order", () => {
-    const order = snapshot(auth(anthropic(['anthropic:fixture-home'])));
-    expect(billingForProject(order, claude, 'connected', now, { provider: 'anthropic', label: 'homework' })).toEqual({
-      text: 'homework', pinned: true, tone: 'normal', accessibilityLabel: 'Billing account homework, pinned to this thread',
+    const order = snapshot(auth(anthropic(['anthropic:alpha'])));
+    expect(billingForProject(order, claude, 'connected', now, { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') })).toEqual({
+      text: 'secondary', pinned: true, tone: 'normal', accessibilityLabel: 'Billing account secondary, pinned to this thread',
     });
     // A pin for another provider says nothing about this runtime's account.
-    expect(billingForProject(order, claude, 'connected', now, { provider: 'openai', label: 'account' })).toBeNull();
+    expect(billingForProject(order, claude, 'connected', now, { provider: 'openai', label: 'account', key: accountKey('openai:other', 'main') })).toBeNull();
   });
 
   it("shows no account while the thread's pin is unknown, rather than guessing from the order", () => {
-    expect(billingForProject(snapshot(auth(anthropic(['anthropic:fixture-home']))), claude, 'connected', now)).toBeNull();
+    expect(billingForProject(snapshot(auth(anthropic(['anthropic:alpha']))), claude, 'connected', now)).toBeNull();
   });
 
   it('is generic across runtimes and never shows an email from any label source', () => {
     // The label configured for another Gateway does not apply here.
     // An email-shaped id becomes the generic label, which names no account and is hidden.
-    expect(billingForProject(snapshot(auth(anthropic(['anthropic:fixture-home']), openai)), codex, 'connected', now, null)).toBeNull();
+    expect(billingForProject(snapshot(auth(anthropic(['anthropic:alpha']), openai)), codex, 'connected', now, null)).toBeNull();
     const copied = [{ gatewayOrigin: 'wss://home.example', profileId: 'openai:me@example.com', label: 'me@example.com' }];
     expect(billingForProject(snapshot(auth(openai), now, copied), codex, 'connected', now, null)).toBeNull();
     expect(billingSelections(auth({ provider: 'openai', profiles: [{ profileId: 'openai:pro' }] }), new Map(), now, 'main')![0]!.labels).toEqual(['pro']);
@@ -62,23 +62,23 @@ describe('configured billing account', () => {
   });
 
   it('prefers a configured label, then the Gateway display name, then the profile name', () => {
-    const named = auth({ provider: 'anthropic', profileOrder: ['anthropic:fixture-home', 'anthropic:other', 'anthropic:third'], profiles: [
-      { profileId: 'anthropic:fixture-home', displayName: 'Personal' }, { profileId: 'anthropic:other', displayName: 'Lab Max subscription' }, { profileId: 'anthropic:third', displayName: 'x@y.z' },
+    const named = auth({ provider: 'anthropic', profileOrder: ['anthropic:alpha', 'anthropic:other', 'anthropic:third'], profiles: [
+      { profileId: 'anthropic:alpha', displayName: 'Alpha Display' }, { profileId: 'anthropic:other', displayName: 'Lab Max subscription' }, { profileId: 'anthropic:third', displayName: 'x@y.z' },
     ] });
-    expect(billingSelections(named, billingLabelsFor(endpoint, labels), now, 'main')![0]!.labels).toEqual(['home', 'Lab Max subs', 'third']);
+    expect(billingSelections(named, billingLabelsFor(endpoint, labels), now, 'main')![0]!.labels).toEqual(['primary', 'Lab Max subs', 'third']);
   });
 
   it('keeps raw profile ids out of the selection it hands to the UI', () => {
-    expect(JSON.stringify(snapshot(auth(anthropic(['anthropic:fixture-home']), openai)).billing)).not.toMatch(/anthropic:|@/);
+    expect(JSON.stringify(snapshot(auth(anthropic(['anthropic:alpha']), openai)).billing)).not.toMatch(/anthropic:|@/);
   });
 
-  it.each([['anthropic:fixture-home', 7], 'anthropic:fixture-home', ['anthropic:fixture-home', ''], null])('names no account for a malformed order %j', (order) => {
+  it.each([['anthropic:alpha', 7], 'anthropic:alpha', ['anthropic:alpha', ''], null])('names no account for a malformed order %j', (order) => {
     expect(billingForProject(snapshot(auth(anthropic(order))), claude, 'connected', now, null)).toBeNull();
   });
 
   it.each([
-    ['no order with a single saved credential', { provider: 'anthropic', profiles: [{ profileId: 'anthropic:fixture-home' }] }],
-    ['an order repeating one profile', anthropic(['anthropic:fixture-home', 'anthropic:fixture-home'])],
+    ['no order with a single saved credential', { provider: 'anthropic', profiles: [{ profileId: 'anthropic:alpha' }] }],
+    ['an order repeating one profile', anthropic(['anthropic:alpha', 'anthropic:alpha'])],
     ['an order of the native CLI profile', { provider: 'anthropic', profileOrder: ['anthropic:claude-cli'], profiles: [{ profileId: 'anthropic:claude-cli' }] }],
   ])('names no Claude CLI account for %s, which managed Claude CLI refuses', (_, row) => {
     expect(billingForProject(snapshot(auth(row)), claude, 'connected', now, null)).toBeNull();
@@ -95,18 +95,18 @@ describe('configured billing account', () => {
   });
 
   it('never matches an unscoped read to an unscoped conversation', () => {
-    const unscoped = { billing: billingSelections(auth(anthropic(['anthropic:fixture-home'])), new Map(), now, ''), receivedAt: now };
+    const unscoped = { billing: billingSelections(auth(anthropic(['anthropic:alpha'])), new Map(), now, ''), receivedAt: now };
     expect(billingForProject(unscoped, { agentRuntime: 'claude-cli', sessionKey: 'local-session' } as never, 'connected', now, null)).toBeNull();
   });
 
   it('honours an explicit empty order instead of inferring the only saved account', () => {
-    const single = auth({ provider: 'anthropic', profileOrder: [], profiles: [{ profileId: 'anthropic:fixture-home' }] });
+    const single = auth({ provider: 'anthropic', profileOrder: [], profiles: [{ profileId: 'anthropic:alpha' }] });
     expect(billingForProject(snapshot(single), claude, 'connected', now, null)).toBeNull();
   });
 
   it('dims the last known account while offline and drops it with the quota horizon', () => {
-    const known = snapshot(auth(anthropic(['anthropic:fixture-home'])));
-    expect(billingForProject(known, claude, 'disconnected', now, null)).toMatchObject({ text: 'home', tone: 'offline' });
+    const known = snapshot(auth(anthropic(['anthropic:alpha'])));
+    expect(billingForProject(known, claude, 'disconnected', now, null)).toMatchObject({ text: 'primary', tone: 'offline' });
     expect(billingForProject({ ...known, receivedAt: now - 10 * 60 * 1000 - 1 }, claude, 'connected', now, null)).toBeNull();
   });
 
@@ -115,25 +115,40 @@ describe('configured billing account', () => {
   });
 
   it('reads the labelled selection once, just before usage', async () => {
-    const request = vi.fn(async (method: string) => method === 'usage.status' ? { updatedAt: now, providers: [] } : auth(anthropic(['anthropic:fixture-home'])));
+    const request = vi.fn(async (method: string) => {
+      if (method === 'vimicate.antigravity.usage') throw Object.assign(new Error(`unknown method: ${method}`), { gatewayCode: 'INVALID_REQUEST' });
+      return method === 'usage.status' ? { updatedAt: now, providers: [] } : auth(anthropic(['anthropic:alpha']));
+    });
     const read = await readUsage(request, endpoint, [], now, labels);
-    expect(read.billing).toEqual([{ provider: 'anthropic', agentId: '', labels: ['home'], explicitSingle: true }]);
-    expect(request.mock.calls.map((call) => call[0])).toEqual(['models.authStatus', 'usage.status']);
+    // A read for no named agent keeps the label but has no identity to match: profile ids are per agent.
+    expect(read.billing).toEqual([{ provider: 'anthropic', agentId: '', labels: ['primary'], keys: [''], explicitSingle: true }]);
+    // The Antigravity quota read (a plugin without it here) runs alongside usage, after selection.
+    expect(request.mock.calls.map((call) => call[0])).toEqual(['models.authStatus', 'usage.status', 'vimicate.antigravity.usage']);
+    const scoped = await readUsage(request, endpoint, [], now, labels, () => true, 'main');
+    expect(scoped.billing?.[0]?.keys).toEqual([accountKey('anthropic:alpha', 'main')]);
+    expect(accountKey('anthropic:alpha', 'main')).not.toBe(accountKey('anthropic:alpha', 'other'));
+    expect(accountKey('anthropic:alpha', ' Main ')).toBe(accountKey('anthropic:alpha', 'main'));
+    expect(normalizedAgentId('Agent Two')).toBe('agent-two');
+    expect(normalizedAgentId('')).toBe('');
+    expect(normalizedAgentId('@@')).toBe('main');
   });
 
   it('keeps usage but names no account when an older Gateway lacks auth status', async () => {
-    const request = vi.fn(async (method: string) => { if (method === 'usage.status') return { providers: [] }; throw new Error('unknown method'); });
-    expect(await readUsage(request, endpoint, [], now, labels)).toEqual({ payload: { providers: [] }, billing: null, clockOffsetMs: 0 });
+    const request = vi.fn(async (method: string) => {
+      if (method === 'usage.status') return { providers: [] };
+      throw Object.assign(new Error(`unknown method: ${method}`), { gatewayCode: 'INVALID_REQUEST' });
+    });
+    expect(await readUsage(request, endpoint, [], now, labels)).toEqual({ payload: { providers: [] }, billing: null, clockOffsetMs: 0, antigravityObservedAt: null });
   });
 
   it('pairs the chip with the quota from one snapshot, and names no account for a fixture quota', () => {
-    const usage = { phase: 'ready' as const, pins: { 'agent:main:direct:vimicate-ios': { sessionId: 'app-1', pin: null, readAt: now } }, snapshot: { payload: { updatedAt: now, providers: [{ provider: 'anthropic', windows: [{ label: 'Week', usedPercent: 93 }] }] }, ...snapshot(auth(anthropic(['anthropic:fixture-home']))) } };
+    const usage = { phase: 'ready' as const, pins: { 'agent:main:direct:vimicate-ios': { sessionId: 'app-1', pin: null, readAt: now } }, snapshot: { payload: { updatedAt: now, providers: [{ provider: 'anthropic', windows: [{ label: 'Week', usedPercent: 93 }] }] }, ...snapshot(auth(anthropic(['anthropic:alpha']))) } };
     expect(providerChrome(usage, claude, 'connected', undefined, now)).toEqual({
       quota: { provider: 'anthropic', text: 'Week 7%', tone: 'warning' },
-      billing: { text: 'home', pinned: false, tone: 'normal', accessibilityLabel: 'Billing account home' },
+      billing: { text: 'primary', pinned: false, tone: 'normal', accessibilityLabel: 'Billing account primary' },
     });
     // A pin read for an earlier generation of the same route is unknown for the current one.
-    const replaced = { ...usage, pins: { 'agent:main:direct:vimicate-ios': { sessionId: 'app-0', pin: { provider: 'anthropic', label: 'homework' }, readAt: now } } };
+    const replaced = { ...usage, pins: { 'agent:main:direct:vimicate-ios': { sessionId: 'app-0', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') }, readAt: now } } };
     expect(providerChrome(replaced, claude, 'connected', undefined, now).billing).toBeNull();
     const fixture = { provider: 'openai', text: '5h 75%', tone: 'normal' as const };
     expect(providerChrome(usage, claude, 'connected', fixture, now)).toEqual({ quota: fixture, billing: null });

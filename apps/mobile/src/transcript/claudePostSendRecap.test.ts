@@ -102,10 +102,17 @@ describe('Claude end_turn text after a final message-tool send', () => {
     expect(conversation(project([...turn(), user, ...second]))).toEqual([...demoted, ...demoted]);
   });
 
+  it('without any result row, demotes only once a later run’s prompt closes the turn', () => {
+    const next = { role: 'user', content: [{ type: 'text', text: 'Next task.' }], timestamp: at + 600_000, idempotencyKey: 'recap-next-run:user',
+      __openclaw: { id: 'next-prompt', transcriptPosition: { source: 'fixture-source', rawSeq: 234 } } };
+    expect(conversation(project(turn().slice(0, 3)))).toEqual([`assistant:${answer}`, `assistant:${recap}`]);
+    expect(conversation(project([...turn().slice(0, 3), next]))).toEqual(demoted);
+  });
+
   type Change = (raw: Raw[]) => unknown[];
   const end = (raw: Raw[], patch: (row: Raw) => Raw) => raw.map((row, index) => index === 2 ? patch(row) : row);
   const refusals: Array<[string, Change]> = [
-    ['missing result', raw => raw.slice(0, 3)],
+    ['missing result and no closing boundary', raw => raw.slice(0, 3)],
     ['missing mirror', raw => [raw[0], raw[2], raw[3]]],
     ['missing native send', raw => raw.slice(1)],
     ['two sends of the reply', raw => [{ ...raw[0]!, timestamp: at - 5, __openclaw: { ...raw[0]!.__openclaw, id: 'native-send-2', externalId: 'native-send-2' } }, ...raw]],

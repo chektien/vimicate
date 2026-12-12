@@ -32,6 +32,7 @@ const COORDINATION = { isControlUiVisible: true, projectSessionMessages: false, 
 if (process.env.VIMICATE_RUN_VISIBILITY_CHILD !== '1') {
   test('hidden native owners never become Vimicate activity, visible owners keep theirs', { skip: !target }, async t => {
     const version = JSON.parse(await fs.readFile(path.join(target, 'package.json'), 'utf8')).version;
+    if (['2026.12.3', '2026.12.4', '2026.12.5'].includes(version)) return t.skip('12.3, 12.4 and 12.5 visibility is accepted by runtime-20261203-acceptance, runtime-20261204-acceptance and runtime-20261205-acceptance');
     if (!fixtures[version]) return t.skip('no visibility fixture for this runtime');
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-run-visibility-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));

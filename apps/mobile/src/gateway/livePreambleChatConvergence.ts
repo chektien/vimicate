@@ -72,7 +72,7 @@ export function reconcileChatAfterRunDetail(rows: WorkspaceMessage[], detail: Wo
     const next = uncoveredLiveChat(row, rows);
     if (next === row) return [row];
     changed = true;
-    return next.text || next.attachments?.length ? [next] : [];
+    return next.text || next.attachments?.length || next.omittedAttachments?.length ? [next] : [];
   });
   return changed ? reconciled : rows;
 }

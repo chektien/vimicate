@@ -10,6 +10,18 @@ describe('transcript publication equality', () => {
     const call: WorkspaceMessage = { ...row, role: 'tool', tool: { name: 'message', summary: 'send', messageSend: { text: 'Checking.', final: false } } };
     expect(sameTranscriptPublication([call], [{ ...call, tool: { ...call.tool!, messageSend: { text: 'Checking.', final: true } } }])).toBe(false);
     expect(sameTranscriptPublication([call], [{ ...call, tool: { ...call.tool!, messageSend: { text: 'Different.', final: false } } }])).toBe(false);
+    const final: WorkspaceMessage = { ...call, tool: { ...call.tool!, messageSend: { text: 'Checking.', final: true } } };
+    expect(sameTranscriptPublication([final], [{ ...final, tool: { ...final.tool!, messageSend: { text: 'Checking.', final: true, explicitFinal: true } } }])).toBe(false);
+    const mirror: WorkspaceMessage = { ...row, deliveryProvenance: { kind: 'message-tool', runId: 'run' } };
+    expect(sameTranscriptPublication([mirror], [{ ...mirror, deliveryProvenance: { kind: 'message-tool', runId: 'run', final: true } }])).toBe(false);
+    expect(sameTranscriptPublication([mirror], [{ ...mirror, deliveryProvenance: { kind: 'message-tool', runId: 'run' } }])).toBe(true);
+    expect(sameTranscriptPublication([mirror], [{ ...mirror, deliveryProvenance: { kind: 'message-tool', runId: 'run', descriptorAbsent: true } }])).toBe(false);
+    expect(sameTranscriptPublication([mirror], [{ ...mirror, runStillActive: true }])).toBe(false);
+    const footer: WorkspaceMessage = { ...row, role: 'run', state: 'complete', runId: 'run' };
+    expect(sameTranscriptPublication([footer], [{ ...footer, runAborted: true }])).toBe(false);
+    const steer: WorkspaceMessage = { ...row, role: 'user', runId: 'own', idempotencyKey: 'own:user' };
+    expect(sameTranscriptPublication([steer], [{ ...steer, steerTargetRunId: 'run' }])).toBe(false);
+    expect(sameTranscriptPublication([{ ...steer, steerTargetRunId: 'run' }], [{ ...steer, steerTargetRunId: 'run' }])).toBe(true);
   });
 
   it('publishes synthesized-image provenance even when rendered text is unchanged', () => {

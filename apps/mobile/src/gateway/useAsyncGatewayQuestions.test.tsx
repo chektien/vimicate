@@ -143,7 +143,8 @@ it.each([{ state: 'pending', selected: true }, { state: 'unconfirmed', selected:
   const sender = vi.fn(); const authority = { current: new HistoryPublicationAuthority(true) };
   const history = vi.fn(async (_key: string, _limit: number, offset: number) => ({ sessionKey: 'a', sessionId: '00000000-0000-4000-8000-000000000001', offset, totalMessages: 160,
     messages: offset === 0 ? [] : [{ role: 'user', content: '> Which?\n\nOne\n\n> Notes?\n\nDone', __openclaw: { id: 'saved', replyToId: 'question' } }], hasMore: offset === 0, ...(offset === 0 ? { nextOffset: 80 } : {}) }));
-  const client = { status: 'connected', connectionRevision: 1, history } as unknown as import('./OpenClawClient').OpenClawClient;
+  const discoveryHistory = (key: string, read: { limit: number; offset: number }) => history(key, read.limit, read.offset);
+  const client = { status: 'connected', connectionRevision: 1, history, discoveryHistory } as unknown as import('./OpenClawClient').OpenClawClient;
   const workspaceHistory = { client, selectedSessionKey: selected ? 'a' : 'other', projects: [project], subscribe: () => () => {}, sessionMessages: () => [] };
   const submit = { current: sender as unknown as ReturnType<typeof useGatewaySubmission> };
   let value!: ReturnType<typeof useAsyncGatewayQuestions>;

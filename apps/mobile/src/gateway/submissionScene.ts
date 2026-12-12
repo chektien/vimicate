@@ -1,4 +1,6 @@
+import type { MutableRefObject } from 'react';
 import { gatewayRequestWasRefused } from './gatewayRequestDelivery';
+import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
 
 /** Preserve definite non-delivery across scene suspension. Uncertain results
  * remain owned by reconciliation, never by an automatic resend. */
@@ -16,4 +18,12 @@ export function submissionScene(ownsScene: () => boolean) {
     }
   };
   return { sceneRetired, awaitOwned };
+}
+
+/** Admits a submission only while its scene is active and pins it to that scene's revision. */
+export function openSubmissionScene(authority: MutableRefObject<HistoryPublicationAuthority>) {
+  if (!authority.current.isActive) return null;
+  const revision = authority.current.capture();
+  const ownsScene = () => authority.current.owns(revision);
+  return { ownsScene, ...submissionScene(ownsScene) };
 }

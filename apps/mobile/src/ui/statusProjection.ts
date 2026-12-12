@@ -1,4 +1,5 @@
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
+import type { GatewayStatus } from '../gateway/OpenClawClient';
 import type { PromptState } from '../prompt/vimPromptCore';
 import type { TranscriptVimState } from '../transcript/transcriptVim';
 import type { WorkspaceFocus } from '../workspace/focusRouting';
@@ -20,6 +21,24 @@ export function sessionUsage(project: WorkspaceProject | undefined) {
   const tokens = project?.contextTokens ? `${project.totalTokens ? compactNumber(project.totalTokens) : '—'}/${compactNumber(project.contextTokens)}` : '';
   const cost = project?.estimatedCostUsd ? `$${project.estimatedCostUsd.toFixed(2)}` : '';
   return [tokens, cost].filter(Boolean).join(' · ');
+}
+
+/**
+ * Names why the footer has no conversation fields yet, e.g. on a cold relaunch
+ * before the project registry lands. Usage and quota belong to a selected
+ * conversation, so the footer says what it is waiting on instead of dropping
+ * them. A paired app still waiting on the registry says whether the Gateway can
+ * be reached, since an offline start never loads projects.
+ */
+export function startupStatus(
+  project: WorkspaceProject | undefined,
+  rail: { emptyLabel: string; awaitingRegistry: boolean },
+  status: GatewayStatus,
+) {
+  if (project) return '';
+  if (!rail.awaitingRegistry || status === 'connected') return rail.emptyLabel;
+  if (status === 'connecting') return 'connecting…';
+  return status === 'idle' ? 'Gateway disconnected' : "can't reach Gateway";
 }
 
 function compactNumber(value: number) { return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value); }

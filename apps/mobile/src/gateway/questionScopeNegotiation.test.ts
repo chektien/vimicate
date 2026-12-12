@@ -84,3 +84,15 @@ it('does not publish a retired upgrade request after a replacement connection al
   expect(value.questionScopeNotice).toBe(''); expect(value.status).toBe('connected');
   expect(requests.filter(r => r.method === 'device.scopes.waitUpgrade')).toHaveLength(0);
 });
+
+it('never replaces the socket for an approval that lands during a Live Voice call, and says it applies on the next reconnect', async () => {
+  upgrade = 'approved'; const value = client(); const issued = vi.fn(); value.onIssuedDeviceToken = issued;
+  const call = value.talk.subscribe(() => undefined); // a live call owns this socket
+  await value.connect({ endpoint: 'ws://qa.test', sessionKey: 'qa', credentialKind: 'deviceToken', credential: 'old-test-token', scopes: ['operator.read', 'operator.write'] });
+  await vi.waitFor(() => expect(value.questionScopeNotice).toBe('Question cards were approved. They turn on the next time Vimicate reconnects. Normal chat still works.'));
+  expect(issued).toHaveBeenCalledWith('approved-test-token', ['operator.read', 'operator.write', 'operator.questions']);
+  expect(requests.filter(r => r.method === 'connect')).toHaveLength(1);
+  call(); await Promise.resolve(); await Promise.resolve();
+  expect(requests.filter(r => r.method === 'connect')).toHaveLength(1);
+  expect(value.status).toBe('connected');
+});

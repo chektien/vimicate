@@ -3,7 +3,7 @@ import { conciseToolSummary, toolActivityFromContent } from '../tooling/toolActi
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { compileTranscriptMarkdown, machineDetailTranscriptLine, plainTranscriptMarkdownLine } from './transcriptMarkdown';
 import { transcriptChronology } from './transcriptChronology';
-import { transcriptGroupPositions, transcriptRolePresentation } from './transcriptPresentation';
+import { transcriptGroupPositions, transcriptMessagePresentation } from './transcriptPresentation';
 import type { TranscriptRenderRow } from './transcriptRenderRows';
 import { actionableErrorHeadline, boundedExpandedTranscriptLine, MACHINE_FOLD_CHARACTER_LIMIT, MAX_EXPANDED_MESSAGE_ROWS, transcriptMessageIsFoldedByDefault, transcriptSourceLineCount } from './transcriptRowBudget';
 import { transcriptReadSkills, skillActivitySummary } from './transcriptSkillInvocation';
@@ -39,7 +39,7 @@ export function buildVisibleTranscriptRenderRows(messages: WorkspaceMessage[], e
       sourceRow += preparedTranscriptMessage(message).sourceLineCount;
       return;
     }
-    const presentation = transcriptRolePresentation(message.role);
+    const presentation = transcriptMessagePresentation(message);
     const prepared = preparedTranscriptMessage(message);
     const folded = foldableMessage(message, prepared.sourceLineCount);
     const collapsed = folded && !expandedMessageIDs.has(message.id);
@@ -134,7 +134,7 @@ export function buildVisibleTranscriptRenderRows(messages: WorkspaceMessage[], e
         const line = compiled[lineInMessage] ?? plainTranscriptMarkdownLine(text);
         return presentation.conversation && line.kind === 'blank' ? [] : [{ compiled: line, lineInMessage }];
       });
-    if (!renderedLines.length && (message.attachments?.length || message.approval)) renderedLines.push({ compiled: plainTranscriptMarkdownLine(''), lineInMessage: 0 });
+    if (!renderedLines.length && (message.attachments?.length || message.omittedAttachments?.length || message.approval)) renderedLines.push({ compiled: plainTranscriptMarkdownLine(''), lineInMessage: 0 });
     renderedLines.forEach(({ compiled: line, lineInMessage, ...disclosure }, renderedIndex) => {
       visible.push({
         ...shared,

@@ -26,6 +26,23 @@ describe('Gateway event refresh batch', () => {
     } finally { batch.clear(); vi.useRealTimers(); }
   });
 
+  it('batches a burst of spoken Live Voice lines during a run on the two-second window, still reading history', () => {
+    vi.useFakeTimers();
+    const batch = new GatewayRefreshBatch();
+    const flush = vi.fn(() => batch.take('one', true));
+    const spoken = (role: string) => ({ event: 'session.message', payload: { sessionKey: 'one', message: { role, provenance: { kind: 'realtime_voice', sourceChannel: 'talk' } } } });
+    try {
+      for (let line = 0; line < 6; line++) {
+        batch.schedule(refreshIntentForGatewayEvent(spoken(line % 2 ? 'assistant' : 'user'), 'one'), 'one', false, flush, true);
+        vi.advanceTimersByTime(200);
+      }
+      expect(flush).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(800);
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(flush.mock.results[0]?.value).toMatchObject({ refreshHistory: true, requiredHistorySessionKey: 'one' });
+    } finally { batch.clear(); vi.useRealTimers(); }
+  });
+
   it('cancels the pending timer on suspension and admits a new batch after resume', () => {
     vi.useFakeTimers();
     const batch = new GatewayRefreshBatch();

@@ -5,6 +5,14 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
+/** The text from `start` up to `end`, failing instead of silently widening when an anchor drifts. */
+const between = (text: string, start: string, end: string) => {
+  const from = text.indexOf(start);
+  const to = text.indexOf(end, from + 1);
+  expect(from, `start anchor ${start}`).toBeGreaterThanOrEqual(0);
+  expect(to, `end anchor ${end}`).toBeGreaterThan(from);
+  return text.slice(from, to);
+};
 
 describe('deterministic project registry refresh architecture', () => {
   it('keeps census lifecycle authority separate from final-answer recovery records', () => {
@@ -49,17 +57,26 @@ describe('deterministic project registry refresh architecture', () => {
     expect(refreshBlock).toContain("client.status !== 'connected'");
     expect(refreshBlock).toContain('!appActive.current || suspendedByBackground.current');
     expect(refreshBlock).toContain('registryRetryOwner.current.acceptAuthority()');
-    expect(workspace.match(/registryRetryOwner\.current\.suspend\(\)/g)?.length).toBeGreaterThanOrEqual(2);
+    // Every owner that stops foreground work stops the registry retry: background suspend, re-pair and forget.
+    const lifecycle = source('src/gateway/useGatewayLifecycleSubscription.ts');
+    const suspendBranch = between(lifecycle, "if (action === 'suspend') {", "} else if (action === 'resume') {");
+    expect(suspendBranch).toContain('\n        registryRetryOwner.current.suspend();\n');
+    expect(between(workspace, 'const pair = useCallback', 'const connect = useCallback')).toContain('registryRetryOwner.current.suspend();');
+    expect(between(workspace, 'const forget = useCallback', 'const selectProject = useCallback')).toContain('registryRetryOwner.current.suspend();');
   });
 
   it('passes lifecycle refresh intent through to the authoritative registry reader', () => {
-    const workspace = source('src/gateway/useGatewayWorkspace.ts');
-    const eventBranch = workspace.slice(workspace.indexOf('const intent = refreshIntentForGatewayEvent'), workspace.indexOf('void Promise.all'));
+    const lifecycle = source('src/gateway/useGatewayLifecycleSubscription.ts');
+    const eventPath = between(lifecycle, 'client.onEvent = (incoming) => {', 'const appStateSubscription = AppState.addEventListener');
+    const eventBranch = between(eventPath, 'const intent = refreshIntentForGatewayEvent', '}, Boolean(runRegistry.current.runFor(selectedRef.current)));');
     expect(eventBranch).toContain('refreshBatch.current.schedule(intent, selectedRef.current, terminalLifecycle');
-    expect(eventBranch).toContain("loadSessions(plan.refreshRegistry, '', false, plan.refreshHistory ? '' : plan.requiredHistorySessionKey)");
-    expect(eventBranch).toContain("if (plan.refreshHistory) void loadHistory(key, 'preserve-review', plan.requiredHistorySessionKey === key)");
+    expect(eventBranch).toContain("if (plan.refreshSessions) void latest.current.loadSessions(plan.refreshRegistry, '', false, plan.refreshHistory ? '' : plan.requiredHistorySessionKey);");
+    expect(eventBranch).toContain("if (plan.refreshHistory) void latest.current.loadHistory(key, 'preserve-review', plan.requiredHistorySessionKey === key)");
     expect(eventBranch).not.toContain('else if (plan.refreshHistory)');
-    expect(eventBranch).not.toContain('if (intent.refreshSessions) void loadSessions();');
+    // A frame reloads the session list only through the coalesced refresh plan, never once per event,
+    // however the action is reached (`latest.current`, destructuring or an index).
+    expect(eventPath.match(/\bloadSessions\b/g)).toEqual(['loadSessions']);
+    expect(eventPath).not.toContain('intent.refreshSessions');
   });
 
   it('does not let ordinary refresh completion restore a selection that the user already left', () => {
@@ -84,6 +101,6 @@ describe('deterministic project registry refresh architecture', () => {
     // Concurrent owners join one request set; they may not each issue their own.
     const latestEntry = history.slice(history.indexOf('function loadHistory('), history.indexOf('async function loadLatestHistory('));
     expect(latestEntry).toContain('inFlightLatest.get(sessionKey)');
-    expect(latestEntry.indexOf('inFlightLatest.get(sessionKey)')).toBeLessThan(latestEntry.indexOf('loadLatestHistory(sessionKey, presentation, origin)'));
+    expect(latestEntry.indexOf('inFlightLatest.get(sessionKey)')).toBeLessThan(latestEntry.indexOf('loadLatestHistory(sessionKey, presentation, origin, keepReview, vouch)'));
   });
 });

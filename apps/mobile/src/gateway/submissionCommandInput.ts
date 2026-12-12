@@ -14,3 +14,9 @@ export function submissionCommandInput(body: string, isDelivery: boolean) {
   return { commandText, commandToken, typedCommand, interrupt, commandArguments, modelIntent,
     locallyHandled: LOCAL_COMMANDS.has(typedCommand) || Boolean(modelIntent) };
 }
+
+/** A colon command needs a selected thread. Say so instead of closing silently. */
+export function noThreadNotice(body: string, isDelivery: boolean, sessionKey: string) {
+  const { typedCommand } = submissionCommandInput(body, isDelivery);
+  return !sessionKey.trim() && typedCommand ? `Select a thread before running ${typedCommand}` : '';
+}

@@ -1,5 +1,5 @@
 import { submitQueuedInterrupt } from './queuedPromptInterrupt';
-import { submissionScene } from './submissionScene';
+import { openSubmissionScene } from './submissionScene';
 import { commandMessage, removeRunLifecycle, localPromptMessage } from './submissionMessages';
 import { privateQuestionText } from '../questions/asyncQuestionContract';
 import { sealLiveChatForSteer } from './steerLiveSeal';
@@ -12,7 +12,7 @@ import type { GatewayPromptAttachment, PromptAttachment } from '../prompt/prompt
 import type { WorkspaceMessage, WorkspaceProject } from '../workspace/workspaceTypes';
 import { commandCatalog, commandForInput, outboundCommandText, type GatewayCommand } from './gatewayCommands';
 import type { OpenClawClient, GatewayStatus } from './OpenClawClient';
-import { submissionCommandInput } from './submissionCommandInput';
+import { submissionCommandInput, noThreadNotice } from './submissionCommandInput';
 import { promptWithProjectContext } from './projectPromptContext';
 import { isRecoverableRunInterruption } from './runLifecycle';
 import { commandListText, healthcheckText, sessionStatusText, workspaceContextText } from './sessionCommandProjection';
@@ -26,10 +26,10 @@ import { gatewayActiveRunInputNotice, gatewayRequestReachedGateway, gatewayReque
 import { appendConversationBoundary } from './conversationBoundaries';
 import { sessionStatusProblem } from './sessionStatusTruth';
 import { beginCommandOperation, settleCommandOperation } from './commandOperation';
-import { runModelCommand } from './runModelCommand';
+import { runModelCommand, type ModelCommandOwners } from './runModelCommand';
 import { sessionOwnsDetailPublication } from './sessionPublicationOwnership';
 import { bindOptimisticPromptToRun } from './submissionRunBinding';
-import { diagnosticsCommandOutput } from '../diagnostics/diagnosticsCommandReport';
+import { diagnosticsCommandOutput, prepareDiagnostics } from '../diagnostics/diagnosticsCommandReport';
 import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import type { SessionMessagePublicationIntent } from './historyReviewPublication';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
@@ -65,16 +65,17 @@ type Options = {
   scenePublicationAuthority: MutableRefObject<HistoryPublicationAuthority>;
   queuedPrompts?: QueuedPromptTracking;
   rejectPromptSubmission?: (sessionKey: string, optimisticID: string) => void;
-  billingEndpoint?: string | undefined;
+  models: ModelCommandOwners;
 };
 
 export function useGatewaySubmission(options: Options) {
   const { client, status, commands, projects, messages, selectedRef, registrySnapshot, runRegistry, setDetail, updateSessionMessages, preparePromptSubmission, publishSelectedRun, persistRuns, loadHistory, loadPendingApprovals, decideApproval, loadSessions, acceptThreadRegistryMutation, startRunMonitor, reconnect, repair, recordLocalInteraction, scenePublicationAuthority } = options;
   return useCallback(async (body: string, attachmentInput: GatewayPromptAttachment[] | Promise<GatewayPromptAttachment[]> | (() => Promise<GatewayPromptAttachment[]>) = [], targetSessionKey = selectedRef.current, optimisticAttachments: PromptAttachment[] = [], delivery?: GatewaySubmissionDelivery) => {
-    if (!scenePublicationAuthority.current.isActive) return false;
-    const activityRevision = scenePublicationAuthority.current.capture();
-    const ownsScene = () => scenePublicationAuthority.current.owns(activityRevision);
-    const { sceneRetired, awaitOwned } = submissionScene(ownsScene);
+    const scene = openSubmissionScene(scenePublicationAuthority); if (!scene) return false;
+    const { ownsScene, sceneRetired, awaitOwned } = scene;
+    const unbound = noThreadNotice(body, Boolean(delivery), targetSessionKey); if (unbound) { setDetail(unbound); return false; }
+    const report = !delivery && status === 'connected' ? prepareDiagnostics(body, submissionCommandInput(body, false), client, awaitOwned, ownsScene, setDetail) : null;
+    const prepared = report && await report; if (prepared === false || prepared?.holds() === false) return false; if (prepared) body = prepared.body;
     const { commandText, commandToken, typedCommand, interrupt, commandArguments, modelIntent, locallyHandled } = submissionCommandInput(body, Boolean(delivery));
     const sessionKey = targetSessionKey.trim();
     const railCommand = typedCommand === ':close-thread' || typedCommand === ':remove-project';
@@ -84,7 +85,7 @@ export function useGatewaySubmission(options: Options) {
     const localAttachments = optimisticAttachments.length ? optimisticAttachments : Array.isArray(attachmentInput) ? attachmentInput : [];
     const hasAttachments = localAttachments.length > 0;
     if ((!body.trim() && !hasAttachments) || !sessionKey) return false;
-    // Recovery and retained diagnostics work offline. Other commands require live hello-ok authority.
+    // Recovery and retained diagnostics work offline. Other commands need live hello-ok.
     if (status !== 'connected' && !gatewayCommandRunsDisconnected(typedCommand)) { setOwnedDetail(disconnectedSendNotice); return false; }
     const activeRunAtInvocation = runRegistry.current.runFor(sessionKey);
     const ownsActiveTarget = () => ownsScene() && selectedRef.current === sessionKey && runRegistry.current.runFor(sessionKey) === activeRunAtInvocation;
@@ -123,7 +124,7 @@ export function useGatewaySubmission(options: Options) {
       if (!body.trim() && !attachments.length) return false;
       const submittedAttachments = localAttachments.filter((preview) => attachments.some((attachment) => attachment.id === preview.id));
       if (optimisticID && selectedRef.current === sessionKey) {
-        // A text steer into a running Claude CLI turn seals its live text above the prompt.
+        // Steering a running Claude CLI turn seals its live text above the prompt.
         const sealRun = disposition === 'active-run-input' && projects.find(project => project.sessionKey === sessionKey)?.agentRuntime === 'claude-cli' ? activeRunAtInvocation ?? '' : '';
         updateSessionMessages(sessionKey, (current) => current.some(row => row.idempotencyKey === submissionID) ? current : sealLiveChatForSteer(current, { ...localPromptMessage(optimisticID, submissionID, sessionKey, delivery ? privateQuestionText(body) : body, submittedAttachments, activeRunAtInvocation), ...(delivery ? { asyncQuestionAnswerText: body, ...(delivery.replyToId ? { asyncQuestionReplyToId: delivery.replyToId } : {}) } : {}) }, sealRun), 'optimistic-prompt');
         promptRowStands = true;
@@ -152,7 +153,7 @@ export function useGatewaySubmission(options: Options) {
         appendIfSelected(await diagnosticsCommandOutput(commandArguments, messages, sessionKey));
       } else if (modelIntent) {
         const sessionId = projects.find((project) => project.sessionKey === sessionKey)?.sessionId;
-        appendIfSelected(await runModelCommand(client, modelIntent, { sessionKey, sessionId, endpoint: options.billingEndpoint, owns: ownsActiveTarget }, awaitOwned));
+        appendIfSelected(await runModelCommand(client, modelIntent, { sessionKey, sessionId, owns: ownsActiveTarget }, awaitOwned, options.models));
         if (modelIntent.type === 'switch') await awaitOwned(loadSessions(false, sessionKey, false));
       } else if (typedCommand === ':context') {
         const project = projects.find((candidate) => candidate.sessionKey === sessionKey);
@@ -190,6 +191,7 @@ export function useGatewaySubmission(options: Options) {
         const outbound = delivery ? body : interrupt ? promptWithProjectContext(commandArguments, selectedProject) : commandText
           ? outboundCommandText(resolvedCommand, commandToken, commandArguments)
           : promptWithProjectContext(body, selectedProject);
+        prepared?.assertHolds();
         delivery?.onState?.('sending');
         if (interrupt) setOwnedDetail('interrupt requested; waiting for the active run to stop');
         const sendArgs = interrupt || (disposition === 'active-run-input' && !delivery) ? [activeRunSendControl(activeRunAtInvocation, interrupt)] : disposition === 'active-run-input' ? ['steer' as const] : [];
@@ -198,7 +200,7 @@ export function useGatewaySubmission(options: Options) {
           : sendWithQueuedFallback({ client, sessionKey, ...(selectedProject?.sessionId ? { sessionId: selectedProject.sessionId } : {}), text: body, outbound, attachments,
             submissionId: submissionID, control: typeof sendArgs[0] === 'object' ? sendArgs[0] : undefined,
             tracking: !commandText ? options.queuedPrompts : undefined,
-            ownsFallback: ownsActiveTarget,
+            ownsFallback: () => ownsActiveTarget() && prepared?.holds() !== false,
             onFollowupIdentity: runId => updateSessionMessages(sessionKey, current => current.map(row => row.id === optimisticID
               ? { ...row, idempotencyKey: runId, inputReceiptRunId: runId, runId } : row)),
           }));
@@ -259,7 +261,7 @@ export function useGatewaySubmission(options: Options) {
       } else if (refusalDetail) { appendIfSelected(refusalDetail, 'error'); setOwnedDetail(refusalDetail); }
       return promptRowStands || deliveryUnknown;
     } finally {
-      // Release submission bookkeeping even when scene publication retired.
+      // Release submission bookkeeping even after scene publication retired.
       if (ownsNewRunLifecycle) runRegistry.current.finishSubmission(sessionKey);
       if (ownsScene()) {
         if (!preserveRun && acceptedRunId) { runRegistry.current.finishRun(runSessionKey, acceptedRunId); persistRuns(); }
@@ -270,5 +272,5 @@ export function useGatewaySubmission(options: Options) {
     function appendIfSelected(message: string, role: WorkspaceMessage['role'] = 'command') {
       updateSessionMessages(runSessionKey, (current) => [...current, commandMessage(runSessionKey, message, role)]);
     }
-  }, [acceptThreadRegistryMutation, client, commands, decideApproval, loadHistory, loadPendingApprovals, loadSessions, messages, options.billingEndpoint, options.queuedPrompts, options.rejectPromptSubmission, persistRuns, preparePromptSubmission, projects, publishSelectedRun, reconnect, recordLocalInteraction, registrySnapshot, repair, runRegistry, scenePublicationAuthority, selectedRef, setDetail, startRunMonitor, status, updateSessionMessages]);
+  }, [acceptThreadRegistryMutation, client, commands, decideApproval, loadHistory, loadPendingApprovals, loadSessions, messages, options.models, options.queuedPrompts, options.rejectPromptSubmission, persistRuns, preparePromptSubmission, projects, publishSelectedRun, reconnect, recordLocalInteraction, registrySnapshot, repair, runRegistry, scenePublicationAuthority, selectedRef, setDetail, startRunMonitor, status, updateSessionMessages]);
 }

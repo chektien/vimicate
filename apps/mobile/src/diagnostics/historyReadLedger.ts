@@ -4,10 +4,10 @@ import { sgtTimestamp } from './latestFatalDiagnostic';
  * coalesced caller joins an owner's request and adds nothing. `other` is the
  * transport default, so a nonzero `other` row names an unattributed caller. */
 export const HISTORY_READ_ORIGINS = [
-  'latest', 'runCompletion', 'finalRecovery', 'queue', 'discovery', 'narration', 'olderPaging', 'newerPaging', 'manual', 'other',
+  'latest', 'runCompletion', 'finalRecovery', 'queue', 'discovery', 'discoveryDelta', 'narration', 'olderPaging', 'newerPaging', 'manual', 'other',
 ] as const;
 export type HistoryReadOrigin = (typeof HISTORY_READ_ORIGINS)[number];
-export const HISTORY_READ_METHODS = ['chat.history', 'vimicate.narration.page'] as const;
+export const HISTORY_READ_METHODS = ['chat.history', 'vimicate.narration.page', 'vimicate.history.proof'] as const;
 export type HistoryReadMethod = (typeof HISTORY_READ_METHODS)[number];
 /** `sent` is a frame written to the socket. Every sent frame later settles as
  * exactly one of ok, error, timeout or dropped. `late` is a reply that arrived
@@ -21,7 +21,7 @@ export type HistoryReadSnapshot = { startedAt: number; capturedAt: number; conne
 const zero = (): Counts => ({ sent: 0, ok: 0, error: 0, timeout: 0, dropped: 0, late: 0, chars: 0, maxChars: 0, lateChars: 0 });
 
 export function isHistoryReadMethod(method: string): method is HistoryReadMethod {
-  return method === 'chat.history' || method === 'vimicate.narration.page';
+  return (HISTORY_READ_METHODS as readonly string[]).includes(method);
 }
 
 /** Process-wide aggregate counts. Fixed cardinality (origins × methods), no

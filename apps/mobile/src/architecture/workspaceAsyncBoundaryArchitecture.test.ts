@@ -5,6 +5,14 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
+/** The text from `start` up to `end`, failing instead of silently widening when an anchor drifts. */
+const between = (text: string, start: string, end: string) => {
+  const from = text.indexOf(start);
+  const to = text.indexOf(end, from + 1);
+  expect(from, `start anchor ${start}`).toBeGreaterThanOrEqual(0);
+  expect(to, `end anchor ${end}`).toBeGreaterThan(from);
+  return text.slice(from, to);
+};
 
 describe('workspace fire-and-forget ownership architecture', () => {
   it('arms source-tail handoff only for submissions that publish into that source transcript', () => {
@@ -23,7 +31,8 @@ describe('workspace fire-and-forget ownership architecture', () => {
     expect(shell.match(/launchWorkspaceTask\(gateway\.restoreLatestHistory, 'latest history restore failed'\)/g)).toHaveLength(1);
     // The rail's refresh icon and :reload-projects share one bounded refresh.
     expect(shell).toContain("const reloadProjects = () => { launchWorkspaceTask(() => refreshProjectsAndUpdates(gateway.refresh, appUpdateNotice.check, setVimStatus), 'project refresh failed'); };");
-    expect(shell).toContain('onRefresh={reloadProjects}');
+    expect(shell).toMatch(/const on = useCommittedHandlers\(\{\s+reloadProjects,/);
+    expect(shell).toContain('onRefresh={on.reloadProjects}');
     expect(shell).toContain('openProjectFiles, reloadProjects, showShortcuts');
   });
 
@@ -38,18 +47,24 @@ describe('workspace fire-and-forget ownership architecture', () => {
   });
 
   it('discards live publication work while suspending and rejects inactive Gateway frames', () => {
-    const workspace = source('src/gateway/useGatewayWorkspace.ts');
+    const workspace = source('src/gateway/useGatewayLifecycleSubscription.ts');
     const suspendBranch = workspace.slice(
       workspace.indexOf("if (action === 'suspend')"),
       workspace.indexOf("} else if (action === 'resume')"),
     );
 
-    expect(workspace.match(/if \(!gatewayAllowsLivePublication\(appActive\.current, suspendedByBackground\.current\)\) return;/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+    expect(workspace.match(/if \(!gatewayAllowsLivePublication\(appActive\.current, suspendedByBackground\.current\)\) return;/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    // While away, a status change publishes nothing; it only lets a held Live Voice call reconnect its socket.
+    const status = workspace.slice(workspace.indexOf('client.onStatus ='), workspace.indexOf('client.onEventError ='));
+    expect(status).toContain("if (!gatewayAllowsLivePublication(appActive.current, suspendedByBackground.current)) {\n        if (next === 'disconnected' || next === 'error') reconnectLadder.current.dropped();\n        heldReconnect.observe(next);\n        return;\n      }\n      setStatus(next);");
     const eventError = workspace.slice(workspace.indexOf('client.onEventError ='), workspace.indexOf('client.onIssuedDeviceToken ='));
     const issuedToken = workspace.slice(workspace.indexOf('client.onIssuedDeviceToken ='), workspace.indexOf('client.onEvent ='));
     expect(eventError).toContain('if (!gatewayAllowsLivePublication(appActive.current, suspendedByBackground.current)) return;');
     expect(issuedToken).toContain('if (!gatewayAllowsLivePublication(appActive.current, suspendedByBackground.current)) return;');
-    expect(issuedToken).toContain("if (gatewayAllowsLivePublication(appActive.current, suspendedByBackground.current)) setDetail('paired; shared Keychain update failed')");
+    // A shared-pairing write fails asynchronously, on issue or on a later foreground retry; its detail is gated when it lands.
+    const sharedFailed = workspace.slice(workspace.indexOf('const sharedPairingFailed'), workspace.indexOf('client.onStatus ='));
+    expect(issuedToken).toContain('storeIssuedDeviceToken(profileRef.current, token, scopes, sharedPairing, sharedPairingFailed);');
+    expect(sharedFailed).toContain("if (gatewayAllowsLivePublication(appActive.current, suspendedByBackground.current)) setDetail(`paired; ${record === 'shared' ? 'shared' : 'app'} Keychain update failed`)");
     expect(suspendBranch).toContain('suspendLiveMessagePublication(');
     expect(suspendBranch).toContain('suspendHistoryPublication();');
     expect(suspendBranch).not.toContain('flushBufferedLiveMessages(');
@@ -86,9 +101,11 @@ describe('workspace fire-and-forget ownership architecture', () => {
     const submission = source('src/gateway/useGatewaySubmission.ts');
 
     expect(submission).toContain('scenePublicationAuthority: MutableRefObject<HistoryPublicationAuthority>;');
-    expect(submission).toContain('const activityRevision = scenePublicationAuthority.current.capture();');
-    expect(submission).toContain('submissionScene(ownsScene)');
-    expect(source('src/gateway/submissionScene.ts')).toContain('if (!ownsScene()) throw sceneRetired;');
+    expect(submission).toContain('const scene = openSubmissionScene(scenePublicationAuthority); if (!scene) return false;');
+    const scene = source('src/gateway/submissionScene.ts');
+    expect(scene).toContain('const revision = authority.current.capture();');
+    expect(scene).toContain('return { ownsScene, ...submissionScene(ownsScene) };');
+    expect(scene).toContain('if (!ownsScene()) throw sceneRetired;');
     expect(submission).toContain("if (error === sceneRetired) { delivery?.onState?.('unconfirmed'); return promptRowStands; }");
     expect(submission).toContain('if (ownsNewRunLifecycle) runRegistry.current.finishSubmission(sessionKey);');
     expect(submission).toContain('if (ownsScene()) {');
@@ -114,10 +131,9 @@ describe('workspace fire-and-forget ownership architecture', () => {
   it('rechecks the scene epoch after workspace registry and approval awaits', () => {
     const workspace = source('src/gateway/useGatewayWorkspace.ts');
     const loadSessions = source('src/gateway/useGatewaySessionRefresh.ts');
-    const approvals = workspace.slice(
-      workspace.indexOf('const loadPendingApprovals = useCallback'),
-      workspace.indexOf('const { startRunMonitor'),
-    );
+    // The pending approval read is its own owner, which the workspace binds.
+    const approvals = source('src/gateway/useGatewayPendingApprovals.ts');
+    expect(workspace).toContain('const loadPendingApprovals = useGatewayPendingApprovals({ client, scenePublicationAuthority');
 
     expect(loadSessions).toContain('const activityRevision = scenePublicationAuthority.current.capture();');
     expect(loadSessions).toContain('client.connectionRevision === connectionRevision && scenePublicationAuthority.current.owns(activityRevision)');
@@ -131,9 +147,10 @@ describe('workspace fire-and-forget ownership architecture', () => {
     const persistedStartup = source('src/gateway/useGatewayPersistedStartup.ts');
 
     expect(workspace).toContain('new HistoryPublicationAuthority(appActive.current)');
-    expect(workspace).toContain("appActive.current = mountAction === 'resume';");
-    expect(workspace).toContain('suspendedByBackground.current = !appActive.current;');
-    expect(workspace).toContain('if (appActive.current) resumeHistoryPublication(); else suspendHistoryPublication();');
+    const lifecycle = source('src/gateway/useGatewayLifecycleSubscription.ts');
+    expect(lifecycle).toContain("appActive.current = mountAction === 'resume';");
+    expect(lifecycle).toContain('suspendedByBackground.current = !appActive.current;');
+    expect(lifecycle).toContain('if (appActive.current) latest.current.resumeHistoryPublication(); else latest.current.suspendHistoryPublication();');
     expect(workspace).toContain('useGatewayPersistedStartup({ enabled: restorePersisted, canPublish: canPublishScene');
     expect(persistedStartup).toContain('!pending.current || !canPublish()');
     expect(persistedStartup).toContain('parsedPersistedWorkspaceSelection(restoredSelection)');
@@ -142,18 +159,23 @@ describe('workspace fire-and-forget ownership architecture', () => {
     expect(workspace).toContain('serializedPersistedWorkspaceSelection(sessionKey, projectID)');
   });
 
-  it('does not retire the saved Gateway during reactive lifecycle-listener replacement', () => {
+  it('does not retire the saved Gateway when the client-scoped lifecycle subscription cleans up', () => {
     const workspace = source('src/gateway/useGatewayWorkspace.ts');
     const unmountOwner = source('src/gateway/useGatewayWorkspaceUnmount.ts');
-    const lifecycle = workspace.slice(
-      workspace.indexOf("  useEffect(() => {\n    const mountAction"),
-      workspace.indexOf('  const pair = useCallback'),
-    );
+    const lifecycle = source('src/gateway/useGatewayLifecycleSubscription.ts');
     const reactiveCleanup = lifecycle.slice(
       lifecycle.indexOf('    return () => {'),
       lifecycle.indexOf('  }, ['),
     );
-    expect(reactiveCleanup).toContain('appStateSubscription.remove()');
+    // Only a client change or unmount may tear the subscription down; handlers are read through a ref.
+    expect(lifecycle).toContain('  const latest = useRef(options);\n  latest.current = options;\n');
+    expect(lifecycle.match(/\n  \}, \[[^\]]*\]\);/g)).toEqual(['\n  }, [client]);']);
+    // Each action is read when it runs, never captured as a value for a later timer or callback.
+    expect(lifecycle.match(/latest\.current\.\w+(?![\w(])/g)).toBeNull();
+    expect(lifecycle).toContain('const refreshSharedNarration = (sessionKey: string) => latest.current.refreshSharedNarration(sessionKey);');
+    expect(workspace).not.toContain("AppState.addEventListener('change'");
+    expect(workspace).toContain('useGatewayLifecycleSubscription({ client, sceneSocket');
+    expect(reactiveCleanup).toContain('appStateSubscription.remove();\n      stopLiveWatch();\n      heldReconnect.cancel();\n      sceneSocket.current.release();\n      sharedPairing.dispose();\n');
     expect(reactiveCleanup).not.toContain('reconnectEnabled.current = false');
     expect(reactiveCleanup).not.toContain('client.disconnect()');
 
@@ -164,15 +186,17 @@ describe('workspace fire-and-forget ownership architecture', () => {
   });
 
   it('keeps unstable Gateway reconnects on the escalating ladder until a connection holds', () => {
-    const workspace = source('src/gateway/useGatewayWorkspace.ts');
+    const owner = source('src/gateway/useGatewayWorkspace.ts');
+    const workspace = source('src/gateway/useGatewayLifecycleSubscription.ts');
 
-    expect(workspace).toContain('new GatewayReconnectLadder()');
+    expect(owner).toContain('new GatewayReconnectLadder()');
+    expect(owner).not.toContain('reconnectAttempt.current');
     expect(workspace).toContain('reconnectLadder.current.delayMs()');
     expect(workspace).toContain('reconnectLadder.current.attempted()');
-    expect(workspace).toContain("if (next === 'connected') { reconnectLadder.current.connected();");
-    expect(workspace).toContain('reconnectLadder.current.dropped(); scheduleReconnect();');
+    expect(workspace).toContain("if (next === 'connected') {\n        reconnectLadder.current.connected();\n");
+    expect(workspace).toContain('reconnectLadder.current.dropped();\n        scheduleReconnect();\n');
     expect(workspace).not.toContain('reconnectAttempt.current');
-    expect(workspace).not.toContain("if (next === 'connected') { reconnectLadder.current.reset()");
+    expect(workspace).not.toMatch(/if \(next === 'connected'\) \{\s*reconnectLadder\.current\.reset\(\)/);
   });
 
   it('admits quota and project-age intervals only while the scene is active', () => {
@@ -192,8 +216,8 @@ describe('workspace fire-and-forget ownership architecture', () => {
   });
 
   it('never lets a first-seen ordinary Gateway row bypass the coalescing cadence', () => {
-    const workspace = source('src/gateway/useGatewayWorkspace.ts');
-    const eventPath = workspace.slice(workspace.indexOf('client.onEvent ='), workspace.indexOf('void Promise.all'));
+    const workspace = source('src/gateway/useGatewayLifecycleSubscription.ts');
+    const eventPath = between(workspace, 'client.onEvent = (incoming) => {', 'const appStateSubscription = AppState.addEventListener');
 
     expect(eventPath).not.toContain('firstPendingFrame');
     expect(eventPath).toContain('liveMessagePublicationMode(projectedMessage, Boolean(terminalPhase))');
@@ -241,7 +265,8 @@ describe('workspace fire-and-forget ownership architecture', () => {
     const polling = source('src/gateway/finalAnswerRecoveryPolling.ts');
 
     expect(finalRecovery).toContain('pollForFinalAnswer({');
-    expect(finalRecovery).toContain('FINAL_ANSWER_STEADY_RECOVERY_DELAY_MS');
+    expect(finalRecovery).toContain('steadyDelayMs: () => steadyFinalAnswerRecoveryDelayMs(pendingFinalAnswers.current.steadyProbes(sessionKey))');
+    expect(finalRecovery).toContain('onSteadyProbe: () => pendingFinalAnswers.current.noteSteadyProbe(sessionKey)');
     expect(finalRecovery).not.toContain('&& !pending.exhausted');
     expect(polling).toContain("status: 'cancelled'");
     expect(polling).toContain('options.shouldContinue()');
@@ -267,8 +292,9 @@ describe('workspace fire-and-forget ownership architecture', () => {
     const workspace = source('src/gateway/useGatewayWorkspace.ts');
     const decision = source('src/gateway/useGatewayApprovalDecision.ts');
     const submission = source('src/gateway/useGatewaySubmission.ts');
-    expect(workspace).toContain('runRegistry.current.markRunUncertain(sessionKey, runId)');
-    expect(workspace).not.toContain("observePhase(sessionKey, 'uncertain', runId)");
+    const approvals = source('src/gateway/useGatewayPendingApprovals.ts');
+    expect(approvals).toContain('runRegistry.current.markRunUncertain(sessionKey, runId)');
+    for (const owner of [workspace, approvals]) expect(owner).not.toContain("observePhase(sessionKey, 'uncertain', runId)");
     expect(decision).toContain('approvalDecisionFailureAction(message, error)');
     expect(decision).toContain('runRegistry.current.markRunUncertain(sessionKey, message.runId)');
     expect(submission).toContain('decideApproval(resolution.message, resolution.decision)');
@@ -279,12 +305,9 @@ describe('workspace fire-and-forget ownership architecture', () => {
   });
 
   it('defers cold persisted restore publication until the scene is active again', () => {
-    const workspace = source('src/gateway/useGatewayWorkspace.ts');
+    const workspace = source('src/gateway/useGatewayLifecycleSubscription.ts');
     const restore = source('src/gateway/useGatewayPersistedStartup.ts');
-    const resume = workspace.slice(
-      workspace.indexOf("} else if (action === 'resume')"),
-      workspace.indexOf('} else if (appActive.current)'),
-    );
+    const resume = between(workspace, "} else if (action === 'resume') {", "} else if (next === 'background')");
 
     expect(restore).toContain('pending.current = restored; apply();');
     expect(restore).toContain('if (!mounted.current || applied.current || !pending.current || !canPublish()) return;');

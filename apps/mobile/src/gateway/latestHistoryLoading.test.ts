@@ -814,6 +814,145 @@ it('defers recovery behind real review paging and lets explicit paging cancel a 
   } finally { vi.useRealTimers(); }
 });
 
+it('keeps a mounted review on a background keep-review read while a failed G is armed, and leaves that G and an archive handoff pending', async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, state, history } = setup('older');
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ...latest, hasMore: false });
+    await actions.restoreLatestHistory();
+    context.archiveRecovery.current.request(sessionKey);
+    expect(recovery.presentation('preserve-review')).toBe('reveal-current');
+    const page = await actions.loadHistory(sessionKey, 'keep-review', false, false, 'finalRecovery');
+    expect(page?.map(row => row.id)).toEqual(['answer']);
+    expect(context.windowMode.current).toBe('older');
+    expect(state.messages).toEqual(review);
+    expect(context.latestTailCache.current.restore(sessionKey)?.map(row => row.id)).toEqual(['answer']);
+    expect(recovery.presentation('preserve-review')).toBe('reveal-current');
+    expect(context.archiveRecovery.current.pendingFor(sessionKey)).toBe(true);
+    // The reader's own retry still returns them to the latest tail.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(context.windowMode.current).toBe('latest');
+  } finally { vi.useRealTimers(); }
+});
+
+it('does not let a read carrying a pending G join an in-flight keep-review read, so that G still reveals the latest tail', async () => {
+  const { context, state, history } = setup('older');
+  const recovery = context.latestRecovery = new LatestHistoryRecovery();
+  const actions = createLatestHistoryActions(context);
+  history.mockReset().mockRejectedValueOnce(new Error('offline'));
+  await actions.restoreLatestHistory();
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  history.mockImplementation(async () => { await gate; return { ...latest, hasMore: false }; });
+  const background = actions.loadHistory(sessionKey, 'keep-review', false, false, 'finalRecovery');
+  const routine = actions.loadHistory(sessionKey);
+  expect(routine).not.toBe(background);
+  release(); await Promise.all([background, routine]);
+  expect(context.windowMode.current).toBe('latest');
+  expect(state.messages.map(row => row.id)).toEqual(['answer']);
+  expect(recovery.snapshot()).toBeNull();
+});
+
+it.each(['timer', 'manual'] as const)('runs the reader %s retry on its own while a keep-review read is in flight, so the notice clears', async retry => {
+  vi.useFakeTimers();
+  try {
+    const { context, state, history } = setup();
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValueOnce(new Error('offline'));
+    await actions.loadHistory(sessionKey);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toBe('Latest messages unavailable · retrying…');
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    history.mockImplementation(async () => { await gate; return { ...latest, hasMore: false }; });
+    const background = actions.loadHistory(sessionKey, 'keep-review', false, false, 'finalRecovery');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history).toHaveBeenCalledTimes(2);
+    if (retry === 'timer') await vi.advanceTimersByTimeAsync(3_000);
+    else { recovery.retryNow(); await vi.advanceTimersByTimeAsync(0); }
+    // The retry issued its own read rather than riding on the background one.
+    expect(history).toHaveBeenCalledTimes(3);
+    release();
+    // The superseded background read receives the reader's result.
+    expect((await background)?.map(row => row.id)).toEqual(['answer']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recovery.snapshot()).toBeNull();
+    expect(state.messages.map(row => row.id)).toEqual(['answer']);
+  } finally { vi.useRealTimers(); }
+});
+
+it('lets the reader retries run past a hanging keep-review read until the notice reads tap to retry', async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, history } = setup();
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValueOnce(new Error('offline'));
+    await actions.loadHistory(sessionKey);
+    history.mockImplementationOnce(() => new Promise(() => undefined)).mockRejectedValue(new Error('offline'));
+    void actions.loadHistory(sessionKey, 'keep-review', false, false, 'finalRecovery');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toBe('Latest messages unavailable · retrying…');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(history).toHaveBeenCalledTimes(5);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toBe('Latest messages unavailable · tap to retry');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('runs an archive recovery refresh on its own while a keep-review read is in flight', async () => {
+  const { context, state, history } = setup('older');
+  const actions = createLatestHistoryActions(context);
+  context.archiveRecovery.current.request(sessionKey);
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  history.mockReset().mockImplementation(async () => { await gate; return { ...latest, hasMore: false }; });
+  const background = actions.loadHistory(sessionKey, 'keep-review', false, false, 'finalRecovery');
+  const refresh = actions.loadHistory(sessionKey);
+  release(); await Promise.all([background, refresh]);
+  expect(context.archiveRecovery.current.pendingFor(sessionKey)).toBe(false);
+  expect(context.windowMode.current).toBe('latest');
+  expect(state.messages.map(row => row.id)).toEqual(['answer']);
+});
+
+it('lets a keep-review read join the reader G pressed while reviewing older history, so G reveals and clears an earlier notice', async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, state, history } = setup('older');
+    const recovery = context.latestRecovery = new LatestHistoryRecovery();
+    const actions = createLatestHistoryActions(context);
+    history.mockReset().mockRejectedValueOnce(new Error('offline'));
+    await actions.loadHistory(sessionKey);
+    expect(latestHistoryRecoveryNotice(recovery.snapshot())).toBe('Latest messages unavailable · retrying…');
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    history.mockImplementation(async () => { await gate; return { ...latest, hasMore: false }; });
+    const restore = actions.restoreLatestHistory();
+    const background = actions.loadHistory(sessionKey, 'keep-review', false, false, 'finalRecovery');
+    release(); await restore;
+    expect(context.windowMode.current).toBe('latest');
+    expect(state.messages.map(row => row.id)).toEqual(['answer']);
+    expect(recovery.snapshot()).toBeNull();
+    expect((await background)?.map(row => row.id)).toEqual(['answer']);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('lets a G pressed during a keep-review read supersede it and hands the background caller the revealed tail', async () => {
+  const { context, state, history } = setup('older');
+  context.latestRecovery = new LatestHistoryRecovery();
+  const actions = createLatestHistoryActions(context);
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  history.mockReset().mockImplementation(async () => { await gate; return { ...latest, hasMore: false }; });
+  const background = actions.loadHistory(sessionKey, 'keep-review', false, false, 'finalRecovery');
+  await Promise.resolve();
+  const restore = actions.restoreLatestHistory();
+  release(); await restore;
+  expect((await background)?.map(row => row.id)).toEqual(['answer']);
+  expect(context.windowMode.current).toBe('latest');
+  expect(state.messages.map(row => row.id)).toEqual(['answer']);
+});
+
 it('requeues an in-flight recovery superseded by a review page instead of leaving a perpetual retry notice', async () => {
   vi.useFakeTimers();
   try {

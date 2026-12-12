@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useCommittedHandlers } from '../ui/useCommittedHandlers';
 import type { HardwareKeyEvent } from '../../modules/vimicate-editor';
 import type { WorkspaceAttachment } from '../workspace/workspaceTypes';
 import { normalizedHardwareKey } from '../keyboard/hardwareKey';
@@ -9,7 +10,7 @@ export function useWorkspaceOverlays(scope: string, hideKeyboard: () => void) {
   const [mediaViewer, setMediaViewer, mediaViewerRef] = useSynchronousState<{ attachments: WorkspaceAttachment[]; initialID: string } | null>(null);
   const [shortcuts, setShortcuts, shortcutsRef] = useSynchronousState(false);
   useEffect(() => { setMediaViewer(null); setShortcuts(false); }, [scope, setMediaViewer, setShortcuts]);
-  const showShortcuts = () => { hideKeyboard(); setShortcuts(true); };
+  const { showShortcuts } = useCommittedHandlers({ showShortcuts: () => { hideKeyboard(); setShortcuts(true); } });
   const closeShortcuts = () => setShortcuts(false);
   const handleOverlayKey = (event: HardwareKeyEvent) => {
     const media = mediaViewerKeyDisposition(Boolean(mediaViewerRef.current), event);

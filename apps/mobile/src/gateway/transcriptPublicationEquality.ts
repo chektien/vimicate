@@ -1,3 +1,4 @@
+import { sameOmittedAttachments } from '../workspace/contentText';
 import { sameAsyncQuestion } from '../questions/asyncQuestionContract';
 import type { WorkspaceAttachment, WorkspaceMessage } from '../workspace/workspaceTypes';
 import { sameCliProvenance, sameDeliveryProvenance, sameDisplayPosition } from '../workspace/transcriptMetadata';
@@ -25,6 +26,7 @@ export function sameWorkspaceMessageExceptText(left: WorkspaceMessage, right: Wo
     && left.role === right.role
     && left.internalEvent === right.internalEvent
     && left.runFailure === right.runFailure
+    && left.runAborted === right.runAborted && left.runStillActive === right.runStillActive
     && left.cachedNotice === right.cachedNotice
     && left.inputQueueState === right.inputQueueState
     && left.inputPendingId === right.inputPendingId
@@ -41,7 +43,9 @@ export function sameWorkspaceMessageExceptText(left: WorkspaceMessage, right: Wo
     && left.asyncQuestionRunOutcome === right.asyncQuestionRunOutcome && left.asyncQuestionRestartRecovery === right.asyncQuestionRestartRecovery
     && left.asyncQuestionReplyToId === right.asyncQuestionReplyToId && left.asyncQuestionAnswerText === right.asyncQuestionAnswerText
     && left.inputAcceptedAtMs === right.inputAcceptedAtMs
+    && left.inputRecordedAtMs === right.inputRecordedAtMs
     && left.inputReceiptRunId === right.inputReceiptRunId
+    && left.steerTargetRunId === right.steerTargetRunId
     && sameDisplayPosition(left.displayPosition, right.displayPosition)
     && sameCliProvenance(left.cliProvenance, right.cliProvenance)
     && sameDeliveryProvenance(left.deliveryProvenance, right.deliveryProvenance)
@@ -56,6 +60,7 @@ export function sameWorkspaceMessageExceptText(left: WorkspaceMessage, right: Wo
     && left.toolGroup?.lastMessageId === right.toolGroup?.lastMessageId
     && sameTool(left.tool, right.tool)
     && sameAttachments(left.attachments, right.attachments)
+    && sameOmittedAttachments(left.omittedAttachments, right.omittedAttachments)
     && sameApproval(left.approval, right.approval)
     && sameRecovery(left.recovery, right.recovery));
 }
@@ -66,6 +71,7 @@ function sameTool(left: WorkspaceMessage['tool'], right: WorkspaceMessage['tool'
     && left.summary === right.summary
     && left.skillName === right.skillName && left.resultSucceeded === right.resultSucceeded && left.resultOf === right.resultOf
     && left.messageSend?.text === right.messageSend?.text && left.messageSend?.final === right.messageSend?.final
+    && left.messageSend?.explicitFinal === right.messageSend?.explicitFinal
     && left.durationMs === right.durationMs);
 }
 

@@ -38,11 +38,15 @@ test('consolidated plugin exposes confined project file reads at operator.read s
   fs.writeFileSync(path.join(artifacts, 'report.xlsx'), Buffer.from([0x50, 0x4b, 0, 255]));
 
   const methods = new Map();
+  const hooks = [];
+  const eventListeners = [];
   const api = {
+    on(name, _handler, options) { hooks.push(options?.matcher ? `${name}:${options.matcher.join(',')}` : name); },
     agent: { events: { registerAgentEventSubscription: () => ({ dispose() {} }) } },
     registerGatewayMethod(name, handler, options) { methods.set(name, { handler, options }); },
     registerService() {},
-    runtime: { config: { current: () => ({ agents: { entries: { main: {} } } }) } },
+    runtime: { config: { current: () => ({ agents: { entries: { main: {} } } }) },
+      events: { onAgentEvent(listener) { eventListeners.push(listener); return () => {}; } } },
   };
   registerVimicateSqliteGateway(api, {
     packageRoot: root,
@@ -55,6 +59,14 @@ test('consolidated plugin exposes confined project file reads at operator.read s
 
   assert.equal(methods.get('vimicate.projectFiles.list').options.scope, 'operator.read');
   assert.equal(methods.get('vimicate.projectFiles.read').options.scope, 'operator.read');
+  // The consolidated plugin also owns the Live Voice consult route guard.
+  assert.equal(methods.get('vimicate.talk.route.read').options.scope, 'operator.read');
+  // And the spawned ACP child identity read, beside the Antigravity quota.
+  assert.equal(methods.get('vimicate.acp.identity').options.scope, 'operator.read');
+  assert.equal(methods.get('vimicate.antigravity.usage').options.scope, 'operator.read');
+  // It also refuses an ask_user card until the turn has shown its context, from the agent event stream.
+  assert.deepEqual(hooks, ['before_model_resolve', 'before_tool_call:ask_user']);
+  assert.equal(eventListeners.length, 1);
   for (const name of ['resolve', 'list', 'read']) assert.equal(methods.get(`vimicate.sharedFiles.${name}`).options.scope, 'operator.read');
   for (const name of ['resolve', 'list', 'read', 'exportChunk']) assert.equal(methods.get(`vimicate.files.${name}`).options.scope, 'operator.read');
   const call = async (name, params) => new Promise((resolve, reject) => {

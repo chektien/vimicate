@@ -2,12 +2,13 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accountKey } from './billingAccount';
 import { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import type { GatewayStatus, OpenClawClient } from './OpenClawClient';
 import type { ProviderUsageRead } from './providerUsagePolicy';
 import type { GatewayProfile } from './setupCode';
 
-vi.mock('expo-constants', () => ({ default: { expoConfig: { extra: { billingAccountLabels: [{ gatewayOrigin: 'wss://gateway.example', profileId: 'anthropic:work', label: 'homework' }] } } } }));
+vi.mock('expo-constants', () => ({ default: { expoConfig: { extra: { billingAccountLabels: [{ gatewayOrigin: 'wss://gateway.example', profileId: 'anthropic:beta', label: 'secondary' }] } } } }));
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
 }));
@@ -16,7 +17,7 @@ import { useProviderUsage } from './useProviderUsage';
 
 const start = Date.UTC(2026, 10, 20, 11, 0, 0);
 const profile: GatewayProfile = { endpoint: 'wss://gateway.example', credentialKind: 'deviceToken', credential: 'one', sessionKey: 'agent:main:direct:usage' };
-const home = [{ provider: 'anthropic', agentId: 'main', labels: ['home'], explicitSingle: true }];
+const selection = [{ provider: 'anthropic', agentId: 'main', labels: ['primary'], keys: ['acct-primary'], explicitSingle: true }];
 
 describe('provider usage follow-up reads', () => {
   let root: Root; let container: HTMLDivElement;
@@ -30,7 +31,7 @@ describe('provider usage follow-up reads', () => {
   function Probe() { owner = useProviderUsage(client as unknown as OpenClawClient, currentProfile, 'connected', { current: scene }, selectedKey); return null; }
   const render = () => act(async () => root.render(<Probe />));
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-  const read = (updatedAt: number, extra: Partial<ProviderUsageRead> = {}): ProviderUsageRead => ({ payload: { updatedAt, providers: [] }, billing: home, clockOffsetMs: 0, ...extra });
+  const read = (updatedAt: number, extra: Partial<ProviderUsageRead> = {}): ProviderUsageRead => ({ payload: { updatedAt, providers: [] }, billing: selection, clockOffsetMs: 0, ...extra });
 
   // Load the label config module with real timers: a first dynamic import cannot settle under fake timers.
   beforeAll(async () => { await import('expo-constants'); });
@@ -41,7 +42,7 @@ describe('provider usage follow-up reads', () => {
     selectedKey = 'agent:main:direct:usage';
     client = { status: 'connected', connectionRevision: 1, providerUsage: vi.fn(async () => (replies.shift() ?? (() => read(Date.now())))()),
       request: vi.fn(async (_method: string, params: { routes: string[] }) => ({ sessions: params.routes.map((sessionKey) => sessionKey.endsWith('dia-admin')
-        ? { sessionKey, found: true, sessionId: 'dia-1', authProfileId: 'anthropic:work', authProfileSource: 'user' } : { sessionKey, found: true, sessionId: 'usage-1' }) })) };
+        ? { sessionKey, found: true, sessionId: 'dia-1', authProfileId: 'anthropic:beta', authProfileSource: 'user' } : { sessionKey, found: true, sessionId: 'usage-1' }) })) };
     container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -50,7 +51,7 @@ describe('provider usage follow-up reads', () => {
     replies.push(() => read(Date.now() - 61_000));
     await render(); await advance(0);
     expect(client.providerUsage).toHaveBeenCalledTimes(1);
-    expect(owner!.state.snapshot?.billing).toEqual(home);
+    expect(owner!.state.snapshot?.billing).toEqual(selection);
     // The summary lapses 70 s after its refresh began, 9 s from now.
     await advance(8_999); expect(client.providerUsage).toHaveBeenCalledTimes(1);
     await advance(1); expect(client.providerUsage).toHaveBeenCalledTimes(2);
@@ -63,6 +64,24 @@ describe('provider usage follow-up reads', () => {
     await render(); await advance(0);
     await advance(20_000);
     expect(client.providerUsage).toHaveBeenCalledTimes(4);
+  });
+
+  it('after a turn, re-reads once when the host Antigravity reading predates it, and not when it does not', async () => {
+    // usage.status is current throughout, so only the Antigravity reading can ask for a follow-up.
+    replies.push(() => read(Date.now()));
+    await render(); await advance(0);
+    await advance(10_000);
+    // The host answers from a run that started 10 s ago, before the turn ended now.
+    const preTurn = Date.now() - 10_000;
+    replies.push(() => read(Date.now(), { antigravityObservedAt: preTurn }));
+    owner!.noteTurnEnded({ sessionKey: 'agent:main:direct:usage', runId: 'agy-1' }); await advance(0);
+    expect(client.providerUsage).toHaveBeenCalledTimes(2);
+    // The host reuses that run for 30 s from its start; ask 3 s after that, 23 s from now.
+    replies.push(() => read(Date.now(), { antigravityObservedAt: Date.now() }));
+    await advance(22_999); expect(client.providerUsage).toHaveBeenCalledTimes(2);
+    await advance(1); expect(client.providerUsage).toHaveBeenCalledTimes(3);
+    // That reading started after the turn ended, so nothing further waits on it before the next 60 s poll.
+    await advance(26_999); expect(client.providerUsage).toHaveBeenCalledTimes(3);
   });
 
   it('after a turn, waits out a cached pre-turn summary instead of showing it as current', async () => {
@@ -108,7 +127,7 @@ describe('provider usage follow-up reads', () => {
     await render(); await advance(1_000);
     expect(owner!.state.pins).toEqual({
       'agent:main:direct:usage': { sessionId: 'usage-1', pin: null, readAt: expect.any(Number) },
-      'agent:main:direct:usage:project:dia-admin': { sessionId: 'dia-1', pin: { provider: 'anthropic', label: 'homework' }, readAt: expect.any(Number) },
+      'agent:main:direct:usage:project:dia-admin': { sessionId: 'dia-1', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') }, readAt: expect.any(Number) },
     });
     // A pin read never starts a provider refresh.
     expect(client.request.mock.calls.every(([method]) => method === 'vimicate.billing.read')).toBe(true);

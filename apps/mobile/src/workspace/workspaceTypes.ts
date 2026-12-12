@@ -4,6 +4,7 @@ import type { MessageToolSend } from './messageToolProgress';
 import { explicitSessionActivityTimestamp, sessionActivityTimestamp } from './sessionActivityTimestamp';
 import { isHiddenWorkspaceSession } from './workspaceSessionVisibility';
 import { arrayAt, stringAt, numberAt, isRecord } from './workspacePayloadFields';
+import { sessionModelIdentity } from './acpSessionIdentity';
 export { semanticWorkspaceRole, workspaceRole } from './workspaceRole';
 export type WorkspaceRunPhase = 'submitting' | 'accepted' | 'running' | 'waiting' | 'needs-user' | 'completed' | 'failed' | 'background-failed' | 'uncertain';
 export type WorkspaceProject = {
@@ -102,7 +103,6 @@ export function projectsFromPayload(payload: Record<string, unknown>): Workspace
 export function sessionEntriesFromPayload(payload: Record<string, unknown>, activityClock: 'compatible' | 'explicit' = 'compatible'): WorkspaceProject[] {
   const rows = arrayAt(payload, ['sessions', 'items', 'results']);
   const defaults = isRecord(payload.defaults) ? payload.defaults : {};
-  const defaultRuntime = isRecord(defaults.agentRuntime) ? defaults.agentRuntime : {};
   const seen = new Set<string>();
   const entries = rows.flatMap((raw, index) => {
     if (!isRecord(raw)) return [];
@@ -119,13 +119,8 @@ export function sessionEntriesFromPayload(payload: Record<string, unknown>, acti
     const group = stringAt(raw, ['group', 'groupTitle']) || stringAt(metadata, ['group', 'groupTitle']);
     const updatedAt = activityClock === 'explicit' ? explicitSessionActivityTimestamp(raw) : sessionActivityTimestamp(raw);
     const parentSessionKey = stringAt(raw, ['parentSessionKey']) || stringAt(metadata, ['parentSessionKey']);
-    const runtime = isRecord(raw.agentRuntime) ? raw.agentRuntime : defaultRuntime;
-    const modelProvider = stringAt(raw, ['modelProvider']) || stringAt(defaults, ['modelProvider']);
-    const model = stringAt(raw, ['model']) || stringAt(defaults, ['model']);
-    const agentRuntime = stringAt(runtime, ['id']);
-    const thinkingLevel = stringAt(raw, ['thinkingLevel']) || stringAt(defaults, ['thinkingDefault']);
+    const identity = sessionModelIdentity(sessionKey, raw, defaults);
     const totalTokens = numberAt(raw, ['totalTokens']);
-    const contextTokens = numberAt(raw, ['contextTokens']) || numberAt(defaults, ['contextTokens']);
     const estimatedCostUsd = numberAt(raw, ['estimatedCostUsd']);
     const sessionId = stringAt(raw, ['sessionId']);
     const sessionStartedAtMs = numberAt(raw, ['sessionStartedAt', 'sessionStartedAtMs']);
@@ -143,13 +138,9 @@ export function sessionEntriesFromPayload(payload: Record<string, unknown>, acti
       ...(parentSessionKey ? { parentSessionKey } : {}),
       ...(raw.unread === true ? { unread: true } : {}),
       ...(typeof raw.markedUnreadAt === 'number' && Number.isFinite(raw.markedUnreadAt) && raw.markedUnreadAt >= 0 ? { markedUnreadAt: raw.markedUnreadAt } : {}),
-      ...(modelProvider ? { modelProvider } : {}),
-      ...(model ? { model } : {}),
-      ...(agentRuntime ? { agentRuntime } : {}),
-      ...(thinkingLevel ? { thinkingLevel } : {}),
+      ...identity,
       ...(typeof raw.effectiveFastMode === 'boolean' ? { fastMode: raw.effectiveFastMode } : {}),
       ...(totalTokens ? { totalTokens } : {}),
-      ...(contextTokens ? { contextTokens } : {}),
       ...(estimatedCostUsd ? { estimatedCostUsd } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(sessionStartedAtMs ? { sessionStartedAtMs } : {}),

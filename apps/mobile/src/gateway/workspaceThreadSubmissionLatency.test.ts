@@ -33,7 +33,7 @@ function submission(projects: WorkspaceProject[], selectedKey: string, updateThr
     updateSessionMessages: vi.fn(), preparePromptSubmission: vi.fn(), publishSelectedRun: vi.fn(), persistRuns: vi.fn(),
     loadHistory: vi.fn(async () => []), loadPendingApprovals: vi.fn(async () => {}), decideApproval: vi.fn(async () => false),
     loadSessions, acceptThreadRegistryMutation, startRunMonitor: vi.fn(), reconnect: vi.fn(async () => {}),
-    repair: vi.fn(async () => {}), recordLocalInteraction: vi.fn(), scenePublicationAuthority: { current: new HistoryPublicationAuthority() },
+    repair: vi.fn(async () => {}), recordLocalInteraction: vi.fn(), scenePublicationAuthority: { current: new HistoryPublicationAuthority() }, models: { catalog: { fetch: async () => ({}) } },
   });
   return { submit, loadSessions, acceptThreadRegistryMutation, runRegistry, client };
 }

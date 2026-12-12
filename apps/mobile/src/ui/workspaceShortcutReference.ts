@@ -7,6 +7,7 @@ export const workspaceShortcutReference = [
     ['Cmd-p', 'Toggle Projects on compact layouts'],
     ['Ctrl/Cmd-+/- · pinch', 'Adjust the focused pane’s font size'],
     [':', 'Open the command bar outside Insert mode'],
+    [':voice · :voice show · :voice end', 'Start Live Voice here / go to the call’s thread / end the call'],
     ['/ · ? · n · N', 'Search forward / backward; repeat / reverse'],
     ['Esc · Ctrl-[', 'Cancel the active entry or selection'],
   ] },

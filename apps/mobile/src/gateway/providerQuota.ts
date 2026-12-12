@@ -2,6 +2,7 @@ import type { GatewayStatus } from './OpenClawClient';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
 import type { BillingSelection } from './billingAccount';
 import type { SessionPins } from './sessionBilling';
+import { ANTIGRAVITY_PROVIDER, antigravitySummary } from './antigravityUsage';
 
 export type ProviderUsageSnapshot = {
   payload: Record<string, unknown>;
@@ -28,7 +29,13 @@ const NATIVE_CACHE_FRESH_MS = 60 * 1000;
 /** A measured reading older than the 5h window it describes is not shown. */
 const OBSERVED_MAX_AGE_MS = 5 * 60 * 60 * 1000;
 
-export function providerQuotaForProject(state: ProviderUsageState, project: WorkspaceProject | undefined, now = Date.now(), connection: GatewayStatus = 'connected'): ProviderQuotaPresentation | null {
+/** `accountKey` is the private identity key of the thread's billing account when known,
+ * scoped to the thread's agent. A reading whose account the Gateway names, the resolved
+ * profile's own or another's, is shown only on a thread billing that same account of the
+ * same agent (compared by key, never by label), is labelled with its account when the
+ * thread's account is unknown, and is otherwise withheld. A reading from an older Gateway
+ * that names no account is shown as before. */
+export function providerQuotaForProject(state: ProviderUsageState, project: WorkspaceProject | undefined, now = Date.now(), connection: GatewayStatus = 'connected', accountKey: string | null = null): ProviderQuotaPresentation | null {
   const provider = providerKeyForProject(project);
   if (!provider) return null;
   if (connection === 'connecting') return unavailableQuota(provider, 'reconnecting…');
@@ -38,14 +45,20 @@ export function providerQuotaForProject(state: ProviderUsageState, project: Work
   const snapshot = state.snapshot;
   if (!snapshot || now - snapshot.receivedAt > SNAPSHOT_MAX_AGE_MS) return missing;
   // 9.4 may return a retained snapshot. Receiving it again does not refresh
-  // the underlying quota reading. Older servers omit this timestamp.
-  const sourceAt = finiteNumber(snapshot.payload.updatedAt);
+  // the underlying quota reading. Older servers omit this timestamp. Antigravity
+  // rows come from the plugin, not `usage.status`, and carry their own `observedAt`.
+  const sourceAt = provider === ANTIGRAVITY_PROVIDER ? null : finiteNumber(snapshot.payload.updatedAt);
   if (sourceAt !== null && (sourceAt <= 0 || sourceAt > now + NATIVE_CACHE_FRESH_MS)) return missing;
   const readingAge = now - Math.min(snapshot.receivedAt, sourceAt ?? snapshot.receivedAt);
   if (readingAge > SNAPSHOT_MAX_AGE_MS) return missing;
-  const summary = providersFromPayload(snapshot.payload).find((candidate) => providerMatches(candidate, provider));
+  const providers = providersFromPayload(snapshot.payload);
+  // Antigravity reports one row per quota group; a thread shows the group its model draws from.
+  const summary = provider === ANTIGRAVITY_PROVIDER ? antigravitySummary(providers, project?.model) : providers.find((candidate) => providerMatches(candidate, provider));
   if (!summary) return missing;
   if (typeof summary.error === 'string') return unavailableQuota(provider, /\b429\b|rate.?limit/i.test(summary.error) ? 'quota rate-limited' : 'quota unavailable');
+  const account = quotaAccountOf(summary);
+  if (account && !(accountKey ? account.key === accountKey : account.label)) return missing;
+  const owner = account && !accountKey ? `${account.label} · ` : '';
   // A provider can report when its figures were measured (Claude quota comes
   // from the CLI's last turn). The Gateway refresh does not make that fresher.
   const observedAt = finiteNumber(summary.observedAt);
@@ -55,7 +68,7 @@ export function providerQuotaForProject(state: ProviderUsageState, project: Work
   if (!windows.length) return missing;
   return {
     provider,
-    text: `${age > NATIVE_CACHE_FRESH_MS ? `last known ${compactCountdown(age)} · ` : ''}${windows.map((window) => window.text).join(' · ')}`,
+    text: `${owner}${age > NATIVE_CACHE_FRESH_MS ? `last known ${compactCountdown(age)} · ` : ''}${windows.map((window) => window.text).join(' · ')}`,
     tone: windows.some((window) => window.remainingPercent <= 15) ? 'warning' : 'normal',
   };
 }
@@ -74,6 +87,16 @@ export function providerKeyForProject(project: WorkspaceProject | undefined) {
 
 function providersFromPayload(payload: Record<string, unknown>) {
   return array(payload.providers).filter(record);
+}
+
+/** undefined for a reading from an older Gateway that names no account. Otherwise the
+ * account's display label ('' when it cannot be named) and identity key ('' when unknown:
+ * a withheld id, an unnamed agent, or a raw field that never went through `readUsage`). */
+function quotaAccountOf(summary: Record<string, unknown>) {
+  if ([summary.quotaAccount, summary.quotaAccountKey, summary.quotaAuthProfileId, summary.observedFromOtherProfile, summary.observedAuthProfileId].every((value) => value === undefined)) return undefined;
+  const raw = typeof summary.quotaAccount === 'string' ? summary.quotaAccount.trim() : '';
+  const key = typeof summary.quotaAccountKey === 'string' ? summary.quotaAccountKey : '';
+  return { label: raw === 'account' || raw.includes('@') ? '' : raw, key };
 }
 
 function providerMatches(summary: Record<string, unknown>, provider: string) {

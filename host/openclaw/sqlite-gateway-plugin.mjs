@@ -8,8 +8,12 @@ import { loadSqliteHistoryReader } from './sqlite-history-reader.mjs';
 import { registerSqliteHistoryPlugin } from './sqlite-history-plugin.mjs';
 import { registerVimicateNarrationPlugin } from './vimicate-narration-plugin-runtime.mjs';
 import { registerSessionRunTruth } from './session-run-truth.mjs';
-import { registerSessionBilling } from './session-billing.mjs';
+import { registerAntigravityUsage, registerSessionBilling } from './session-billing.mjs';
+import { registerAcpIdentity } from './acp-identity.mjs';
+import { registerHistoryProof } from './history-proof.mjs';
 import { registerHostHealth } from './host-health.mjs';
+import { registerTalkConsultRoute } from './talk-consult-route.mjs';
+import { registerQuestionContextOrder } from './question-context-order.mjs';
 import { createHostedProjectFiles } from './hosted-project-files.mjs';
 
 function privateFile(filename, limit) {
@@ -32,7 +36,17 @@ export function registerVimicateSqliteGateway(api, { packageRoot, stateDir, vimi
   }
   registerSessionRunTruth(api, { packageRoot });
   registerSessionBilling(api, { packageRoot });
+  // Antigravity quota for the status line, from `agy usage` on this host.
+  registerAntigravityUsage(api);
+  // A spawned ACP child's harness model, which the Gateway's own rows do not report.
+  registerAcpIdentity(api, { packageRoot, stateDir });
+  // A per-session completeness proof, so the app can skip a history read whose result cannot have changed (BUG-337).
+  registerHistoryProof(api, { packageRoot, stateDir });
   registerHostHealth(api, { packageRoot });
+  // Keeps Live Voice consult work on the thread's own route, or refuses it.
+  registerTalkConsultRoute(api, { packageRoot });
+  // Refuses an ask_user card until the turn has shown its decision context as visible text. Never throws.
+  registerQuestionContextOrder(api);
   const formatError = message => ({ code: 'UNAVAILABLE', message });
   const lifetime = new AbortController();
   const projectFiles = createHostedProjectFiles({ vimicateDir, homeDir });

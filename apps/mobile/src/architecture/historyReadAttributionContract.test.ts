@@ -47,13 +47,17 @@ it('names an originating owner on every client history read', () => {
     'gateway/loadVisibleNewerHistoryBatch.ts': ["'newerPaging'"],
     'gateway/loadVisibleOlderHistoryBatch.ts': ["'olderPaging'"],
     'gateway/presentationBoundedLatestHistory.ts': ['origin'],
-    'gateway/useAsyncQuestionDiscovery.ts': ["'discovery'"],
+  });
+  // Discovery's pages count as `discovery` and its delta probes as `discoveryDelta` (OpenClawClient.discoveryHistory).
+  expect(Object.fromEntries(Object.entries(calls(/\.discoveryHistory\(/g)).map(([path, list]) => [path, list.map(args => args[1])]))).toEqual({
+    'gateway/useAsyncQuestionDiscovery.ts': ['{ limit: 80, offset, ...(toolResultMaxChars ? { toolResultMaxChars } : {}) }', '{ cursor }'],
   });
 });
 
 it('names the owner at each direct history-family request and narration transport', () => {
   expect(lastArguments(/\.request(?:<[^(]*>)?\((?=\s*'(?:chat\.history|vimicate\.narration\.page)')/g)).toEqual({
-    'gateway/OpenClawClient.ts': ['origin', 'origin'],
+    // Final recovery's anchored read of a pending run's turn (OpenClawClient.anchoredHistory).
+    'gateway/OpenClawClient.ts': ['origin', 'origin', "'finalRecovery'", 'origin'],
     'gateway/gatewayQueuedInput.ts': ["'queue'", "'queue'", "'queue'"],
   });
   expect(lastArguments(/client\.sharedNarrationRequest\(/g)).toEqual({ 'gateway/useGatewayHistory.ts': ['origin'] });
@@ -66,15 +70,18 @@ it('names the owner at each direct history-family request and narration transpor
 it('propagates the owner of each latest-history load to its reads', () => {
   const loads = calls(/(?<!function )\bloadHistory\(/g);
   expect(Object.fromEntries(Object.entries(loads).flatMap(([path, list]) => {
-    const named = list.filter(args => args.length === 5).map(args => args[4]);
+    // The origin is the fifth argument. A sixth, when present, is the proof vouch (BUG-337).
+    const named = list.filter(args => args.length === 5 || args.length === 6).map(args => args[4]);
     return named.length ? [[path, named]] : [];
   }))).toEqual({
-    'gateway/latestHistoryLoading.ts': ['origin', 'origin'],
-    'gateway/useGatewayFinalAnswerRecovery.ts': ["'finalRecovery'"],
+    'gateway/latestHistoryLoading.ts': ['origin', 'origin', 'origin'],
+    'gateway/useGatewayFinalAnswerRecovery.ts': ["'finalRecovery'", "'finalRecovery'"],
     'gateway/useGatewayRunMonitor.ts': ["'runCompletion'"],
   });
   const helpers = readFileSync('src/gateway/latestHistoryLoading.ts', 'utf8');
-  expect(helpers.match(/presentationBoundedLatestHistory\([^;]*?, (origin|'latest')\)/g)).toHaveLength(2);
-  expect(helpers.match(/completedNativeHistoryContinuity\([^;]*?, context\.projectionContext, (origin|'latest')\)/g)).toHaveLength(2);
+  expect(helpers.match(/latestReadInput\(sessionKey, ownsLatest, narration, (origin|'latest')\)/g)).toHaveLength(2);
+  const read = readFileSync('src/gateway/latestHistoryRead.ts', 'utf8');
+  expect(read).toContain('input.narration, input.context, input.origin,\n    { paged, limit, onNewestPage:');
+  expect(read).toContain('input.projectionContext, input.origin);');
   expect(readFileSync('src/gateway/presentationBoundedLatestHistory.ts', 'utf8')).toContain('retainedRows, origin);');
 });

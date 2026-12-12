@@ -39,6 +39,8 @@ type Options = {
   tailReveal: TailRevealAuthority;
 };
 
+const TAIL_ENTRY: SessionViewportEntry = { kind: 'tail' };
+
 /** Own per-session cursor intent and the single viewport handoff on revision. */
 export function useSessionTranscriptNavigation(options: Options) {
   const previousBuffer = useRef<TranscriptBuffer>({ lines: [], firstRowByMessage: [], lastRowByMessage: [] });
@@ -67,11 +69,15 @@ export function useSessionTranscriptNavigation(options: Options) {
       else viewPositionCache.current.delete(key);
     } else viewPositionCache.current.delete(key);
   }, []);
+  // Value-equal entries keep one identity, so the memoised pane skips shell commits.
+  const lastEntry = useRef<SessionViewportEntry>(TAIL_ENTRY);
   const entryFor = useCallback((key: string, buffer: TranscriptBuffer): SessionViewportEntry => {
     const saved = viewPositionCache.current.restore(key);
     const sourceRow = resolveSessionTranscriptViewportPosition(buffer, saved);
-    return sourceRow !== null && saved?.rowOffset !== undefined
-      ? { kind: 'anchor', sourceRow, rowOffset: saved.rowOffset } : { kind: 'tail' };
+    if (sourceRow === null || saved?.rowOffset === undefined) return TAIL_ENTRY;
+    const previous = lastEntry.current;
+    if (previous.kind === 'anchor' && previous.sourceRow === sourceRow && previous.rowOffset === saved.rowOffset) return previous;
+    return lastEntry.current = { kind: 'anchor', sourceRow, rowOffset: saved.rowOffset };
   }, []);
 
   const scheduleOwnedViewportHandoff = useCallback((

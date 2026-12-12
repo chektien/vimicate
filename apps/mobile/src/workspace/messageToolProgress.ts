@@ -1,19 +1,21 @@
 import type { WorkspaceMessage } from './workspaceTypes';
 import { isRecord } from './workspacePayloadFields';
 
-export type MessageToolSend = { text: string; final: boolean };
+/** `final` reads an omitted argument as final. `explicitFinal` records that
+ * the call itself said `final: true`, which delivery proof can require. */
+export type MessageToolSend = { text: string; final: boolean; explicitFinal?: true };
 
 /** Keep only the classification evidence, never destinations or credentials. */
 export function messageToolSend(name: string, args: unknown): MessageToolSend | undefined {
   if (name !== 'message' && !name.endsWith('__message') || !isRecord(args)
     || args.action !== undefined && args.action !== 'send') return undefined;
-  return validatedMessageToolSend({ text: args.message, final: args.final !== false });
+  return validatedMessageToolSend({ text: args.message, final: args.final !== false, ...(args.final === true ? { explicitFinal: true } : {}) });
 }
 
 export function validatedMessageToolSend(value: unknown): MessageToolSend | undefined {
   if (!isRecord(value) || typeof value.text !== 'string' || !value.text.trim()
     || value.text.length > 64_000 || typeof value.final !== 'boolean') return undefined;
-  return { text: value.text.trim(), final: value.final };
+  return { text: value.text.trim(), final: value.final, ...(value.final && value.explicitFinal === true ? { explicitFinal: true as const } : {}) };
 }
 
 /** A fresh mirror omits final just as its cached copy did. Keep its earned

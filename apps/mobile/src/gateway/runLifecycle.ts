@@ -1,4 +1,4 @@
-import type { AgentWaitResult } from './OpenClawClient';
+import type { AgentWaitResult } from './agentWaitResult';
 import type { SessionRunPhase } from './sessionRunRegistry';
 
 export function isRunWaitTimeout(result: AgentWaitResult) {

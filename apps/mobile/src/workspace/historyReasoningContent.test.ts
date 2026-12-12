@@ -99,7 +99,7 @@ describe.each(KINDS)('a separate top-level answer beside %s content', type => {
 
   it('is kept by a full-message read, a live frame and the silent-reply check', () => {
     const message = { role: 'assistant', content: parts(type).slice(0, 1), text: 'the answer' };
-    expect(recoveredAssistantContent({ message })).toEqual({ text: 'the answer', attachments: [] });
+    expect(recoveredAssistantContent({ message })).toEqual({ text: 'the answer', attachments: [], omittedAttachments: [] });
     const frame = (text: string, state = 'final') => ({ event: 'chat', payload: { sessionKey: 'agent:main:reasoning', runId: 'run', state, message: { ...message, text } } });
     expect(projectGatewayEvent(frame('the answer'), 'agent:main:reasoning')?.message).toMatchObject({ id: 'live-chat-run', role: 'assistant', text: 'the answer' });
     expect(gatewayFrameHasSilentAssistant(frame('NO_REPLY'))).toBe(true);
@@ -108,6 +108,6 @@ describe.each(KINDS)('a separate top-level answer beside %s content', type => {
 });
 
 it('keeps ordinary content with no reasoning kind', () => {
-  expect(gatewayContentText([{ type: 'text', text: 'a' }, { text: 'b' }, 'c', { type: 'output_text', text: 'd' }])).toBe('a\nb\nc\nd');
+  expect(gatewayContentText([{ type: 'text', text: 'a' }, { text: 'b' }, 'c', { type: 'output_text', text: 'd' }])).toBe('a b c d'); // assistant parts join inline (contentText)
   expect(gatewayContentText([{ type: 'text', text: 'My reasoning and thinking: yes' }])).toBe('My reasoning and thinking: yes');
 });

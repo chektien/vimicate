@@ -1,7 +1,7 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { transcriptChronology, type TranscriptChronology } from './transcriptChronology';
 import { compileTranscriptMarkdown, plainTranscriptMarkdownLine, type CompiledMarkdownLine } from './transcriptMarkdown';
-import { transcriptGroupPositions, transcriptRolePresentation, type TranscriptGroupPosition, type TranscriptRolePresentation } from './transcriptPresentation';
+import { transcriptGroupPositions, transcriptMessagePresentation, type TranscriptGroupPosition, type TranscriptRolePresentation } from './transcriptPresentation';
 import { transcriptReadSkills } from './transcriptSkillInvocation';
 
 export type TranscriptRenderRow = {
@@ -30,7 +30,7 @@ export function buildTranscriptRenderRows(messages: WorkspaceMessage[]): Transcr
   const chronology = transcriptChronology(messages);
   let sourceRow = 0;
   return messages.flatMap((message, messageIndex) => {
-    const presentation = transcriptRolePresentation(message.role);
+    const presentation = transcriptMessagePresentation(message);
     const sourceLines = message.text.split('\n');
     const compiledLines = presentation.conversation
       ? compileTranscriptMarkdown(message.text)

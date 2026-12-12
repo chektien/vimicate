@@ -28,5 +28,5 @@ export function historyRunFailure(raw: Record<string, unknown>, recordedInputs: 
   const native = nativeTranscriptMetadata(raw);
   if (typeof runId !== 'string' || !runId.trim() || runId.length > 256 || typeof summary !== 'string' || !summary.trim()
     || native.runId && native.runId !== runId || raw.runId !== undefined && raw.runId !== runId) return;
-  return { runId, text: runFailureNoticeText(summary, { recorded: recordedInputs.has(runId), label: 'This attempt failed before returning a reply' }) };
+  return { runId, text: runFailureNoticeText(summary, { recorded: recordedInputs.has(runId), label: 'This attempt failed before returning a reply', runId }) };
 }

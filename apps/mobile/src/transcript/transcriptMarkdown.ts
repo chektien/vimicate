@@ -1,4 +1,5 @@
 import { parseCodexFileCitation } from './transcriptFileCitation';
+import { lineFragmentStart } from '../projectFiles/lineFragment';
 
 export type MarkdownMark = 'strong' | 'emphasis' | 'code' | 'strike' | 'link';
 export type TranscriptLinkTarget =
@@ -143,7 +144,7 @@ export function transcriptLinkTarget(value: string, source: 'markdown' | 'litera
       if (parsed.protocol !== 'file:' || parsed.hostname || parsed.username || parsed.password || parsed.port || parsed.search) return null;
       const path = decodeURIComponent(parsed.pathname);
       if (!path.startsWith('/') || unsupportedFilePath(path)) return null;
-      const line = transcriptLineFragment(parsed.hash);
+      const line = lineFragmentStart(parsed.hash);
       return { kind: 'local-file', path, ...(trimmed.includes('%') || parsed.hash ? { rawTarget: trimmed } : {}), ...(line ? { line } : {}) };
     } catch { return null; }
   }
@@ -165,7 +166,7 @@ function literalFileTarget(value: string): TranscriptLinkTarget | null {
 function transcriptFileReference(value: string) {
   const hash = value.indexOf('#');
   if (hash >= 0) {
-    const line = transcriptLineFragment(value.slice(hash));
+    const line = lineFragmentStart(value.slice(hash));
     return { path: value.slice(0, hash), line, hadSuffix: true };
   }
   const suffix = value.match(/:(\d+)(?::\d+)?$/);
@@ -174,12 +175,6 @@ function transcriptFileReference(value: string) {
   return Number.isSafeInteger(line) && line > 0
     ? { path: value.slice(0, -suffix[0].length), line, hadSuffix: true }
     : null;
-}
-
-function transcriptLineFragment(fragment: string) {
-  const match = fragment.match(/^#L(\d+)$/i);
-  const line = match ? Number(match[1]) : 0;
-  return Number.isSafeInteger(line) && line > 0 ? line : 0;
 }
 
 function unsupportedFilePath(path: string) {

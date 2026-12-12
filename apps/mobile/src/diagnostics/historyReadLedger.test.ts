@@ -5,9 +5,10 @@ describe('history read ledger', () => {
   it('keeps fixed cardinality and no identifiers however many reads it records', () => {
     const ledger = new HistoryReadLedger(() => 0);
     for (let index = 0; index < 5_000; index += 1) {
-      const origin = HISTORY_READ_ORIGINS[Math.floor(index / 2) % HISTORY_READ_ORIGINS.length]!;
-      ledger.record(HISTORY_READ_METHODS[index % 2]!, origin, 'sent');
-      ledger.record(HISTORY_READ_METHODS[index % 2]!, origin, 'ok', 10);
+      const origin = HISTORY_READ_ORIGINS[Math.floor(index / HISTORY_READ_METHODS.length) % HISTORY_READ_ORIGINS.length]!;
+      const method = HISTORY_READ_METHODS[index % HISTORY_READ_METHODS.length]!;
+      ledger.record(method, origin, 'sent');
+      ledger.record(method, origin, 'ok', 10);
     }
     const snapshot = ledger.snapshot();
     expect(snapshot.rows).toHaveLength(HISTORY_READ_ORIGINS.length * HISTORY_READ_METHODS.length);

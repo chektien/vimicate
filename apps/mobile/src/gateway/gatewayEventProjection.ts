@@ -1,15 +1,15 @@
 import { answerContent } from '../workspace/reasoningContent';
 import { asyncQuestionMetadata, privateQuestionText } from '../questions/asyncQuestionContract';
 import { liveNarrationInsertionIndex } from './liveNarrationPlacement';
-import { semanticWorkspaceRole, type ApprovalDecision, type WorkspaceMessage, type WorkspaceProject } from '../workspace/workspaceTypes';
-import { messagesFromPayload, gatewayAttachments, gatewayContentText } from '../workspace/historyMessageProjection';
-import { machineActivitySummary, preferredToolSummary, toolActivityFromContent, toolActivityFromLiveEvent, toolRowText, toolSkillEvidence } from '../tooling/toolActivity';
+import { type ApprovalDecision, type WorkspaceMessage, type WorkspaceProject } from '../workspace/workspaceTypes';
+import { messagesFromPayload, gatewayAttachments, gatewayContentText, omittedField } from '../workspace/historyMessageProjection';
+import { machineActivitySummary, preferredToolSummary, toolActivityFromLiveEvent, toolRowText, toolSkillEvidence } from '../tooling/toolActivity';
 import { embeddedToolProtocolFromText } from '../tooling/embeddedToolProtocol';
 import { gatewayFrameSessionKey, type GatewayFrame } from './gatewayEvents';
 import { runLifecycleMessageID } from './runCompletionMessage';
 import { projectAssistantProtocolContent } from './assistantProtocolProjection';
-import { isAssistantProjectionDiagnostic } from './gatewayDiagnosticProjection';
-import { reconcileApprovalAbsence } from './approvalFinalization';
+import { isAgentEventSequenceGap, isAssistantProjectionDiagnostic } from './gatewayDiagnosticProjection';
+import { consultToolFrameData } from './consultToolProgress';
 import { narrationOwnershipConflicts } from './narrationTextConvergence';
 import { convergedLiveMessage } from './liveMessageConvergence';
 import { silencedFinalRepeatsNarration, withoutCoveredSilencedFinals } from './silencedFinalConvergence';
@@ -23,6 +23,7 @@ import { sessionApprovalMessage } from './sessionApprovalEvents';
 import { sessionFailureNotice, convergeSessionFailureNotice } from './sessionFailureNotice';
 import { runFailureNoticeText } from './promptDeliveryNotice';
 import { reconcileRunFailureNotices } from './runFailureConvergence';
+import { liveChatToolRow } from './liveChatToolRow';
 
 export type GatewayEventProjection = {
   sessionKey: string;
@@ -62,20 +63,8 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
     const wireMessage = recordValue(payload.message);
     const asyncMetadata = asyncQuestionMetadata(wireMessage);
     const content = answerContent(wireMessage, wireMessage.content ?? payload.message);
-    if (semanticWorkspaceRole('assistant', content) === 'tool') {
-      const activity = toolActivityFromContent(content, gatewayContentText(content));
-      if (!activity) return null;
-      const toolCallId = activity.callId || String(payload.seq ?? 'tool');
-      const failed = state === 'error' || activity.status === 'failed';
-      return projection(sessionKey, {
-        id: `live-tool-${runId}-${toolCallId}`,
-        role: 'tool',
-        text: toolRowText(activity),
-        state: failed ? 'error' : state === 'delta' ? 'streaming' : 'complete',
-        runId,
-        tool: { name: activity.name, summary: activity.summary, ...toolSkillEvidence(failed ? { ...activity, status: 'failed' } : activity) },
-      }, eventTimestamp);
-    }
+    const tool = liveChatToolRow(payload, content, runId);
+    if (tool !== undefined) return tool && projection(sessionKey, tool, eventTimestamp);
     const extractedText = gatewayContentText(content) || stringValue(payload.errorMessage);
     if (state === 'error' && isAssistantProjectionDiagnostic(extractedText)) return null;
     const extractedAttachments = gatewayAttachments(content, workspacePath);
@@ -86,12 +75,13 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
     const embedded = state === 'error' ? null : embeddedToolProtocolFromText(extractedText);
     const authoredText = embedded ? embedded.prose : extractedText;
     const assistantContent = state === 'error'
-      ? { text: runFailureNoticeText(extractedText, { background: runId.startsWith('announce:') }), attachments: extractedAttachments, deferred: false }
+      ? { text: runFailureNoticeText(extractedText, { background: runId.startsWith('announce:'), runId }), attachments: extractedAttachments, deferred: false }
       : projectAssistantProtocolContent(authoredText, extractedAttachments, state !== 'delta');
     const { text, attachments } = assistantContent;
     const transcriptSessionId = transcriptSessionIdentity(payload.sessionId);
     if (assistantContent.deferred) return null;
-    if (!text && !attachments.length && !asyncMetadata.asyncQuestion) return null;
+    const omitted = state === 'error' ? {} : omittedField(content);
+    if (!text && !attachments.length && !omitted.omittedAttachments && !asyncMetadata.asyncQuestion) return null;
     return projection(sessionKey, {
       id: asyncMetadata.asyncQuestion ? `live-async-${runId}-${asyncMetadata.asyncQuestion.itemId}` : `live-chat-${runId}`,
       ...(transcriptSessionId ? { transcriptSessionId } : {}),
@@ -103,7 +93,7 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
       runId,
       ...(state !== 'error' && !wireMessage.openclawAsyncDelivery ? { chatCumulativeText: text } : {}),
       ...('controlSilenced' in assistantContent && assistantContent.controlSilenced ? { controlSilenced: true as const } : {}),
-      ...(attachments.length ? { attachments } : {}),
+      ...(attachments.length ? { attachments } : {}), ...omitted,
     }, eventTimestamp);
   }
 
@@ -111,12 +101,13 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
     if (!runId) return null;
     const stream = stringValue(payload.stream);
     const data = recordValue(payload.data);
-    if (stream === 'tool') {
-      const activity = toolActivityFromLiveEvent(data);
+    const toolData = stream === 'tool' ? data : consultToolFrameData(runId, stream, data);
+    if (toolData) {
+      const activity = toolActivityFromLiveEvent(toolData);
       const toolCallId = activity.callId || String(payload.seq ?? 'tool');
-      const phase = stringValue(data.phase);
-      const result = recordValue(data.result);
-      const durationMs = numberValue(data.durationMs) || numberValue(result.durationMs);
+      const phase = stringValue(toolData.phase);
+      const result = recordValue(toolData.result);
+      const durationMs = numberValue(toolData.durationMs) || numberValue(result.durationMs);
       return projection(sessionKey, {
         id: `live-tool-${runId}-${toolCallId}`,
         role: 'tool',
@@ -152,16 +143,16 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
       // still consumes the frame independently of this visible projection.
       if (phase === 'model' && !detail) return null;
       return projection(sessionKey, { id: runLifecycleMessageID(sessionKey, runId), role: detail ? 'error' : 'run', text: [phase, detail].filter(Boolean).join(' · '), state: phase === 'end' ? 'complete' : phase === 'error' ? 'error' : 'streaming', runId,
-        ...(transcriptSessionId ? { transcriptSessionId } : {}),
+        ...(transcriptSessionId ? { transcriptSessionId } : {}), ...(phase === 'end' && data.aborted === true ? { runAborted: true as const } : {}),
         ...(phase === 'end' && terminalReply.disposition === 'visible' && stringValue(terminalReply.text)
           ? { terminalReplyText: stringValue(terminalReply.text) } : {}) }, eventTimestamp);
     }
-    if (stream === 'error') {
+    if (stream === 'error' && !isAgentEventSequenceGap(data)) {
       const reason = stringValue(data.reason);
       const projected = reason ? { summary: reason, detail: '' } : machineActivitySummary(data, 'agent stream error');
       if (isAssistantProjectionDiagnostic(projected.summary)) return null;
       const transcriptSessionId = transcriptSessionIdentity(payload.sessionId);
-      return projection(sessionKey, { id: `live-error-${runId}-${payload.seq ?? 'event'}`, role: 'error', runFailure: 'runtime', text: runFailureNoticeText([projected.summary, projected.detail].filter(Boolean).join('\n'), { background: runId.startsWith('announce:'), label: 'The assistant reported an error' }), state: 'error', runId,
+      return projection(sessionKey, { id: `live-error-${runId}-${payload.seq ?? 'event'}`, role: 'error', runFailure: 'runtime', text: runFailureNoticeText([projected.summary, projected.detail].filter(Boolean).join('\n'), { background: runId.startsWith('announce:'), label: 'The assistant reported an error', runId }), state: 'error', runId,
         ...(transcriptSessionId ? { transcriptSessionId } : {}) }, eventTimestamp);
     }
   }
@@ -218,10 +209,6 @@ export function pendingApprovalMessages(payload: unknown, kind: 'exec' | 'plugin
   });
 }
 
-export function reconcilePendingApprovalMessages(current: WorkspaceMessage[], pending: WorkspaceMessage[], sessionKey: string) {
-  return reconcileApprovalAbsence(current, pending, sessionKey).messages;
-}
-
 export function upsertLiveMessage(messages: WorkspaceMessage[], message: WorkspaceMessage): WorkspaceMessage[] {
   return withoutCoveredSilencedFinals(upsertLiveMessageOwned(messages, message));
 }
@@ -233,12 +220,12 @@ function upsertLiveMessageOwned(messages: WorkspaceMessage[], message: Workspace
   if (silencedFinalRepeatsNarration(message, messages)) return messages.filter(row => row.id !== message.id
     || row.sessionKey !== message.sessionKey || row.runId !== message.runId || row.source !== 'live' || row.role !== 'assistant');
   const chat = uncoveredLiveChat(message, messages);
-  const covered = chat !== message && chat.text === '' && !chat.attachments?.length && message.role === 'assistant';
+  const covered = chat !== message && chat.text === '' && !chat.attachments?.length && !chat.omittedAttachments?.length && message.role === 'assistant';
   const previous = covered ? messages.find(row => row.id === message.id && row.sessionKey === message.sessionKey
     && row.runId === message.runId && row.source === 'live') : undefined;
   const previousUncovered = previous ? uncoveredLiveChat(previous, messages) : undefined;
   const next = covered
-    ? previousUncovered && (previousUncovered.text || previousUncovered.attachments?.length)
+    ? previousUncovered && (previousUncovered.text || previousUncovered.attachments?.length || previousUncovered.omittedAttachments?.length)
       ? messages
       : messages.filter(row => row.id !== message.id || row.sessionKey !== message.sessionKey
         || row.runId !== message.runId || row.source !== 'live')

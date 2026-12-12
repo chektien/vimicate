@@ -6,7 +6,7 @@ import { gatewayRequestFailure, gatewayResponseFailure } from './gatewayRequestD
 import type { QueuedPromptTracking } from './queuedPromptSubmission';
 import { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import { SessionRunRegistry } from './sessionRunRegistry';
-import { recordHistoryRead, resetHistoryReads } from '../diagnostics/historyReadLedger';
+import { recordHistoryRead, resetHistoryReads, historyReadSnapshot } from '../diagnostics/historyReadLedger';
 
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1.1', nativeBuildVersion: '7' }));
 vi.mock('expo-updates', () => ({ updateId: '01a18d31-6bc9-719b-9906-27a090f3e6b5' }));
@@ -50,6 +50,7 @@ function harness(options: { status?: 'connected' | 'idle'; send?: () => Promise<
     loadSessions: vi.fn(async () => {}), acceptThreadRegistryMutation: vi.fn(), startRunMonitor: vi.fn(),
     reconnect: vi.fn(async () => {}), repair: vi.fn(async () => {}), recordLocalInteraction: vi.fn(),
     scenePublicationAuthority,
+    models: { catalog: { fetch: async () => ({}) } },
     ...(options.queuedPrompts ? { queuedPrompts: options.queuedPrompts } : {}),
     rejectPromptSubmission: (_key, id) => { const index = rows.findIndex(row => row.id === id && row.source === 'local'); if (index >= 0) rows.splice(index, 1); },
   });
@@ -64,6 +65,21 @@ function pendingCall<T>() {
   const invoked = new Promise<void>((resolve) => { observed = resolve; });
   return { promise, invoked, resolve: settle!.resolve, reject: settle!.reject, call: () => { observed(); return promise; } };
 }
+
+it.each([':restart', ':diagnostics', ':reconnect'])('tells %s with no selected thread to select one, without sending', async command => {
+  const test = harness(); test.selectedRef.current = '';
+  expect(await test.submit(command, [], '')).toBe(false);
+  expect(test.setDetail).toHaveBeenCalledWith(`Select a thread before running ${command}`);
+  expect(test.client.send).not.toHaveBeenCalled(); expect(test.client.health).not.toHaveBeenCalled(); expect(test.rows).toEqual([]);
+});
+
+it('stays silent for an inactive scene and plain text with no thread', async () => {
+  const test = harness(); test.selectedRef.current = '';
+  expect(await test.submit('hello', [], '')).toBe(false);
+  test.scenePublicationAuthority.current.suspend();
+  expect(await test.submit(':restart', [], '')).toBe(false);
+  expect(test.setDetail).not.toHaveBeenCalled(); expect(test.client.send).not.toHaveBeenCalled();
+});
 
 it('does not report a lost acknowledgement as confirmed delivery or promise reconnection', async () => {
   const test = harness({ send: async () => { throw gatewayRequestFailure('chat.send timed out', true); } });
@@ -119,16 +135,89 @@ describe('submission prompt retention', () => {
     expect(test.client.send).toHaveBeenCalledOnce();
     expect(test.client.send).toHaveBeenCalledWith('notes', expect.stringContaining(`User prompt:\n${report}`), [], 'submission-one', ...(mode === 'active' ? [{ queueMode: 'steer', steerPolicy: 'require-active', expectedActiveRunId: 'active-run' }] : []));
     expect(test.rows.filter(row => row.role === 'user').map(row => row.text)).toEqual([report]);
-    expect(test.setDetail).not.toHaveBeenCalledWith(':diagnostics takes no arguments except reset-reads, lag and lag reset.');
+    expect(test.setDetail).not.toHaveBeenCalledWith(':diagnostics takes no arguments except reset-reads, lag, lag reset and voice.');
   });
 
-  it('retains explicit single-line diagnostics command validation', async () => {
+  it('retains explicit single-line diagnostics command validation, and posts the report to the thread when connected', async () => {
     const test = harness();
     await expect(test.submit(':diagnostics unexpected')).resolves.toBe(false);
-    expect(test.setDetail).toHaveBeenCalledWith(':diagnostics takes no arguments except reset-reads, lag and lag reset.');
+    expect(test.setDetail).toHaveBeenCalledWith(':diagnostics takes no arguments except reset-reads, lag, lag reset and voice.');
+    await expect(test.submit(':diagnostics')).resolves.toBe(true);
+    await vi.waitFor(() => expect(test.client.send).toHaveBeenCalledOnce());
+    expect(test.client.send).toHaveBeenCalledWith('notes', expect.stringContaining('Vimicate :diagnostics report, sent automatically:\n\nno retained fatal breadcrumb'), [], 'submission-one');
+    expect(test.rows.some((row) => row.role === 'user' && row.text.startsWith('Vimicate :diagnostics report, sent automatically:'))).toBe(true);
+    expect(test.rows.some((row) => row.role === 'command' && row.text.startsWith(':diagnostics —'))).toBe(false);
+    // Only the crash record is shared: no transcript-row or event-ledger sections.
+    const sent = String((test.client.send.mock.calls[0] as unknown[])[1]);
+    expect(sent).not.toMatch(/live assistant rows|runtime events|history reads/iu);
+  });
+
+  it('treats only a parsed bare :diagnostics as the shareable report', async () => {
+    const test = harness();
+    await test.submit('\n:diagnostics\n');
+    expect(String((test.client.send.mock.calls[0] as unknown[] | undefined)?.[1] ?? '')).not.toContain('Vimicate :diagnostics report');
+  });
+
+  it('sends nothing and publishes no row when the scene retires just after a counts-only report is read', async () => {
+    const test = harness();
+    const pending = test.submit(':diagnostics voice');
+    await Promise.resolve(); await Promise.resolve(); // the report has been read, the submission has not resumed
+    test.scenePublicationAuthority.current.suspend();
+    await expect(pending).resolves.toBe(false);
+    expect(test.client.send).not.toHaveBeenCalled();
+    expect(test.rows.some(row => row.role === 'user')).toBe(false);
+  });
+
+  it('treats a scene retiring while the report is read as a definite non-send', async () => {
+    const test = harness();
+    const pending = test.submit(':diagnostics');
+    test.scenePublicationAuthority.current.suspend();
+    await expect(pending).resolves.toBe(false);
+    expect(test.client.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [':diagnostics lag', /^Vimicate :diagnostics report, sent automatically:\n\n:diagnostics lag\nlag from /u],
+    [':diagnostics voice', /^Vimicate :diagnostics report, sent automatically:\n\n:diagnostics voice\nLive Voice uplink, /u],
+    [':diagnostics lag reset', /^Vimicate :diagnostics report, sent automatically:\n\n:diagnostics lag reset, sent, so this lag window was not reset/u],
+    [':diagnostics reset-reads', /^Vimicate :diagnostics report, sent automatically:\n\n:diagnostics reset-reads, sent, so this history read window was not reset/u],
+  ])('sends the counts-only variant %s to the thread when connected', async (command, shape) => {
+    const test = harness();
+    await expect(test.submit(command)).resolves.toBe(true);
+    await vi.waitFor(() => expect(test.client.send).toHaveBeenCalledOnce());
+    const sent = String((test.client.send.mock.calls[0] as unknown[])[1]);
+    expect(sent.slice(sent.indexOf('Vimicate :diagnostics report'))).toMatch(shape);
+    expect(test.rows.some((row) => row.role === 'command' && row.text.startsWith(':diagnostics'))).toBe(false);
+  });
+
+  it('never resets a window for a sent report, so every count stays, and keeps a report off a replaced connection', async () => {
+    resetHistoryReads();
+    recordHistoryRead('chat.history', 'discovery', 'sent'); recordHistoryRead('chat.history', 'discovery', 'ok', 250_000);
+    const sent = harness();
+    await expect(sent.submit(':diagnostics reset-reads')).resolves.toBe(true);
+    expect(String((sent.client.send.mock.calls[0] as unknown[])[1])).toContain(':diagnostics reset-reads, sent, so this history read window was not reset');
+    expect(historyReadSnapshot().rows.map(row => row.origin)).toEqual(['discovery']);
+    const moved = harness();
+    let revision = 1;
+    Object.defineProperty(moved.client, 'connectionRevision', { get: () => revision++ });
+    await expect(moved.submit(':diagnostics voice')).resolves.toBe(false);
+    expect(moved.client.send).not.toHaveBeenCalled();
+    expect(moved.setDetail).toHaveBeenCalledWith('The Gateway connection changed while the :diagnostics report was prepared, so it was not sent. Check the thread and run it again.');
+    expect(moved.rows.some(row => row.role === 'user')).toBe(false);
+    expect(historyReadSnapshot().rows.map(row => row.origin)).toEqual(['discovery']);
+  });
+
+  it('keeps refused variants local', async () => {
+    const test = harness();
+    await expect(test.submit(':diagnostics everything')).resolves.toBe(false);
+    expect(test.client.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the :diagnostics report as a local row while offline', async () => {
+    const test = harness({ status: 'idle' });
     await expect(test.submit(':diagnostics')).resolves.toBe(true);
     expect(test.client.send).not.toHaveBeenCalled();
-    expect(test.rows.some((row) => row.role === 'command' && row.text.startsWith(':diagnostics — no retained fatal breadcrumb\nlast recorded JS fatal only; native crashes and OS terminations are not captured\nrunning build 0.1.1(7), update 01a18d31\nrecent viewport since this launch (UTC, oldest to newest)\n12:00:00.000 viewport.dataset ds=abcd\nruntime events (persisted across launches, SGT, oldest to newest)\n(none)\ntranscript rows (oldest to newest)\n'))).toBe(true);
+    expect(test.rows.some((row) => row.role === 'command' && row.text.startsWith(':diagnostics — no retained fatal breadcrumb\nlast recorded JS fatal only; native crashes and OS terminations are not captured\nrunning build 0.1.1'))).toBe(true);
   });
 
   it('captures history read counts in :diagnostics and closes the window only on reset-reads', async () => {

@@ -4,6 +4,7 @@ export type ControlledEditorCommit = {
   revision: number;
   scope: string;
   authority: number;
+  insertExitRevision: number;
   text: string;
   mode: PromptState['mode'];
   selectionStart: number;
@@ -28,6 +29,7 @@ export class EditorCommitClock {
     if (current
       && current.scope === scope
       && current.authority === state.authority
+      && current.insertExitRevision === state.insertExitRevision
       && current.text === state.text
       && current.mode === state.mode
       && current.selectionStart === state.selection.start
@@ -39,6 +41,7 @@ export class EditorCommitClock {
       revision: this.revision,
       scope,
       authority: state.authority,
+      insertExitRevision: state.insertExitRevision,
       text: state.text,
       mode: state.mode,
       selectionStart: state.selection.start,

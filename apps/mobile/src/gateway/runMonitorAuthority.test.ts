@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentWaitResult, OpenClawClient } from './OpenClawClient';
+import type { AgentWaitResult } from './agentWaitResult';
+import type { OpenClawClient } from './OpenClawClient';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import { PendingFinalAnswerRegistry } from './pendingFinalAnswerRegistry';

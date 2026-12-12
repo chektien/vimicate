@@ -90,10 +90,10 @@ export function useGatewayMessageRecovery({ client, selectedRef, messagesRef, me
         const projectedTools = recoveredToolRows(message, payload, sessionKey, workspacePath);
         const recovered = projectedTools.length ? undefined : recoveredAssistantContent(payload, workspacePath);
         const hasRecoveredContent = projectedTools.length > 0
-          || recovered !== undefined && messageByApplyingRecovery(message, recovered.text, recovered.attachments).recovery?.state === 'recovered';
+          || recovered !== undefined && messageByApplyingRecovery(message, recovered.text, recovered.attachments, recovered.omittedAttachments).recovery?.state === 'recovered';
         updateSessionMessages(sessionKey, (current) => current.flatMap((candidate) => {
           if (!matchesRecovery(candidate, messageID, recovery.sourceMessageId)) return [candidate];
-          return client.decorateMessages(projectedTools.length ? projectedTools : [messageByApplyingRecovery(candidate, recovered!.text, recovered!.attachments)], sessionKey);
+          return client.decorateMessages(projectedTools.length ? projectedTools : [messageByApplyingRecovery(candidate, recovered!.text, recovered!.attachments, recovered!.omittedAttachments)], sessionKey);
         }), 'message-recovery');
         if (sessionOwnsDetailPublication(sessionKey, selectedRef.current)) setDetail(hasRecoveredContent ? 'full response recovery completed' : 'full response is still incomplete');
       } catch (error) {

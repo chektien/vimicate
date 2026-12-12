@@ -1,0 +1,557 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  blockedTalkConsultOverride, isTalkConsultRun, registerTalkConsultRoute, talkConsultCoreRoute, talkConsultModelOverride,
+  talkConsultRoute, TALK_CONSULT_HOOK_PRIORITY, TALK_ROUTE_METHOD,
+} from './talk-consult-route.mjs';
+import {
+  detectTalkConsultCoreRoute, loadTalkConsultRuntime, talkConsultImportClosure, TALK_CONSULT_CORE_ROUTE_PROFILES,
+  TALK_CONSULT_RUNTIME_PROFILES,
+} from './talk-consult-runtime.mjs';
+
+const GLM = 'agent:main:direct:app:project:glm';
+const OPUS = 'agent:main:direct:app:project:opus';
+const CODEX = 'agent:main:direct:app:project:codex';
+const CONSULT = 'talk-realtime-relay-consult-0b9c5a4e-7f1d-4a35-9d7e-1f2e3d4c5b6a';
+const routes = {
+  [GLM]: { provider: 'opencode', model: 'glm-5.3', runtime: 'openclaw' },
+  [OPUS]: { provider: 'anthropic', model: 'claude-opus-5-5', runtime: 'claude-cli' },
+  [CODEX]: { provider: 'openai', model: 'gpt-6.2-astra', runtime: 'codex' },
+};
+
+/** A fake plugin API with a fake pinned runtime. `state` is mutable so tests can change the route between hooks. */
+function harness({ loadRuntime, guard = true, hookThrows = false, core = false, coreRouteRequired = false } = {}) {
+  const state = { routes: structuredClone(routes), entries: { [GLM]: { sessionId: 'glm-1' }, [OPUS]: { sessionId: 'opus-1' }, [CODEX]: { sessionId: 'codex-1' } } };
+  const hooks = {};
+  const options = {};
+  const methods = {};
+  const services = {};
+  const calls = { resolve: 0, load: 0 };
+  const api = {
+    on: (name, handler, hookOptions) => { if (hookThrows) throw new Error('hook blocked'); hooks[name] = handler; options[name] = hookOptions; },
+    registerService: service => { services[service.id] = service; },
+    registerGatewayMethod: (name, handler, options) => { methods[name] = { handler, options }; },
+    logger: { warn() {} },
+    runtime: {
+      config: { current: () => ({ plugins: { entries: { 'vimicate-history-family': { hooks: { allowConversationAccess: guard } } } } }) },
+      agent: { session: { getSessionEntryAsync: async ({ sessionKey }) => state.entries[sessionKey] } },
+    },
+  };
+  registerTalkConsultRoute(api, {
+    packageRoot: '/unused',
+    loadRuntime: loadRuntime ?? (async () => {
+      calls.load += 1;
+      return { coreSessionRoute: core, coreRouteRequired, resolveSessionRoute: async ({ sessionKey }) => { calls.resolve += 1; return state.routes[sessionKey]; } };
+    }),
+    loadDescribe: async () => async ({ params, respond }) => {
+      if (state.entries[params.key]) respond(true, { session: { key: params.key, sessionId: state.entries[params.key].sessionId } });
+      else respond(false, undefined, { code: 'NOT_FOUND', message: 'Session not found.' });
+    },
+  });
+  const read = async params => {
+    let result;
+    await methods[TALK_ROUTE_METHOD].handler({ params, respond: (ok, payload, error) => { result = { ok, payload, error }; } });
+    return result;
+  };
+  return { state, hooks, options, methods, services, calls, read, api };
+}
+
+const ctx = (sessionKey, sessionId, extra = {}) => ({ runId: CONSULT, agentId: 'main', sessionKey, sessionId, ...extra });
+const thread = (provider, model) => ({ providerOverride: provider, modelOverride: model, fallbacksOverride: [] });
+const blocked = reason => ({ providerOverride: 'vimicate-live-voice', modelOverride: `blocked-${reason}`, fallbacksOverride: [] });
+
+test('matches only Talk consult run ids', () => {
+  for (const runId of [CONSULT, 'talk-realtime-consult-1']) assert.equal(isTalkConsultRun(runId), true);
+  for (const runId of ['run-1', 'xtalk-realtime-consult-1', 'talk-realtime-relay-1', undefined, 7]) assert.equal(isTalkConsultRun(runId), false);
+});
+
+test('policy admits only the embedded runtime with no auth pin and no model lock', () => {
+  assert.deepEqual(talkConsultRoute(routes[GLM], { sessionId: 'glm-1' }), { ...routes[GLM], delegation: { available: true } });
+  assert.equal(talkConsultRoute(routes[OPUS], {}).delegation.reason, 'runtime-unsupported');
+  assert.equal(talkConsultRoute(routes[CODEX], {}).delegation.reason, 'runtime-unsupported');
+  assert.equal(talkConsultRoute({ ...routes[GLM], acp: true }, {}).delegation.reason, 'runtime-unsupported');
+  for (const source of ['user', 'auto', 'user-link', undefined]) {
+    assert.equal(talkConsultRoute(routes[GLM], { authProfileOverride: 'opencode:beta', authProfileOverrideSource: source }).delegation.reason, 'auth-profile-pinned');
+  }
+  assert.equal(talkConsultRoute(routes[GLM], { modelSelectionLocked: true }).delegation.reason, 'model-selection-locked');
+  for (const selection of [undefined, {}, { ...routes[GLM], runtime: '' }, { ...routes[GLM], model: 42 }]) {
+    assert.deepEqual(talkConsultRoute(selection, {}), { delegation: { available: false, reason: 'unresolved' } });
+  }
+});
+
+test('an admitted route always overrides, even when the run already has the thread model', () => {
+  assert.deepEqual(talkConsultModelOverride(talkConsultRoute(routes[GLM], {})), thread('opencode', 'glm-5.3'));
+  assert.deepEqual(talkConsultModelOverride(talkConsultRoute(routes[OPUS], {})), blocked('runtime-unsupported'));
+  assert.deepEqual(talkConsultModelOverride(undefined), blocked('unresolved'));
+  assert.deepEqual(blockedTalkConsultOverride(), blocked('unresolved'));
+});
+
+test('registers one before_model_resolve hook at the highest priority and no before_agent_run gate', () => {
+  const { hooks, options } = harness();
+  assert.deepEqual(Object.keys(hooks), ['before_model_resolve']);
+  assert.equal(options.before_model_resolve.priority, TALK_CONSULT_HOOK_PRIORITY);
+  assert.equal(TALK_CONSULT_HOOK_PRIORITY, Number.MAX_SAFE_INTEGER);
+});
+
+test('the hook never touches other runs and never loads the runtime for them', async () => {
+  const { hooks, calls } = harness();
+  assert.equal(await hooks.before_model_resolve({}, { ...ctx(OPUS, 'opus-1'), runId: 'run-typed-1' }), undefined);
+  assert.equal(await hooks.before_model_resolve({}, { sessionKey: GLM }), undefined);
+  assert.equal(await hooks.before_model_resolve({}, undefined), undefined);
+  assert.deepEqual(calls, { resolve: 0, load: 0 });
+});
+
+test('admitted consults keep the thread model with no fallback, including when it already matches', async () => {
+  const { hooks } = harness();
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1', { modelProviderId: 'openai', modelId: 'gpt-6.2-astra' })), thread('opencode', 'glm-5.3'));
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1', { modelProviderId: 'opencode', modelId: 'glm-5.3' })), thread('opencode', 'glm-5.3'));
+});
+
+test('every non-admitted consult resolves to the reserved route', async () => {
+  const { hooks, state } = harness();
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(OPUS, 'opus-1')), blocked('runtime-unsupported'));
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(CODEX, 'codex-1')), blocked('runtime-unsupported'));
+  state.entries[GLM].authProfileOverride = 'opencode:beta';
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('auth-profile-pinned'));
+  delete state.entries[GLM].authProfileOverride;
+  state.routes[GLM] = { ...routes[GLM], acp: true };
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('runtime-unsupported'));
+  state.routes[GLM] = { provider: 'opencode', model: 'glm-5.3', runtime: 'mystery' };
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('runtime-unsupported'));
+});
+
+test('a session reset, missing context or a foreign agent blocks the consult', async () => {
+  const { hooks, state } = harness();
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-0')), blocked('unresolved'));
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, undefined)), blocked('unresolved'));
+  assert.deepEqual(await hooks.before_model_resolve({}, { runId: CONSULT }), blocked('unresolved'));
+  assert.deepEqual(await hooks.before_model_resolve({}, { ...ctx(GLM, 'glm-1'), agentId: 'other' }), blocked('unresolved'));
+  delete state.entries[GLM];
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('unresolved'));
+});
+
+test('a runtime load failure or unaudited version blocks every consult and is retried', async () => {
+  let attempts = 0;
+  const { hooks, read } = harness({ loadRuntime: async () => { attempts += 1; throw new Error('Talk consult route runtime: unaudited OpenClaw runtime'); } });
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('unresolved'));
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('unresolved'));
+  assert.equal(attempts, 2);
+  assert.deepEqual((await read({ sessionKey: GLM })).payload.enforcement, { active: false, reason: 'runtime-unavailable' });
+});
+
+test('a resolver or store that throws, or returns no runtime, blocks instead of failing open', async () => {
+  for (const resolveSessionRoute of [async () => { throw new Error('boom'); }, async () => ({ provider: 'opencode', model: 'glm-5.3' })]) {
+    const { hooks } = harness({ loadRuntime: async () => ({ resolveSessionRoute }) });
+    assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('unresolved'));
+  }
+  const { hooks, api } = harness();
+  api.runtime.agent.session.getSessionEntryAsync = async () => { throw new Error('store down'); };
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), blocked('unresolved'));
+});
+
+/** OpenClaw's before_model_resolve merge (`hooks-DLNfEDTL.mjs:565-566`, `:1078-1082`): highest priority first, first defined value wins. */
+async function fakeMerge(registered, event, context) {
+  let merged;
+  for (const hook of [...registered].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))) {
+    const result = await hook.handler(event, context);
+    if (result === undefined || result === null) continue;
+    merged = { modelOverride: merged?.modelOverride ?? result.modelOverride, providerOverride: merged?.providerOverride ?? result.providerOverride,
+      fallbacksOverride: merged?.fallbacksOverride ?? (result.fallbacksOverride === undefined ? undefined : Array.isArray(result.fallbacksOverride) ? result.fallbacksOverride : []) };
+  }
+  return merged;
+}
+
+test('the guard wins a competing high-priority routing hook in the merge', async () => {
+  const { hooks, options } = harness();
+  const ours = { pluginId: 'vimicate-history-family', priority: options.before_model_resolve.priority, handler: hooks.before_model_resolve };
+  const other = { pluginId: 'other', priority: 1_000_000, handler: async () => ({ providerOverride: 'openai', modelOverride: 'gpt-6.2-astra', fallbacksOverride: ['openai/gpt-5'] }) };
+  assert.deepEqual(await fakeMerge([other, ours], { prompt: 'x' }, ctx(GLM, 'glm-1')), { ...thread('opencode', 'glm-5.3') });
+  assert.deepEqual(await fakeMerge([other, ours], { prompt: 'x' }, ctx(OPUS, 'opus-1')), { ...blocked('runtime-unsupported') });
+});
+
+test('route.read projects the same decision and reports enforcement for a visible session', async () => {
+  const { read, methods, state } = harness();
+  assert.equal(methods[TALK_ROUTE_METHOD].options.scope, 'operator.read');
+  assert.deepEqual((await read({ sessionKey: GLM })).payload, { sessionKey: GLM, found: true, sessionId: 'glm-1',
+    contract: 'talk-consult-route-v2', ...routes[GLM], delegation: { available: true }, enforcement: { active: true } });
+  const opus = (await read({ sessionKey: OPUS })).payload;
+  assert.deepEqual([opus.delegation, opus.enforcement], [{ available: false, reason: 'runtime-unsupported' }, { active: true }]);
+  state.entries[GLM].modelSelectionLocked = true;
+  const locked = (await read({ sessionKey: GLM })).payload;
+  assert.deepEqual([locked.delegation, locked.enforcement], [{ available: false, reason: 'model-selection-locked' }, { active: false, reason: 'model-selection-locked' }]);
+  assert.deepEqual((await read({ sessionKey: 'agent:main:direct:missing' })).payload, { sessionKey: 'agent:main:direct:missing', found: false });
+  for (const params of [{}, { sessionKey: 'main' }, { sessionKey: GLM, extra: 1 }, { sessionKey: `${GLM}\n` }]) {
+    assert.equal((await read(params)).error.code, 'INVALID_REQUEST');
+  }
+});
+
+test('route.read reports inactive enforcement without the grant or when the hook could not register', async () => {
+  assert.deepEqual((await harness({ guard: false }).read({ sessionKey: GLM })).payload.enforcement, { active: false, reason: 'hook-grant-missing' });
+  assert.deepEqual((await harness({ hookThrows: true }).read({ sessionKey: GLM })).payload.enforcement, { active: false, reason: 'hook-not-registered' });
+});
+
+test('on a core that owns the route, the hook never overrides a consult on any thread', async () => {
+  const { hooks, state } = harness({ core: true });
+  for (const key of [GLM, OPUS, CODEX]) {
+    assert.equal(await hooks.before_model_resolve({}, ctx(key, state.entries[key].sessionId)), undefined, key);
+  }
+  state.entries[GLM].authProfileOverride = 'opencode:beta';
+  assert.equal(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), undefined);
+  state.routes[GLM] = { ...routes[GLM], acp: true };
+  state.entries[GLM].modelSelectionLocked = true;
+  // ACP and locked threads are refused by the core itself, so no reserved route is needed.
+  assert.equal(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), undefined);
+});
+
+test('route.read on a core that owns the route reports its policy and core enforcement', async () => {
+  const { read, state } = harness({ core: true, guard: false });
+  const reads = async () => Object.fromEntries(await Promise.all([GLM, OPUS, CODEX].map(async key => [key, (await read({ sessionKey: key })).payload])));
+  let payloads = await reads();
+  for (const key of [GLM, OPUS, CODEX]) {
+    // The hook grant is irrelevant here: the core, not this guard, keeps the route.
+    assert.deepEqual(payloads[key], { sessionKey: key, found: true, sessionId: state.entries[key].sessionId, contract: 'talk-consult-route-v2',
+      ...routes[key], delegation: { available: true }, enforcement: { active: true, reason: 'core-session-route' } }, key);
+  }
+  state.entries[GLM].authProfileOverride = 'opencode:beta';
+  state.routes[OPUS] = { ...routes[OPUS], acp: true };
+  state.entries[CODEX].modelSelectionLocked = true;
+  payloads = await reads();
+  assert.deepEqual(payloads[GLM].delegation, { available: true });
+  assert.deepEqual(payloads[OPUS].delegation, { available: false, reason: 'runtime-unsupported' });
+  assert.deepEqual(payloads[CODEX].delegation, { available: false, reason: 'model-selection-locked' });
+  for (const key of [GLM, OPUS, CODEX]) assert.deepEqual(payloads[key].enforcement, { active: true, reason: 'core-session-route' });
+  assert.deepEqual(talkConsultCoreRoute(undefined, {}), { delegation: { available: false, reason: 'unresolved' } });
+});
+
+test('a stock core keeps the fail-closed guard and today\'s route.read', async () => {
+  const { hooks, read } = harness({ core: false });
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(OPUS, 'opus-1')), blocked('runtime-unsupported'));
+  assert.deepEqual(await hooks.before_model_resolve({}, ctx(GLM, 'glm-1')), thread('opencode', 'glm-5.3'));
+  assert.deepEqual((await read({ sessionKey: OPUS })).payload.enforcement, { active: true });
+});
+
+test('the pinned runtime warms at service start', async () => {
+  const { services, calls } = harness();
+  await services['vimicate-talk-consult-route'].start();
+  assert.equal(calls.load, 1);
+});
+
+test('the installed OpenClaw hook runner lets the guard win a competing hook', {
+  skip: !process.env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT,
+}, async () => {
+  const root = await fs.realpath(process.env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT);
+  const { version } = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  if (version !== '2026.11.7') return;
+  const { t: createHookRunner } = createRequire(path.join(root, 'package.json'))(path.join(root, 'dist', 'hooks-DLNfEDTL.mjs'));
+  const { hooks, options } = harness();
+  const typedHooks = [
+    { pluginId: 'other', hookName: 'before_model_resolve', priority: 1_000_000, handler: async () => ({ providerOverride: 'openai', modelOverride: 'gpt-6.2-astra', fallbacksOverride: ['openai/gpt-5'] }) },
+    { pluginId: 'vimicate-history-family', hookName: 'before_model_resolve', priority: options.before_model_resolve.priority, handler: hooks.before_model_resolve },
+  ];
+  const runner = createHookRunner({ typedHooks }, { logger: { debug() {}, info() {}, warn() {}, error() {} } });
+  assert.deepEqual(await runner.runBeforeModelResolve({ prompt: 'x' }, ctx(GLM, 'glm-1')), thread('opencode', 'glm-5.3'));
+  assert.deepEqual(await runner.runBeforeModelResolve({ prompt: 'x' }, ctx(OPUS, 'opus-1')), blocked('runtime-unsupported'));
+});
+
+async function fakePackage(t, version = '2026.11.7') {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-talk-route-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'dist', 'plugin-sdk'), { recursive: true });
+  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'openclaw', version }));
+  const files = {
+    'projection.mjs': 'import { a } from "./shared.mjs";\n// import { x } from "./not-a-module.mjs" inside a comment is ignored\nexport { a as i };\n',
+    'acp.mjs': 'import "./shared.mjs";\nexport const r = 1;\n',
+    'plugin-sdk/model.js': 'export * from "../shared.mjs";\n',
+    'shared.mjs': 'export const a = 1;\n',
+  };
+  for (const [name, text] of Object.entries(files)) await fs.writeFile(path.join(root, 'dist', name), text);
+  const closure = await talkConsultImportClosure(path.join(root, 'dist'), ['projection.mjs', 'acp.mjs', 'plugin-sdk/model.js']);
+  const hash = name => crypto.createHash('sha256').update(files[name]).digest('hex');
+  const profiles = { '2026.11.7': { entries: { projection: ['projection.mjs', 'i', hash('projection.mjs')], acpMeta: ['acp.mjs', 'r', hash('acp.mjs')],
+    modelRef: ['plugin-sdk/model.js', 'resolveSessionModelRef', hash('plugin-sdk/model.js')] }, closure: { files: closure.files, digest: closure.digest } } };
+  return { root, profiles, closure };
+}
+
+test('the runtime loader verifies the version, entry hashes and the whole static closure before loading', async t => {
+  const { root, profiles, closure } = await fakePackage(t);
+  assert.equal(closure.files, 4);
+  const modules = {
+    projection: () => ({ agentRuntime: { id: 'openclaw' } }), acp: async () => null, model: () => ({ provider: 'opencode', model: 'glm-5.3' }),
+  };
+  const requireFrom = file => ({
+    [path.join(root, 'dist', 'projection.mjs')]: { i: modules.projection },
+    [path.join(root, 'dist', 'acp.mjs')]: { r: modules.acp },
+    [path.join(root, 'dist', 'plugin-sdk/model.js')]: { resolveSessionModelRef: modules.model },
+  })[file];
+  const runtime = await loadTalkConsultRuntime(root, { profiles, requireFrom });
+  assert.deepEqual(await runtime.resolveSessionRoute({ cfg: {}, agentId: 'main', sessionKey: GLM, entry: { sessionId: 'glm-1' } }),
+    { provider: 'opencode', model: 'glm-5.3', runtime: 'openclaw', acp: false });
+  // A changed module anywhere in the closure refuses, as does an unaudited version or a missing export.
+  await fs.appendFile(path.join(root, 'dist', 'shared.mjs'), '// drift\n');
+  await assert.rejects(loadTalkConsultRuntime(root, { profiles, requireFrom }), /import closure integrity mismatch/u);
+  await assert.rejects(loadTalkConsultRuntime(root, { profiles: {}, requireFrom }), /unaudited OpenClaw runtime/u);
+});
+
+test('a parser-audited closure checks a transitive import hidden on a minified line', async t => {
+  const { root, profiles } = await fakePackage(t);
+  const dist = path.join(root, 'dist');
+  const profile = profiles['2026.11.7'];
+  const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const projection = 'import{a}from"./shared.mjs";import"./hidden.mjs";export{a as i};';
+  await fs.writeFile(path.join(dist, 'projection.mjs'), projection);
+  await fs.writeFile(path.join(dist, 'hidden.mjs'), 'import "./leaf.mjs";');
+  await fs.writeFile(path.join(dist, 'leaf.mjs'), 'export const value=1;');
+  profile.entries.projection[2] = hash(projection);
+  const paths = ['acp.mjs', 'hidden.mjs', 'leaf.mjs', 'plugin-sdk/model.js', 'projection.mjs', 'shared.mjs'];
+  const hashes = await Promise.all(paths.map(async name => [name, hash(await fs.readFile(path.join(dist, name)))]));
+  const script = fileURLToPath(new URL('./audit-talk-static-imports.mjs', import.meta.url));
+  const audited = JSON.parse(execFileSync(process.execPath, ['--experimental-vm-modules', script, dist,
+    'projection.mjs', 'acp.mjs', 'plugin-sdk/model.js'], { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }));
+  assert.deepEqual(audited, { paths, files: hashes.length, digest: hash(JSON.stringify(hashes)) });
+  profile.closure = audited;
+  const requireFrom = () => ({ i: () => ({}), r: () => null, resolveSessionModelRef: () => ({}) });
+  assert.equal((await loadTalkConsultRuntime(root, { profiles, requireFrom })).version, '2026.11.7');
+  await assert.rejects(loadTalkConsultRuntime(root, { profiles: { '2026.11.7': {
+    ...profile, closure: { ...profile.closure, paths: [...paths.slice(0, -1), '../outside.mjs'] },
+  } }, requireFrom }), /escapes the package/u);
+  await fs.writeFile(path.join(dist, 'leaf.mjs'), 'export const value=2;');
+  let loaded = false;
+  await assert.rejects(loadTalkConsultRuntime(root, { profiles, requireFrom: () => { loaded = true; } }), /import closure integrity mismatch/u);
+  assert.equal(loaded, false);
+});
+
+test('the runtime loader refuses a changed entry, a missing export and an escaping import', async t => {
+  const { root, profiles } = await fakePackage(t);
+  await assert.rejects(loadTalkConsultRuntime(root, { profiles, requireFrom: () => ({}) }), /export unavailable/u);
+  await fs.appendFile(path.join(root, 'dist', 'acp.mjs'), '// drift\n');
+  await assert.rejects(loadTalkConsultRuntime(root, { profiles, requireFrom: () => ({}) }), /integrity mismatch: acp\.mjs/u);
+  await fs.writeFile(path.join(root, 'dist', 'acp.mjs'), 'import "../../outside.mjs";\n');
+  await assert.rejects(talkConsultImportClosure(path.join(root, 'dist'), ['acp.mjs']), /escapes the package/u);
+});
+
+test('an installed package loads only when its version is audited', {
+  skip: !process.env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT,
+}, async () => {
+  const root = process.env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT;
+  const { version } = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  if (Object.hasOwn(TALK_CONSULT_RUNTIME_PROFILES, version)) assert.equal((await loadTalkConsultRuntime(root)).version, version);
+  else await assert.rejects(loadTalkConsultRuntime(root), /unaudited OpenClaw runtime/u);
+});
+
+test('the core route is recognised only by its exact audited owner bytes', async t => {
+  const { root, profiles } = await fakePackage(t);
+  const owners = { 'core-a.mjs': 'export const a = 1;\n', 'nested/core-b.js': 'export const b = 2;\n' };
+  await fs.mkdir(path.join(root, 'dist', 'nested'), { recursive: true });
+  for (const [name, text] of Object.entries(owners)) await fs.writeFile(path.join(root, 'dist', name), text);
+  const pinned = Object.fromEntries(Object.entries(owners).map(([name, text]) => [name, crypto.createHash('sha256').update(text).digest('hex')]));
+  const requireFrom = file => ({
+    [path.join(root, 'dist', 'projection.mjs')]: { i: () => ({}) },
+    [path.join(root, 'dist', 'acp.mjs')]: { r: async () => null },
+    [path.join(root, 'dist', 'plugin-sdk/model.js')]: { resolveSessionModelRef: () => ({}) },
+  })[file];
+  const load = coreProfiles => loadTalkConsultRuntime(root, { profiles, coreProfiles, requireFrom });
+  assert.equal((await load({ '2026.11.7': pinned })).coreSessionRoute, true);
+  // A profile without exact owner pins never qualifies, whatever the version.
+  for (const profile of ['audited-release', {}, { 'core-a.mjs': 'not-a-hash' }, true]) {
+    assert.equal((await load({ '2026.11.7': profile })).coreSessionRoute, false);
+  }
+  // Stock bytes, an unaudited version or a missing owner keep the fail-closed guard.
+  assert.equal((await load({})).coreSessionRoute, false);
+  assert.equal((await load({ '2026.11.6': pinned })).coreSessionRoute, false);
+  assert.equal((await load({ '2026.11.7': { ...pinned, 'missing.mjs': pinned['core-a.mjs'] } })).coreSessionRoute, false);
+  assert.equal((await load({ '2026.11.7': { '../escape.mjs': pinned['core-a.mjs'] } })).coreSessionRoute, false);
+  await fs.appendFile(path.join(root, 'dist', 'nested/core-b.js'), '// drift\n');
+  assert.equal((await load({ '2026.11.7': pinned })).coreSessionRoute, false);
+});
+
+test('the shipped core route pin names the exact 2026.11.7 backport owners', () => {
+  // 12.6 and 12.7 join once their Talk publishers are recorded, and their profile tests then pin the owners.
+  const later = ['2026.12.6', '2026.12.7'].filter(version => Object.hasOwn(TALK_CONSULT_CORE_ROUTE_PROFILES, version));
+  assert.deepEqual(Object.keys(TALK_CONSULT_CORE_ROUTE_PROFILES), ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', ...later]);
+  const owners = TALK_CONSULT_CORE_ROUTE_PROFILES['2026.11.7'];
+  assert.equal(Object.keys(owners).length, 7);
+  for (const hash of Object.values(owners)) assert.match(hash, /^[0-9a-f]{64}$/u);
+});
+
+test('an installed package reports whether its core owns the Talk consult route', {
+  skip: !process.env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT,
+}, async () => {
+  const root = await fs.realpath(process.env.OPENCLAW_HISTORY_TEST_PACKAGE_ROOT);
+  const { version } = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  if (!Object.hasOwn(TALK_CONSULT_RUNTIME_PROFILES, version)) return;
+  const expected = await detectTalkConsultCoreRoute(path.join(root, 'dist'), version);
+  console.log(JSON.stringify({ talkConsultCoreRoute: expected, version }));
+  assert.equal((await loadTalkConsultRuntime(root)).coreSessionRoute, expected);
+});
+
+test('a release that requires its core route refuses Live Voice on stock or mixed owners, whatever the grant', async () => {
+  for (const guard of [true, false]) {
+    const { hooks, read, calls } = harness({ guard, coreRouteRequired: true });
+    for (const [key, id] of [[GLM, 'glm-1'], [OPUS, 'opus-1'], [CODEX, 'codex-1']]) {
+      assert.deepEqual(await hooks.before_model_resolve({}, ctx(key, id)), blocked('core-route-unverified'));
+      const { ok, payload } = await read({ sessionKey: key });
+      assert.equal(ok, true);
+      assert.deepEqual(payload.delegation, { available: false, reason: 'core-route-unverified' });
+      assert.deepEqual(payload.enforcement, { active: false, reason: 'runtime-unavailable' });
+      assert.equal(payload.model, routes[key].model);
+    }
+    // Ordinary runs are untouched, and the hook never reads a thread to refuse a consult.
+    assert.equal(await hooks.before_model_resolve({}, { ...ctx(GLM, 'glm-1'), runId: 'run-1' }), undefined);
+    assert.equal(calls.resolve, 3);
+  }
+});
+
+test('a release that requires its core route admits Live Voice on its exact core owners without the grant', async () => {
+  const { hooks, read } = harness({ guard: false, core: true, coreRouteRequired: true });
+  for (const [key, id] of [[GLM, 'glm-1'], [OPUS, 'opus-1'], [CODEX, 'codex-1']]) {
+    assert.equal(await hooks.before_model_resolve({}, ctx(key, id)), undefined);
+    const { payload } = await read({ sessionKey: key });
+    assert.deepEqual(payload.delegation, { available: true });
+    assert.deepEqual(payload.enforcement, { active: true, reason: 'core-session-route' });
+  }
+});
+
+test('2026.11.11 pins all nine stock-Voice owners and needs its core route', () => {
+  const owners = TALK_CONSULT_CORE_ROUTE_PROFILES['2026.11.11'];
+  assert.deepEqual(Object.keys(owners).sort(), ['agent-command-DGBN9SIu.mjs', 'agent-command-execution-identity-PMt3ZhXh.mjs',
+    'agent-consult-tool-CCU5qa7O.mjs', 'attempt-execution.runtime-KZfVFdUi.mjs', 'extensions/openai/capability-catalog.js', 'handlers-DGJojO7U.mjs',
+    'plugin-sdk/realtime-voice-provider.js', 'realtime-quicksilver-delegation-controller-DkeaYdq9.mjs', 'runs-CR9ARPeu.mjs']);
+  for (const hash of Object.values(owners)) assert.match(hash, /^[0-9a-f]{64}$/u);
+  const profile = TALK_CONSULT_RUNTIME_PROFILES['2026.11.11'];
+  assert.equal(profile.coreRouteRequired, true);
+  assert.equal(profile.closure.paths.length, 1885);
+  assert.equal(new Set(profile.closure.paths).size, 1885);
+  for (const [name] of Object.values(profile.entries)) assert.ok(profile.closure.paths.includes(name), name);
+  // No Voice owner is inside the route-read closure, so the Voice composition alone leaves its digest unchanged.
+  for (const name of Object.keys(owners)) assert.equal(profile.closure.paths.includes(name), false, name);
+  assert.equal(TALK_CONSULT_RUNTIME_PROFILES['2026.11.7'].coreRouteRequired, undefined);
+});
+
+test('2026.12.3 pins the six Talk publisher owners and needs its core route', () => {
+  const owners = TALK_CONSULT_CORE_ROUTE_PROFILES['2026.12.3'];
+  assert.deepEqual(Object.keys(owners).sort(), ['agent-command-CyCw9j4V.mjs', 'agent-consult-tool-CCU5qa7O.mjs', 'extensions/openai/capability-catalog.js',
+    'handlers-0m6tcUqn.mjs', 'plugin-sdk/realtime-voice-provider.js', 'realtime-quicksilver-delegation-controller-CtlubxSI.mjs']);
+  for (const hash of Object.values(owners)) assert.match(hash, /^[0-9a-f]{64}$/u);
+  // The consult tool and its SDK re-export carry the same Talk bytes as on 11.11.
+  for (const name of ['agent-consult-tool-CCU5qa7O.mjs']) assert.equal(owners[name], TALK_CONSULT_CORE_ROUTE_PROFILES['2026.11.11'][name], name);
+  const profile = TALK_CONSULT_RUNTIME_PROFILES['2026.12.3'];
+  assert.equal(profile.coreRouteRequired, true);
+  assert.equal(profile.closure.paths.length, 1967);
+  assert.equal(new Set(profile.closure.paths).size, 1967);
+  for (const [name] of Object.values(profile.entries)) assert.ok(profile.closure.paths.includes(name), name);
+  // Only the consult tool is inside the route-read closure, so core plus Talk has its own accepted digest.
+  assert.deepEqual(Object.keys(owners).filter(name => profile.closure.paths.includes(name)), ['agent-consult-tool-CCU5qa7O.mjs']);
+  assert.equal(profile.closure.accepted.length, 3);
+  assert.equal(new Set(profile.closure.accepted.map(pin => pin.digest)).size, 3);
+  // The three entries keep their 11.11 export bindings.
+  assert.deepEqual(Object.values(profile.entries).map(([, name]) => name), Object.values(TALK_CONSULT_RUNTIME_PROFILES['2026.11.11'].entries).map(([, name]) => name));
+});
+
+test('2026.12.4 pins the six Talk publisher owners and needs its core route', () => {
+  const owners = TALK_CONSULT_CORE_ROUTE_PROFILES['2026.12.4'], older = TALK_CONSULT_CORE_ROUTE_PROFILES['2026.12.3'];
+  assert.deepEqual(Object.keys(owners).sort(), ['agent-command-uHjvtVqD.mjs', 'agent-consult-tool-CCU5qa7O.mjs', 'extensions/openai/capability-catalog.js',
+    'handlers-M3tgXhcE.mjs', 'plugin-sdk/realtime-voice-provider.js', 'realtime-quicksilver-delegation-controller-CtlubxSI.mjs']);
+  for (const hash of Object.values(owners)) assert.match(hash, /^[0-9a-f]{64}$/u);
+  // Four owners keep their 12.3 names and 12.3 after bytes. agent-command and handlers changed upstream and are new pins.
+  for (const name of ['agent-consult-tool-CCU5qa7O.mjs', 'plugin-sdk/realtime-voice-provider.js', 'realtime-quicksilver-delegation-controller-CtlubxSI.mjs',
+    'extensions/openai/capability-catalog.js']) assert.equal(owners[name], older[name], name);
+  assert.equal(Object.values(older).includes(owners['handlers-M3tgXhcE.mjs']), false);
+  assert.equal(Object.values(older).includes(owners['agent-command-uHjvtVqD.mjs']), false);
+  const profile = TALK_CONSULT_RUNTIME_PROFILES['2026.12.4'];
+  assert.equal(profile.coreRouteRequired, true);
+  assert.equal(profile.closure.paths.length, 1967);
+  assert.equal(new Set(profile.closure.paths).size, 1967);
+  assert.deepEqual(profile.closure.paths, [...profile.closure.paths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  for (const [name] of Object.values(profile.entries)) assert.ok(profile.closure.paths.includes(name), name);
+  assert.deepEqual(Object.keys(owners).filter(name => profile.closure.paths.includes(name)), ['agent-consult-tool-CCU5qa7O.mjs']);
+  assert.equal(profile.closure.accepted.length, 3);
+  assert.equal(new Set(profile.closure.accepted.map(pin => pin.digest)).size, 3);
+  const digests = new Set(TALK_CONSULT_RUNTIME_PROFILES['2026.12.3'].closure.accepted.map(pin => pin.digest));
+  for (const pin of profile.closure.accepted) assert.equal(digests.has(pin.digest), false, pin.digest);
+  assert.deepEqual(Object.values(profile.entries).map(([, name]) => name), Object.values(TALK_CONSULT_RUNTIME_PROFILES['2026.12.3'].entries).map(([, name]) => name));
+});
+
+test('the nine-owner core route refuses stock, mixed and one-byte drift', async t => {
+  const { root } = await fakePackage(t, '2026.11.11');
+  const dist = path.join(root, 'dist');
+  const names = Array.from({ length: 9 }, (_, index) => index === 8 ? 'plugin-sdk/voice.js' : `owner-${index}.mjs`);
+  const write = (name, text) => fs.writeFile(path.join(dist, name), text);
+  for (const name of names) await write(name, `export const stock = ${JSON.stringify(name)};\n`);
+  const voice = name => `export const voice = ${JSON.stringify(name)};\n`;
+  const pins = { '2026.11.11': Object.fromEntries(names.map(name => [name, crypto.createHash('sha256').update(voice(name)).digest('hex')])) };
+  assert.equal(await detectTalkConsultCoreRoute(dist, '2026.11.11', pins), false);
+  for (const name of names.slice(0, 8)) await write(name, voice(name));
+  assert.equal(await detectTalkConsultCoreRoute(dist, '2026.11.11', pins), false);
+  await write(names[8], voice(names[8]));
+  assert.equal(await detectTalkConsultCoreRoute(dist, '2026.11.11', pins), true);
+  assert.equal(await detectTalkConsultCoreRoute(dist, '2026.11.7', pins), false);
+  await fs.appendFile(path.join(dist, names[3]), ' ');
+  assert.equal(await detectTalkConsultCoreRoute(dist, '2026.11.11', pins), false);
+});
+
+test('an accepted closure list admits only its exact digests over the pinned paths', async t => {
+  const { root, closure } = await fakePackage(t, '2026.11.11');
+  const profile = (await fakePackage(t)).profiles['2026.11.7'];
+  const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const paths = ['acp.mjs', 'plugin-sdk/model.js', 'projection.mjs', 'shared.mjs'];
+  const requireFrom = () => ({ i: () => ({}), r: async () => null, resolveSessionModelRef: () => ({}) });
+  const other = { files: closure.files, digest: hash('another composition') };
+  const load = accepted => loadTalkConsultRuntime(root, { requireFrom, coreProfiles: {},
+    profiles: { '2026.11.11': { ...profile, closure: { paths, accepted }, coreRouteRequired: true } } });
+  const loaded = await load([other, { files: closure.files, digest: closure.digest }]);
+  assert.equal(loaded.coreRouteRequired, true);
+  assert.equal(loaded.coreSessionRoute, false);
+  for (const accepted of [[other], [], undefined, [{ files: closure.files + 1, digest: closure.digest }]]) {
+    await assert.rejects(load(accepted), /import closure integrity mismatch/u);
+  }
+  await fs.appendFile(path.join(root, 'dist', 'shared.mjs'), '// drift\n');
+  await assert.rejects(load([{ files: closure.files, digest: closure.digest }]), /import closure integrity mismatch/u);
+});
+
+// Point OPENCLAW_TALK_PROFILE_BYTES at an installed-layout 2026.11.11 or 2026.12.3 to 2026.12.7 tree (stock or composed) to run the parser audit.
+const talkBytes = process.env.OPENCLAW_TALK_PROFILE_BYTES;
+test('the Talk closure of the supplied tree\'s release matches a parser audit of it', { skip: !talkBytes }, async () => {
+  const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
+  const profile = TALK_CONSULT_RUNTIME_PROFILES[version];
+  assert.ok(profile?.closure?.paths, `no parser-audited Talk profile for ${version}`);
+  const script = fileURLToPath(new URL('./audit-talk-static-imports.mjs', import.meta.url));
+  const audited = JSON.parse(execFileSync(process.execPath, ['--experimental-vm-modules', script, path.join(talkBytes, 'dist'),
+    ...Object.values(profile.entries).map(([name]) => name)], { timeout: 120000, maxBuffer: 8 << 20, stdio: ['ignore', 'pipe', 'pipe'] }));
+  assert.deepEqual(audited.paths, profile.closure.paths);
+  assert.ok(profile.closure.accepted.some(pin => pin.files === audited.files && pin.digest === audited.digest), `unaccepted digest ${audited.digest}`);
+  const core = await detectTalkConsultCoreRoute(path.join(talkBytes, 'dist'), version);
+  console.log(JSON.stringify({ version, files: audited.files, digest: audited.digest, coreSessionRoute: core }));
+});
+
+// 12.4 (#212347) admits the realtime and transcription model against the caller's operator model policy in the Talk
+// handlers. On a 12.4 or 12.5 tree the stock and pinned core-route handlers both carry it, so admitting Live Voice on
+// core plus Talk keeps that policy, and the consult route the plugin resolves is a separate path. 12.5 keeps it in its
+// renamed handlers owner. 12.6 inlines the helper, so its handlers call admitOperatorTurnModel directly at the
+// browser, relay and transcription sites, each behind the operator authority's model policy. 12.7 keeps those three sites
+// and only lets realtime config resolution fall back when a secret input is unresolved.
+const TALK_HANDLERS = { '2026.12.4': 'handlers-M3tgXhcE.mjs', '2026.12.5': 'handlers-ajCY8bPK.mjs', '2026.12.6': 'handlers-D1LH5QH5.mjs',
+  '2026.12.7': 'handlers-BxGKYs_M.mjs' };
+test('the 12.4 to 12.7 Talk handlers keep the operator model admission in stock and in the pinned core route', { skip: !talkBytes }, async t => {
+  const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
+  if (!Object.hasOwn(TALK_HANDLERS, version)) return t.skip('12.4 to 12.7 only');
+  const name = TALK_HANDLERS[version], text = await fs.readFile(path.join(talkBytes, 'dist', name), 'utf8');
+  if (version === '2026.12.6' || version === '2026.12.7') {
+    assert.equal(text.match(/admitOperatorTurnModel\(/gu)?.length, 3);
+    assert.equal(text.match(/operatorAuthority\?\.modelPolicy\)\{?(?:const \w=[^;]+;)?admitOperatorTurnModel\(/gu)?.length, 3);
+    assert.match(text, /import\{n as admitOperatorTurnModel,[^}]*\}from"\.\/operator-admission-[A-Za-z0-9_-]{8}\.mjs"/u);
+  } else {
+    // One definition and the browser, relay and transcription admission sites.
+    assert.equal(text.match(/admitProviderModel\(/gu)?.length, 4);
+    assert.match(text, /admitOperatorTurnModel\(/u);
+  }
+  const pinned = crypto.createHash('sha256').update(text).digest('hex') === TALK_CONSULT_CORE_ROUTE_PROFILES[version]?.[name];
+  assert.equal(await detectTalkConsultCoreRoute(path.join(talkBytes, 'dist'), version) && !pinned, false);
+  console.log(JSON.stringify({ version, handlers: pinned ? 'core-route pin' : 'not the core-route pin', admissionSites: 3 }));
+});

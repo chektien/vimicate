@@ -38,7 +38,8 @@ export async function prepareContributorHost({ packageRoot, destination, project
   const pluginPath = path.join(destination, 'plugin');
   const artifact = await buildSqlitePlugin(pluginPath);
   const config = { plugins: { allow: ['vimicate-history-family'], load: { paths: [pluginPath] },
-    entries: { 'vimicate-history-family': { enabled: true,
+    // Conversation hooks keep Live Voice consult work on the thread's own route.
+    entries: { 'vimicate-history-family': { enabled: true, hooks: { allowConversationAccess: true },
       config: { packageRoot, stateDir, vimicateDir, manifestPath, secretPath } } } } };
   const configPath = path.join(destination, 'openclaw-config-fragment.json');
   await write(configPath, JSON.stringify(config, null, 2) + '\n');

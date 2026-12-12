@@ -15,6 +15,7 @@ const probe = vi.hoisted(() => ({
   status: {} as Record<string, unknown>, rail: {} as Record<string, unknown>, projectFiles: null as null | Record<string, unknown>,
   commandBar: null as null | Parameters<typeof import('../ui/WorkspaceCommandBar').WorkspaceCommandBar>[0],
 }));
+vi.mock('../../modules/vimicate-voice', () => ({ nativeVoiceAudio: { available: false, permission: async () => 'undetermined', requestPermission: async () => 'denied', start: async () => ({ route: '' }), enqueuePlayback: () => undefined, flushPlayback: () => undefined, stop: async () => undefined, subscribe: () => () => undefined } }));
 vi.mock('expo-updates', () => ({ useUpdates: () => probe.expo, UpdateInfoType: { NEW: 'new' }, isEnabled: true,
   reloadAsync: probe.reload, checkForUpdateAsync: probe.check, fetchUpdateAsync: probe.fetch }));
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1.1' }));

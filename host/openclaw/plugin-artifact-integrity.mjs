@@ -30,7 +30,56 @@ const V12_PAYLOAD_FILES = Object.freeze([...V11_PAYLOAD_FILES, 'runtime-reach-no
   'runtime-reach-november7-display.mjs', 'session-run-truth-profiles-november7.mjs', 'sqlite-history-profiles-november7-closure.mjs'].sort());
 const V13_PAYLOAD_FILES = Object.freeze([...V12_PAYLOAD_FILES, 'runtime-reach-november7-backfill.mjs', 'worker-bundle-november7-state-a.mjs', 'worker-bundle-november7-state-b.mjs',
   'worker-bundle-november7-transcript-a.mjs', 'worker-bundle-november7-transcript-b.mjs'].sort());
-export const PLUGIN_PAYLOAD_FILES = Object.freeze([...V13_PAYLOAD_FILES, 'worker-bundle-november7-sqlite-a.mjs', 'worker-bundle-november7-sqlite-b.mjs'].sort());
+const V14_PAYLOAD_FILES = Object.freeze([...V13_PAYLOAD_FILES, 'worker-bundle-november7-sqlite-a.mjs', 'worker-bundle-november7-sqlite-b.mjs'].sort());
+const V15_PAYLOAD_FILES = Object.freeze([...V14_PAYLOAD_FILES, 'talk-consult-route.mjs', 'talk-consult-runtime.mjs'].sort());
+const V16_PAYLOAD_FILES = Object.freeze([...V15_PAYLOAD_FILES, 'talk-closure-november11-a.mjs', 'talk-closure-november11-b.mjs',
+  'talk-closure-november11-c.mjs', 'talk-closure-november11-d.mjs'].sort());
+const V17_PAYLOAD_FILES = Object.freeze([...V16_PAYLOAD_FILES, 'runtime-closure-november11.mjs', 'sqlite-history-profiles-november11.mjs',
+  ...['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(part => `host-closure-november11-${part}.mjs`)].sort());
+// v18 re-splits the same ordered host closure path list into ten generated parts.
+const V18_PAYLOAD_FILES = Object.freeze([...V16_PAYLOAD_FILES, 'runtime-closure-november11.mjs', 'sqlite-history-profiles-november11.mjs',
+  ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map(part => `host-closure-november11-${part}.mjs`)].sort());
+const releasePayload = release => [`runtime-closure-${release}.mjs`, `sqlite-history-profiles-${release}.mjs`,
+  ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map(part => `host-closure-${release}-${part}.mjs`),
+  ...['a', 'b', 'c', 'd', 'e'].map(part => `talk-closure-${release}-${part}.mjs`)];
+// v19 as first shipped (83 files) adds the 2026.12.3 host read closure, history profile and Talk route closure.
+// Frozen: the audited 2026.11.11 and 2026.12.3 builds of 7 December carry exactly this list.
+const V19_DECEMBER3_PAYLOAD_FILES = Object.freeze([...V18_PAYLOAD_FILES, ...releasePayload('december3')].sort());
+// The 2026.12.4 files later joined v19 (99 files) after builds with the list above had shipped. That is
+// why v19 accepts exactly two lists. Frozen: the audited 2026.12.4 build cad50d33 carries this list.
+const V19_DECEMBER4_PAYLOAD_FILES = Object.freeze([...V19_DECEMBER3_PAYLOAD_FILES, ...releasePayload('december4')].sort());
+// v20 (115 files) adds the 2026.12.5 host read closure, history profile and Talk route closure.
+// Frozen: the audited 2026.12.5 builds carry exactly this list.
+const V20_PAYLOAD_FILES = Object.freeze([...V19_DECEMBER4_PAYLOAD_FILES, ...releasePayload('december5')].sort());
+// v21 (133 files) adds the 2026.12.6 host read closure, history profile and stock Talk route closure,
+// and the two Talk profile files split out of talk-consult-runtime.mjs. No schema 21 build had been
+// recorded when the Talk files joined. Frozen: the audited 2026.12.6 build cca55277 carries this list.
+const V21_PAYLOAD_FILES = Object.freeze([...V20_PAYLOAD_FILES, ...releasePayload('december6'),
+  'talk-consult-runtime-profiles.mjs', 'talk-consult-runtime-core-profiles.mjs'].sort());
+// v22 (149 files) adds the 2026.12.7 host read closure, history profile and stock Talk route closure.
+// No schema 22 build had been recorded when the Talk files joined. Frozen: the audited 2026.12.7 builds
+// up to 362943c0 carry exactly this list.
+const V22_PAYLOAD_FILES = Object.freeze([...V21_PAYLOAD_FILES, ...releasePayload('december7')].sort());
+// v23 (151 files) adds acp-identity.mjs, the read-only ACP child identity method, and
+// question-context-order.mjs, the ask_user context-order guard. Both joined before any schema 23 build was
+// recorded or selected (ACP candidate 441e7bd5 was staged only). Frozen: build f577b27d carries this list.
+const V23_PAYLOAD_FILES = Object.freeze([...V22_PAYLOAD_FILES, 'acp-identity.mjs', 'question-context-order.mjs'].sort());
+// v24 (152 files) adds history-proof.mjs, the read-only history completeness proof (BUG-337).
+// Any further payload change starts a new schema.
+export const PLUGIN_PAYLOAD_FILES = Object.freeze([...V23_PAYLOAD_FILES, 'history-proof.mjs'].sort());
+export const PLUGIN_SCHEMA_VERSION = 24;
+// Every exact payload list each schema accepts. A manifest's keys must equal one of them.
+export const ACCEPTED_PAYLOAD_FILES = Object.freeze({
+  1: Object.freeze([LEGACY_PAYLOAD_FILES]), 2: Object.freeze([V2_PAYLOAD_FILES]), 3: Object.freeze([V3_PAYLOAD_FILES]),
+  4: Object.freeze([V4_PAYLOAD_FILES]), 5: Object.freeze([V5_PAYLOAD_FILES]), 6: Object.freeze([V6_PAYLOAD_FILES]),
+  7: Object.freeze([V7_PAYLOAD_FILES]), 8: Object.freeze([V8_PAYLOAD_FILES]), 9: Object.freeze([V9_PAYLOAD_FILES]),
+  10: Object.freeze([V10_PAYLOAD_FILES]), 11: Object.freeze([V11_PAYLOAD_FILES]), 12: Object.freeze([V12_PAYLOAD_FILES]),
+  13: Object.freeze([V13_PAYLOAD_FILES]), 14: Object.freeze([V14_PAYLOAD_FILES]), 15: Object.freeze([V15_PAYLOAD_FILES]),
+  16: Object.freeze([V16_PAYLOAD_FILES]), 17: Object.freeze([V17_PAYLOAD_FILES]), 18: Object.freeze([V18_PAYLOAD_FILES]),
+  19: Object.freeze([V19_DECEMBER3_PAYLOAD_FILES, V19_DECEMBER4_PAYLOAD_FILES]), 20: Object.freeze([V20_PAYLOAD_FILES]),
+  21: Object.freeze([V21_PAYLOAD_FILES]), 22: Object.freeze([V22_PAYLOAD_FILES]), 23: Object.freeze([V23_PAYLOAD_FILES]),
+  24: Object.freeze([PLUGIN_PAYLOAD_FILES]),
+});
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const buildId = files => digest(JSON.stringify(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))));
 async function safeBytes(root, name) {
@@ -55,19 +104,19 @@ export async function writeArtifactIntegrity(root) {
     sourceDirty = Boolean(execFileSync('git', ['status', '--porcelain', '--', '.'], { cwd: source, encoding: 'utf8', timeout: 5000 }).trim());
   }
   const files = await artifactHashes(root);
-  const manifest = { schemaVersion: 14, buildId: buildId(files), sourceRevision, sourceDirty, files };
+  const manifest = { schemaVersion: PLUGIN_SCHEMA_VERSION, buildId: buildId(files), sourceRevision, sourceDirty, files };
   await fs.writeFile(path.join(root, 'vimicate-build.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   return manifest;
 }
 export async function verifyArtifactIntegrity(root) {
   const manifest = JSON.parse(await safeBytes(root, 'vimicate-build.json'));
-  const payload = manifest.schemaVersion === 1 ? LEGACY_PAYLOAD_FILES : manifest.schemaVersion === 2 ? V2_PAYLOAD_FILES
-    : manifest.schemaVersion === 3 ? V3_PAYLOAD_FILES : manifest.schemaVersion === 4 ? V4_PAYLOAD_FILES
-    : manifest.schemaVersion === 5 ? V5_PAYLOAD_FILES : manifest.schemaVersion === 6 ? V6_PAYLOAD_FILES : manifest.schemaVersion === 7 ? V7_PAYLOAD_FILES : manifest.schemaVersion === 8 ? V8_PAYLOAD_FILES : manifest.schemaVersion === 9 ? V9_PAYLOAD_FILES : manifest.schemaVersion === 10 ? V10_PAYLOAD_FILES : manifest.schemaVersion === 11 ? V11_PAYLOAD_FILES : manifest.schemaVersion === 12 ? V12_PAYLOAD_FILES : manifest.schemaVersion === 13 ? V13_PAYLOAD_FILES : PLUGIN_PAYLOAD_FILES;
+  const lists = Number.isInteger(manifest.schemaVersion) && Object.hasOwn(ACCEPTED_PAYLOAD_FILES, manifest.schemaVersion)
+    ? ACCEPTED_PAYLOAD_FILES[manifest.schemaVersion] : [];
+  const keys = manifest.files && JSON.stringify(Object.keys(manifest.files).sort());
+  const payload = lists.find(list => JSON.stringify(list) === keys);
   const gitIdentity = /^[a-f0-9]{40,64}$/.test(manifest.sourceRevision ?? '') && typeof manifest.sourceDirty === 'boolean';
   const archiveIdentity = manifest.schemaVersion >= 2 && manifest.sourceRevision === null && manifest.sourceDirty === null;
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(manifest.schemaVersion) || !(gitIdentity || archiveIdentity) || !manifest.files
-    || JSON.stringify(Object.keys(manifest.files).sort()) !== JSON.stringify(payload)) throw new Error('invalid plugin build manifest');
+  if (!payload || !(gitIdentity || archiveIdentity)) throw new Error('invalid plugin build manifest');
   const files = await artifactHashes(root, payload);
   if (manifest.buildId !== buildId(files) || Object.entries(files).some(([name, hash]) => manifest.files[name] !== hash)) {
     throw new Error('plugin payload integrity mismatch');

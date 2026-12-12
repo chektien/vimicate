@@ -55,7 +55,10 @@ describe('gateway request transport', () => {
   });
 
   it.each([
-    ['latest', 0, 60_000], ['finalRecovery', 0, 60_000], ['latest', 80, 10_000], ['discovery', 0, 10_000],
+    ['latest', 0, 60_000], ['finalRecovery', 0, 60_000], ['latest', 80, 60_000], ['runCompletion', 160, 60_000],
+    ['finalRecovery', 80, 60_000], ['olderPaging', 0, 60_000], ['manual', 0, 60_000],
+    ['olderPaging', 80, 10_000], ['newerPaging', 80, 10_000], ['manual', 80, 10_000], ['other', 80, 10_000], ['queue', 80, 10_000],
+    ['discovery', 0, 10_000], ['discovery', 80, 10_000],
   ] as const)('bounds %s history offset %i at %i ms', async (origin, offset, deadline) => {
     const { client } = connectedClient();
     vi.useFakeTimers();

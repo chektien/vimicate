@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCommittedHandlers } from '../ui/useCommittedHandlers';
 import type { HardwareKeyEvent } from '../../modules/vimicate-editor';
 import { normalizedHardwareKey } from '../keyboard/hardwareKey';
 import { findProjectSearchMatch } from '../search/paneSearch';
@@ -12,7 +13,9 @@ import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
 const COLLAPSED_PROJECT_KEYS = 'workspace.collapsedProjectKeys';
 const PROJECT_SORT_MODE = 'workspace.projectSortMode';
 
-export function useProjectRailController(projects: WorkspaceProject[], selectedKey: string, onActivate: (key: string) => void, onRemove: (key: string) => void) {
+export function useProjectRailController(projects: WorkspaceProject[], selectedKey: string, activateKey: (key: string) => void, removeKey: (key: string) => void) {
+  // The shell passes fresh closures each render; the rail's handlers stay stable.
+  const { onActivate, onRemove } = useCommittedHandlers({ onActivate: activateKey, onRemove: removeKey });
   const [sortMode, setSortMode] = useState<ThreadSortMode>('manual');
   const [collapsedRootKeys, setCollapsedRootKeys] = useState<Set<string>>(new Set());
   const [focusedKey, setFocusedKeyState] = useState(selectedKey);

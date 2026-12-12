@@ -15,8 +15,8 @@ const require = createRequire(import.meta.url);
 const nativeRequire = createRequire(require.resolve('react-native/package.json'));
 const NativeAbortController = nativeRequire('abort-controller').AbortController as typeof AbortController;
 
-const background = vi.hoisted(() => ({ tasks: [] as Promise<unknown>[] }));
-vi.mock('react', () => ({ useCallback: (callback: unknown) => callback }));
+const background = vi.hoisted(() => ({ tasks: [] as Promise<unknown>[], dependencyLists: [] as unknown[][] }));
+vi.mock('react', () => ({ useCallback: (callback: unknown, list: unknown[]) => { background.dependencyLists.push(list); return callback; } }));
 vi.mock('../async/guardedBackgroundTask', async (original) => ({
   ...await original<object>(),
   launchGuardedBackgroundTask: (run: () => unknown, onFailure?: (error: unknown) => void) => {
@@ -351,7 +351,67 @@ describe('repeat-launch recovery cost', () => {
     expect(context.dependencies.loadHistory).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(context.dependencies.loadHistory).toHaveBeenCalledTimes(2);
-    expect(context.dependencies.loadHistory).toHaveBeenLastCalledWith('one', 'preserve-review', false, false, 'finalRecovery');
+    expect(context.dependencies.loadHistory).toHaveBeenLastCalledWith('one', 'keep-review', false, false, 'finalRecovery');
     expect(context.pending.owns('one', 'stale')).toBe(true);
+  });
+
+  function unanswered() {
+    const context = setup([]);
+    context.pending.register('one', 'stale', Date.now() - 60_000); context.pending.markExhausted('one', 'stale');
+    const start = Date.now(); const reads: number[] = [];
+    vi.mocked(context.dependencies.loadHistory).mockImplementation(async () => { reads.push(Date.now() - start); return []; });
+    return { ...context, reads };
+  }
+
+  it('decays an unanswered obligation from a reread every minute to one every 15 minutes, with no write per probe', async () => {
+    const context = unanswered();
+    context.controller.recoverPendingFinalAnswers();
+    await vi.advanceTimersByTimeAsync(250); vi.mocked(context.dependencies.persistPendingFinalAnswers).mockClear();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    // 60 s, 2 m, 4 m, 8 m, then capped at 15 m. A fixed 60 s steady delay made this 61 reads.
+    expect(context.reads).toEqual([250, 60_250, 180_250, 420_250, 900_250, 1_800_250, 2_700_250, 3_600_250]);
+    expect(context.dependencies.persistPendingFinalAnswers).not.toHaveBeenCalled();
+    expect(context.pending.owns('one', 'stale')).toBe(true);
+    expect(context.dependencies.updateSessionMessages).not.toHaveBeenCalled();
+    context.scene.suspend(); await Promise.all(background.tasks);
+  });
+
+  it('checks a run that joins a decayed wait within one minute and restarts the decay for it', async () => {
+    const context = unanswered();
+    context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(1_800_250 + 5 * 60_000);
+    expect(context.reads.at(-1)).toBe(1_800_250);
+    context.pending.register('one', 'fresh'); context.controller.startFinalAnswerRecovery('one', 'fresh');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(context.reads.slice(-2)).toEqual([1_800_250, 2_160_250]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(context.reads.slice(-2)).toEqual([2_160_250, 2_280_250]);
+    expect(context.pending.entries().map(entry => entry.runId)).toEqual(['stale', 'fresh']);
+    context.scene.suspend(); await Promise.all(background.tasks);
+  });
+
+  it.each(['active', 'run truth unavailable', 'offline'] as const)('never ends an obligation on its own while %s', async (variant) => {
+    const context = unanswered(); const client = context.dependencies.client as { status: string; readSessionRunTruth?: unknown };
+    if (variant === 'active') client.readSessionRunTruth = vi.fn(async () => ({ session: { key: 'one', hasActiveRun: true, activeRunIds: ['stale'] } }));
+    context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(10 * 60_000);
+    if (variant === 'offline') client.status = 'idle';
+    const reads = context.reads.length;
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    if (variant === 'offline') {
+      expect(context.reads).toHaveLength(reads);
+      client.status = 'connected'; context.controller.recoverPendingFinalAnswers(); await vi.advanceTimersByTimeAsync(250);
+      expect(context.reads).toHaveLength(reads + 1);
+    } else expect(context.reads.length).toBeGreaterThan(reads);
+    expect(context.pending.owns('one', 'stale')).toBe(true);
+    expect(context.dependencies.updateSessionMessages).not.toHaveBeenCalled();
+    expect(context.dependencies.setDetail).not.toHaveBeenCalledWith('delayed final answer recovered');
+    context.scene.suspend(); await Promise.all(background.tasks);
+  });
+
+  it('lists the project reference among the recovery callback\'s dependencies, as it lists the other references (fails on round 3)', () => {
+    background.dependencyLists = [];
+    const projectsRef = { current: [] };
+    useGatewayFinalAnswerRecovery({ ...setup([]).dependencies, projectsRef });
+    // The first of the hook's two callbacks starts recovery and reads the reference.
+    expect(background.dependencyLists.at(-2)).toContain(projectsRef);
   });
 });
