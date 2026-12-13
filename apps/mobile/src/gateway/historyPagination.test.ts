@@ -329,7 +329,7 @@ describe('history pagination owner', () => {
     const prompt = (id: string, text: string, source: 'history' | 'local', idempotencyKey: string): WorkspaceMessage => ({
       id, text, role: 'user', source, sessionKey: 'one', idempotencyKey,
     });
-    const canonicalFirst = prompt('history-first', 'can you tell me the top 10 students', 'history', 'first:user');
+    const canonicalFirst = prompt('history-first', 'can you tell me the top 10 results', 'history', 'first:user');
     const canonicalSecond = prompt('history-second', 'describe what are you doing now?', 'history', 'second:user');
     const localFirst = prompt('local-first', canonicalFirst.text, 'local', 'first');
     const localSecond = prompt('local-second', canonicalSecond.text, 'local', 'second');

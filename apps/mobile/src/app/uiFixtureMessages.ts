@@ -499,7 +499,7 @@ function latePreambleChronologyFixture() {
   const newerPrompt: WorkspaceMessage = { id: 'newer-prompt', role: 'user', text: 'what did my Mac Studio cost?', source: 'history', sessionKey };
   const newerAnswer: WorkspaceMessage = { id: 'newer-answer', role: 'assistant', text: 'Your Mac Studio cost $2,599.', source: 'history', sessionKey };
   const latePreamble: WorkspaceMessage = { id: 'late-preamble', role: 'narration', text: "I'll search the official site.", source: 'live', sessionKey, runId: 'run-search', state: 'streaming' };
-  const restoredOrphan: WorkspaceMessage = { id: 'restored-orphan', role: 'narration', text: "I'll search SIT's official web properties.", source: 'live', sessionKey, runId: 'lost-run' };
+  const restoredOrphan: WorkspaceMessage = { id: 'restored-orphan', role: 'narration', text: "I'll search the university's official web properties.", source: 'live', sessionKey, runId: 'lost-run' };
   return appendConversationBoundary(mergeLatestHistory(
     [old, prompt, answer, newerPrompt, newerAnswer],
     [old, optimistic, answer, newerPrompt, newerAnswer, latePreamble, restoredOrphan],

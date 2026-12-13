@@ -18,18 +18,21 @@ function registryEntryKeys(entry) {
 	for (const binding of Array.isArray(entry?.bindings) ? entry.bindings : []) add(binding?.stableSessionKey);
 	return keys;
 }
+// An exact thread or session key anywhere in the registry outranks a project
+// and label match, so renaming onto a reused label updates the renamed entry
+// instead of reviving an earlier removed entry that shares the new label.
 function registryFindThreadIndex(threads, incoming, mode) {
 	const incomingKeys = registryEntryKeys(incoming);
-	const incomingIdentity = registryEntryIdentity(incoming);
-	for (let index = 0; index < threads.length; index += 1) {
-		const candidate = threads[index];
+	const keyed = threads.findIndex((candidate) => {
 		const candidateKeys = registryEntryKeys(candidate);
-		for (const key of incomingKeys) if (candidateKeys.has(key)) return index;
-		if (incomingIdentity && registryEntryIdentity(candidate) === incomingIdentity) {
-			if (mode === "remove" || candidate?.state === "removed" || incoming?.explicitlyCreatedAtSeconds == null) return index;
-		}
-	}
-	return -1;
+		for (const key of incomingKeys) if (candidateKeys.has(key)) return true;
+		return false;
+	});
+	if (keyed >= 0) return keyed;
+	const incomingIdentity = registryEntryIdentity(incoming);
+	if (!incomingIdentity) return -1;
+	return threads.findIndex((candidate) => registryEntryIdentity(candidate) === incomingIdentity
+		&& (mode === "remove" || candidate?.state === "removed" || incoming?.explicitlyCreatedAtSeconds == null));
 }
 function registryNormalizedRevision(value) {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 && value < 253402300800
@@ -105,7 +108,7 @@ function registryMergeThread(existing, incoming, mode) {
 	merged.bindings = registryMergeBindingLists(existing?.bindings, incoming?.bindings);
 	if (mode === "remove") {
 		merged.explicitlyCreatedAtSeconds = incoming?.explicitlyCreatedAtSeconds ?? existing?.explicitlyCreatedAtSeconds;
-	}
+	} else delete merged.removedAtSeconds;
 	return merged;
 }
 

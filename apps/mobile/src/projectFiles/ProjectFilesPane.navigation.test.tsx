@@ -59,10 +59,10 @@ it('identifies the shared Downloads root separately from a project path', async 
 
 it('shows the complete open folder path through linked entry and parent navigation', async () => {
   const rootPath = '/fixture/example-notes';
-  const folder = 'venepuncture-ntfgh/snaic/recommendation-materials';
+  const folder = 'example-study/site-a/reference-materials';
   const filesPort: ProjectFilesPort = {
-    listDirectory: async ({ projectId, path }) => ({ projectId, path, entries: path === 'venepuncture-ntfgh/snaic'
-      ? [{ name: 'recommendation-materials', path: folder, kind: 'directory', size: 0, mtimeMs: 1 }]
+    listDirectory: async ({ projectId, path }) => ({ projectId, path, entries: path === 'example-study/site-a'
+      ? [{ name: 'reference-materials', path: folder, kind: 'directory', size: 0, mtimeMs: 1 }]
       : [] }),
     readFile: vi.fn(),
   };
@@ -70,7 +70,7 @@ it('shows the complete open folder path through linked entry and parent navigati
   await act(async () => { probe.controller!.openFilePath(folder); await Promise.resolve(); });
   expect(node.querySelector(`[aria-label="Project path ${rootPath}/${folder}"]`)?.textContent).toBe(`${rootPath}/${folder}`);
   await act(async () => { probe.controller!.parent(); await Promise.resolve(); });
-  expect(node.querySelector(`[aria-label="Project path ${rootPath}/venepuncture-ntfgh/snaic"]`)?.textContent).toBe(`${rootPath}/venepuncture-ntfgh/snaic`);
+  expect(node.querySelector(`[aria-label="Project path ${rootPath}/example-study/site-a"]`)?.textContent).toBe(`${rootPath}/example-study/site-a`);
   expect(filesPort.readFile).not.toHaveBeenCalled();
 });
 

@@ -32,7 +32,7 @@ function fixture(t) {
 
 test('resolves the four artifact-link shapes and returns opted-in document bytes', t => {
   const f = fixture(t);
-  const folder = 'dia-marks-entry-demo-20261003';
+  const folder = 'example-export-demo-20261003';
   fs.mkdirSync(path.join(f.artifacts, folder));
   const samples = new Map([
     ['report.xlsx', Buffer.from([0x50, 0x4b, 0, 0xff])],

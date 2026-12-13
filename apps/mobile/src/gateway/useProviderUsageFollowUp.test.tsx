@@ -41,8 +41,8 @@ describe('provider usage follow-up reads', () => {
     replies = []; owner = null; currentProfile = profile;
     selectedKey = 'agent:main:direct:usage';
     client = { status: 'connected', connectionRevision: 1, providerUsage: vi.fn(async () => (replies.shift() ?? (() => read(Date.now())))()),
-      request: vi.fn(async (_method: string, params: { routes: string[] }) => ({ sessions: params.routes.map((sessionKey) => sessionKey.endsWith('dia-admin')
-        ? { sessionKey, found: true, sessionId: 'dia-1', authProfileId: 'anthropic:beta', authProfileSource: 'user' } : { sessionKey, found: true, sessionId: 'usage-1' }) })) };
+      request: vi.fn(async (_method: string, params: { routes: string[] }) => ({ sessions: params.routes.map((sessionKey) => sessionKey.endsWith('example-admin')
+        ? { sessionKey, found: true, sessionId: 'admin-1', authProfileId: 'anthropic:beta', authProfileSource: 'user' } : { sessionKey, found: true, sessionId: 'usage-1' }) })) };
     container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -123,11 +123,11 @@ describe('provider usage follow-up reads', () => {
   it("reads the selected thread's own pin on selection and keeps earlier threads' pins", async () => {
     await render(); await advance(1_000);
     expect(owner!.state.pins).toEqual({ 'agent:main:direct:usage': { sessionId: 'usage-1', pin: null, readAt: expect.any(Number) } });
-    selectedKey = 'agent:main:direct:usage:project:dia-admin';
+    selectedKey = 'agent:main:direct:usage:project:example-admin';
     await render(); await advance(1_000);
     expect(owner!.state.pins).toEqual({
       'agent:main:direct:usage': { sessionId: 'usage-1', pin: null, readAt: expect.any(Number) },
-      'agent:main:direct:usage:project:dia-admin': { sessionId: 'dia-1', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') }, readAt: expect.any(Number) },
+      'agent:main:direct:usage:project:example-admin': { sessionId: 'admin-1', pin: { provider: 'anthropic', label: 'secondary', key: accountKey('anthropic:beta', 'main') }, readAt: expect.any(Number) },
     });
     // A pin read never starts a provider refresh.
     expect(client.request.mock.calls.every(([method]) => method === 'vimicate.billing.read')).toBe(true);

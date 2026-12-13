@@ -9,9 +9,9 @@ import { useAcpChildIdentities } from './useAcpChildIdentities';
 
 const childKey = 'agent:main:acp:00000000-0000-4000-8000-0000000000a1';
 const otherChild = 'agent:main:acp:00000000-0000-4000-8000-0000000000b2';
-const threadKey = 'agent:main:direct:vimicate-ios:project:owl';
+const threadKey = 'agent:main:direct:vimicate-ios:project:example';
 const acpChild = (sessionKey: string, sessionId: string): WorkspaceProject => ({ id: sessionKey, sessionKey, sessionId, name: 'review (Neon)', path: '~', branch: '—', starred: false, threadCount: 0, state: 'idle', agentRuntime: 'acpx' });
-const thread: WorkspaceProject = { id: threadKey, sessionKey: threadKey, sessionId: 'root-1', name: 'owl', path: '~', branch: '—', starred: false, threadCount: 1, state: 'idle', agentRuntime: 'codex', modelProvider: 'openai', model: 'gpt-6.2-sol' };
+const thread: WorkspaceProject = { id: threadKey, sessionKey: threadKey, sessionId: 'root-1', name: 'example', path: '~', branch: '—', starred: false, threadCount: 1, state: 'idle', agentRuntime: 'codex', modelProvider: 'openai', model: 'gpt-6.2-sol' };
 const identity = (sessionKey: string, sessionId: string) => ({ schemaVersion: 1, sessionKey, sessionId,
   identity: { provider: 'acp-antigravity', model: 'gemini-4-neon', modelRef: 'acp-antigravity/gemini-4-neon', runtime: 'acp-antigravity', thinking: 'high' } });
 const unknownMethod = () => Object.assign(new Error('unknown method: vimicate.acp.identity'), { gatewayCode: 'INVALID_REQUEST' });

@@ -10,7 +10,7 @@ vi.mock('react-native', () => ({ AppState: {
 vi.mock('../../modules/vimicate-diagnostics', () => ({ recordViewportDiagnostic: vi.fn() }));
 import { useTranscriptViewport } from './useTranscriptViewport';
 
-// Physical owlpi entry: after a tail publication the recycler reported one
+// Physical device entry: after a tail publication the recycler reported one
 // native sample near -1,000,000 while the measured rows stayed in place. The
 // pane painted nothing until `k` issued an indexed reveal.
 let viewport: ReturnType<typeof useTranscriptViewport>;
@@ -29,7 +29,7 @@ const list = {
 const revision = {};
 
 function Probe() {
-  viewport = useTranscriptViewport('owlpi', revision, 100, 99, 99, reviewIntent);
+  viewport = useTranscriptViewport('example', revision, 100, 99, 99, reviewIntent);
   viewport.list.current = list as unknown as FlashListRef<unknown>;
   return null;
 }
@@ -74,6 +74,6 @@ describe('off-content native scroll sample', () => {
     viewport.onScroll(scroll(900));
     await settle();
 
-    expect(reviewIntent).toHaveBeenCalledWith('owlpi');
+    expect(reviewIntent).toHaveBeenCalledWith('example');
   });
 });

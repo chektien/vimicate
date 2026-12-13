@@ -8,7 +8,7 @@ import { markToolBoundaryCandidate } from '../gateway/toolBoundaryLiveSeal';
 // OpenClaw 2026.12.7 sets `agentRuntime: acpx` only when the row has ACP meta.
 // An ACP child row without it (failed or cleared initialisation) is still
 // classified `acp`, but its runtime is derived from the inherited parent model.
-const rootKey = 'agent:main:direct:vimicate-ios:project:owl';
+const rootKey = 'agent:main:direct:vimicate-ios:project:example';
 const childKey = 'agent:main:acp:00000000-0000-4000-8000-0000000000b1';
 const metaless = (runtime: string, provider: string, model: string) => ({
   key: childKey,

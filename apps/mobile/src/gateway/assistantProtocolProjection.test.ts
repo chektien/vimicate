@@ -77,7 +77,7 @@ describe('assistant protocol projection', () => {
   });
 
   it('suppresses a bare delivery identifier without hiding a prose delivery answer', () => {
-    expect(projectAssistantProtocolContent('1480855314935844997', [], true).text).toBe('');
-    expect(projectAssistantProtocolContent('Posted to #hmd. Message id: 1514813591587393749.', [], true).text).toContain('Posted to #hmd');
+    expect(projectAssistantProtocolContent('1000000000000000001', [], true).text).toBe('');
+    expect(projectAssistantProtocolContent('Posted to #example. Message id: 1000000000000000002.', [], true).text).toContain('Posted to #example');
   });
 });

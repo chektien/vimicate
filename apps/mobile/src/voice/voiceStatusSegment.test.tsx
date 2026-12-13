@@ -143,11 +143,11 @@ describe('VoiceStatusSegment', () => {
   });
 
   it('gives the regular footer a wider budget and thread on a wide window, never the compact one', async () => {
-    const owner = fakeOwner({ phase: 'replying', threadLabel: 'Vimicate › CHI R&R rebuttal' });
+    const owner = fakeOwner({ phase: 'replying', threadLabel: 'Vimicate › Q&A review draft' });
     native.width = 1180;
     await renderElsewhere(owner, null, vi.fn());
     expect(button()!.dataset.maxWidth).toBe('400');
-    await renderElsewhere(owner, 'Vimicate › CHI R&R rebuttal', vi.fn());
+    await renderElsewhere(owner, 'Vimicate › Q&A review draft', vi.fn());
     expect(button()!.dataset.maxWidth).toBe('400');
     await renderElsewhere(owner, null, vi.fn(), true);
     expect(button()!.dataset.maxWidth).toBe('116');

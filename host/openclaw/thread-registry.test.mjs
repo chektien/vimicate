@@ -242,3 +242,82 @@ test('a read that finishes its projection after the deadline fails instead of su
     await assert.rejects(late.read({ includeThreads }, undefined, performance.now() + 20), /read exceeded its deadline/);
   }
 });
+test('renaming onto a removed same-name label updates the renamed entry, not the tombstone', t => {
+  const old = 'agent:main:dashboard:old';
+  const tombstone = { threadID: old, parentProjectID: 'notes', label: 'marketing', state: 'removed', order: 1,
+    explicitlyCreatedAtSeconds: 50, removedAtSeconds: 100,
+    currentBinding: { backend: 'openclaw', stableSessionKey: old, state: 'current', sessionID: 'old-session' },
+    bindings: [{ backend: 'openclaw', stableSessionKey: old, state: 'current', sessionID: 'old-session' }] };
+  const live = { ...entry, label: 'notes marketing', order: 2, explicitlyCreatedAtSeconds: 200 };
+  const f = fixture(t, [tombstone, live]);
+  f.update('upsert', [{ ...live, label: 'marketing' }]);
+  const rows = JSON.parse(f.bytes()).threads;
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], tombstone);
+  assert.equal(rows[1].threadID, key);
+  assert.equal(rows[1].label, 'marketing');
+  assert.equal(rows[1].state, 'active');
+  assert.equal(rows.filter(row => row.state === 'active' && row.currentBinding?.stableSessionKey === key).length, 1);
+  assert.equal(rows[1].removedAtSeconds, undefined);
+  assert.equal(rows[1].currentBinding.sessionID, id);
+  assert.deepEqual(rows[1].bindings.map(binding => binding.stableSessionKey), [key]);
+});
+const oldKey = 'agent:main:dashboard:old';
+const tombstone = { threadID: oldKey, parentProjectID: 'notes', label: 'marketing', state: 'removed', order: 1,
+  explicitlyCreatedAtSeconds: 50, removedAtSeconds: 100,
+  currentBinding: { backend: 'openclaw', stableSessionKey: oldKey, state: 'current', sessionID: 'old-session' },
+  bindings: [{ backend: 'openclaw', stableSessionKey: oldKey, state: 'current', sessionID: 'old-session' }] };
+test('removing a thread past an earlier same-label tombstone removes that thread', t => {
+  const live = { ...entry, label: 'marketing', order: 2, explicitlyCreatedAtSeconds: 200 };
+  const f = fixture(t, [tombstone, live]);
+  f.update('remove', [{ ...live, removedAtSeconds: 300 }]);
+  const rows = JSON.parse(f.bytes()).threads;
+  assert.deepEqual(rows[0], tombstone);
+  assert.equal(rows[1].threadID, key);
+  assert.equal(rows[1].state, 'removed');
+  assert.equal(rows[1].removedAtSeconds, 300);
+});
+test('a new thread explicitly recreated under a removed label reuses that row and clears its removal time', t => {
+  const f = fixture(t, [tombstone]);
+  f.update('upsert', [{ ...entry, label: 'marketing', explicitlyCreatedAtSeconds: 200 }]);
+  const rows = JSON.parse(f.bytes()).threads;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].threadID, key);
+  assert.equal(rows[0].state, 'active');
+  assert.equal(rows[0].removedAtSeconds, undefined);
+  assert.equal(rows[0].currentBinding.stableSessionKey, key);
+});
+test('a rename the app would hide behind a removed same-label row fails without mutation', t => {
+  for (const created of [80, undefined]) {
+    const live = { ...entry, label: 'notes marketing', order: 2, ...(created ? { explicitlyCreatedAtSeconds: created } : {}) };
+    const f = fixture(t, [tombstone, live]), before = f.bytes();
+    assert.throws(() => f.update('upsert', [{ ...live, label: 'Marketing ' }]), /belongs to a removed thread/);
+    assert.equal(f.bytes(), before);
+    f.update('upsert', [{ ...live, label: 'notes marketing' }]);
+    assert.equal(JSON.parse(f.bytes()).threads[1].label, 'notes marketing');
+  }
+});
+test('an upsert can never leave two active rows bound to one session', t => {
+  const live = { ...entry, label: 'notes marketing', order: 2, explicitlyCreatedAtSeconds: 200 };
+  const f = fixture(t, [tombstone, live]), before = f.bytes();
+  assert.throws(() => f.update('upsert', [{ ...live, threadID: oldKey, label: 'marketing' }]), /already owns this OpenClaw session/);
+  assert.equal(f.bytes(), before);
+});
+test('the hidden-label refusal covers boundaries, revival and unchanged rows', t => {
+  const at100 = { ...entry, label: 'notes marketing', order: 2, explicitlyCreatedAtSeconds: 100 };
+  const f = fixture(t, [tombstone, at100]), before = f.bytes();
+  assert.throws(() => f.update('upsert', [{ ...at100, label: 'marketing' }]), /belongs to a removed thread/);
+  assert.equal(f.bytes(), before);
+  const hidden = { ...entry, label: 'Marketing', order: 2, explicitlyCreatedAtSeconds: 80 };
+  const g = fixture(t, [tombstone, hidden]);
+  assert.equal(g.update('upsert', [{ ...hidden, label: 'marketing  ' }]).outcome, 'updated');
+  const newer = { ...tombstone, threadID: 'agent:main:dashboard:older', removedAtSeconds: 300,
+    currentBinding: { ...tombstone.currentBinding, stableSessionKey: 'agent:main:dashboard:older' }, bindings: [] };
+  const h = fixture(t, [tombstone, newer]), prior = h.bytes();
+  assert.throws(() => h.update('upsert', [{ ...entry, label: 'marketing', explicitlyCreatedAtSeconds: 200 }]), /belongs to a removed thread/);
+  assert.equal(h.bytes(), prior);
+  h.update('upsert', [{ ...entry, label: 'marketing', explicitlyCreatedAtSeconds: 400 }]);
+  const rows = JSON.parse(h.bytes()).threads;
+  assert.equal(rows.filter(row => row.state === 'active').length, 1);
+  assert.deepEqual(rows[1], newer);
+});

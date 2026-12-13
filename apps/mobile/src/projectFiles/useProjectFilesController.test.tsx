@@ -406,16 +406,16 @@ describe('project file controller', () => {
   });
 
   it('enters a linked directory instead of rejecting it or previewing its documents', async () => {
-    const folder = 'venepuncture-ntfgh/snaic/recommendation-materials';
+    const folder = 'example-study/site-a/reference-materials';
     const listDirectory = vi.fn(async ({ projectId, path }: { projectId: string; path: string }): Promise<ProjectFileList> => ({
-      projectId, path, entries: path === 'venepuncture-ntfgh/snaic'
-        ? [{ name: 'recommendation-materials', path: folder, kind: 'directory', size: 0, mtimeMs: 1 }]
+      projectId, path, entries: path === 'example-study/site-a'
+        ? [{ name: 'reference-materials', path: folder, kind: 'directory', size: 0, mtimeMs: 1 }]
         : [{ ...markdownList.entries[0]!, path: `${folder}/plan.md` }],
     }));
     const readFile = vi.fn(async () => markdown);
     await act(async () => root.render(<Harness projectId="notes" port={{ listDirectory, readFile }} />));
     act(() => probe.current!.openFilePath(folder)); await flush();
-    expect(listDirectory.mock.calls.map(([request]) => request.path)).toEqual(['venepuncture-ntfgh/snaic', folder]);
+    expect(listDirectory.mock.calls.map(([request]) => request.path)).toEqual(['example-study/site-a', folder]);
     expect(probe.current).toMatchObject({ open: true, path: folder, phase: 'ready', region: 'list', problem: '', content: null, selectedEntry: null });
     expect(probe.current!.entries).toHaveLength(1);
     expect(readFile).not.toHaveBeenCalled();

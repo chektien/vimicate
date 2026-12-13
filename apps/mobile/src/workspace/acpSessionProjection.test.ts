@@ -6,7 +6,7 @@ import { sessionStatusText, workspaceContextText } from '../gateway/sessionComma
 // Shapes copied from OpenClaw 2026.12.7 `sessions.list` / `sessions.describe`
 // for a spawned Antigravity child of a Codex (Sol) project thread. The Gateway
 // projects the parent's stored model onto the child and names no harness.
-const rootKey = 'agent:main:direct:vimicate-ios:project:owl';
+const rootKey = 'agent:main:direct:vimicate-ios:project:example';
 const childKey = 'agent:main:acp:00000000-0000-4000-8000-0000000000a1';
 const acpChild = {
   key: childKey,

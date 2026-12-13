@@ -1877,17 +1877,17 @@ describe('isolated AppShell fixtures', () => {
 
   it('routes an absolute directory link through its parent project and exposes the complete root path', async () => {
     probe.renderRows = true;
-    const folder = 'venepuncture-ntfgh/snaic/recommendation-materials';
+    const folder = 'example-study/site-a/reference-materials';
     const project: WorkspaceProject = { id: 'notes', sessionKey: 'notes-root', name: 'notes', path: '/repo/notes', branch: 'main', starred: false, threadCount: 1, state: 'idle', kind: 'project' };
     const thread: WorkspaceProject = { ...project, id: 'thread', sessionKey: 'notes-thread', kind: 'thread', rootSessionKey: project.sessionKey, path: '/wrong-thread-path' };
-    const listDirectory = vi.fn(async ({ projectId, path }: { projectId: string; path: string }) => ({ projectId, path, entries: path === 'venepuncture-ntfgh/snaic'
-      ? [{ name: 'recommendation-materials', path: folder, kind: 'directory' as const, size: 0, mtimeMs: 1 }]
+    const listDirectory = vi.fn(async ({ projectId, path }: { projectId: string; path: string }) => ({ projectId, path, entries: path === 'example-study/site-a'
+      ? [{ name: 'reference-materials', path: folder, kind: 'directory' as const, size: 0, mtimeMs: 1 }]
       : [{ name: 'plan.md', path: `${folder}/plan.md`, kind: 'text' as const, size: 10, mtimeMs: 1 }] }));
     const readFile = vi.fn();
     resolvedProjectFixture(project, listDirectory, readFile);
     await act(async () => root.render(<AppShell fixtureMessages={rows(1)} fixtureProjectRail={{ projects: [project, thread], selectedKey: thread.sessionKey }} fixtureProjectFiles={{ port: { listDirectory, readFile } }} />));
     await act(async () => probe.transcriptLinkOpener!.openLink({ kind: 'local-file', path: `/repo/notes/${folder}` }));
-    expect(listDirectory.mock.calls.map(([request]) => [request.projectId, request.path])).toEqual([['notes', 'venepuncture-ntfgh/snaic'], ['notes', folder]]);
+    expect(listDirectory.mock.calls.map(([request]) => [request.projectId, request.path])).toEqual([['notes', 'example-study/site-a'], ['notes', folder]]);
     expect(probe.projectFiles?.controller).toMatchObject({ path: folder, phase: 'ready', region: 'list', problem: '', selectedEntry: null });
     expect(probe.projectFiles?.rootPath).toBe(project.path);
     expect(readFile).not.toHaveBeenCalled(); expect(probe.nativeLink).not.toHaveBeenCalled(); expect(probe.sends).toEqual([]);

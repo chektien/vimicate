@@ -7,14 +7,14 @@ import { agentRuntimeLabel } from '../workspace/acpSessionIdentity';
 import { projectsFromPayload } from '../workspace/workspaceTypes';
 
 // OpenClaw 2026.12.7 rows: a spawned Antigravity child of a Sol project thread, which the
-// Gateway projects with the parent's model, and "perf upgrade", switched with `:model neon`.
+// Gateway projects with the parent's model, and "example upgrade", switched with `:model neon`.
 const now = Date.UTC(2026, 11, 11, 2, 0);
-const rootKey = 'agent:main:direct:vimicate-ios:project:owl';
+const rootKey = 'agent:main:direct:vimicate-ios:project:example';
 const childKey = 'agent:main:acp:00000000-0000-4000-8000-0000000000a1';
-const perfKey = 'agent:main:direct:vimicate-ios:project:owl:thread:perf';
+const perfKey = 'agent:main:direct:vimicate-ios:project:example:thread:perf';
 const child = { key: childKey, sessionId: 'gen-1', label: 'repair review (Neon)', classification: 'acp', parentSessionKey: rootKey, modelProvider: 'openai', model: 'gpt-6.2-sol',
   modelOverrideSource: 'inherited', runtimeSelectionLocked: true, agentRuntime: { id: 'acpx', source: 'session-key' }, contextTokens: 272000, thinkingDefault: 'high' };
-const perf = { key: perfKey, sessionId: 'perf-1', label: 'perf upgrade', classification: 'direct', parentSessionKey: rootKey, modelProvider: 'acp-antigravity', model: 'gemini-4-neon',
+const perf = { key: perfKey, sessionId: 'perf-1', label: 'example upgrade', classification: 'direct', parentSessionKey: rootKey, modelProvider: 'acp-antigravity', model: 'gemini-4-neon',
   modelOverrideSource: 'user', thinkingLevel: 'high', thinkingDefault: 'high', agentRuntime: { id: 'acp-antigravity', source: 'session-key' } };
 const root = { key: rootKey, sessionId: 'root-1', modelProvider: 'openai', model: 'gpt-6.2-sol', agentRuntime: { id: 'codex' } };
 const projects = projectsFromPayload({ defaults: { modelProvider: 'openai', model: 'gpt-6.2-astra', thinkingDefault: 'high', agentRuntime: { id: 'codex' } }, sessions: [root, child, perf] });
@@ -35,7 +35,7 @@ describe('spawned ACP child identity from the Vimicate plugin', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('renders a resolved child exactly like the :model-switched perf upgrade thread', () => {
+  it('renders a resolved child exactly like the :model-switched example upgrade thread', () => {
     expect(needsAcpChildIdentity(rowFor(childKey))).toBe(true);
     expect(shown(resolvedChild())).toEqual(shown(rowFor(perfKey)));
     expect(shown(resolvedChild())).toEqual({ runtime: 'acp-antigravity', model: 'gemini-4-neon', thinking: 'high', provider: 'acp-antigravity', modelProvider: 'acp-antigravity', contextTokens: undefined });
@@ -43,7 +43,7 @@ describe('spawned ACP child identity from the Vimicate plugin', () => {
     expect(needsAcpChildIdentity(resolvedChild())).toBe(false);
   });
 
-  it('shows the Antigravity Gemini quota a resolved child draws from, like perf upgrade, and none before', async () => {
+  it('shows the Antigravity Gemini quota a resolved child draws from, like example upgrade, and none before', async () => {
     const request = vi.fn(async (method: string) => {
       if (method === 'models.authStatus') return { ts: now, providers: [] };
       if (method === 'usage.status') return { updatedAt: now, providers: [{ provider: 'openai', windows: [{ label: '168h', usedPercent: 10 }] }] };

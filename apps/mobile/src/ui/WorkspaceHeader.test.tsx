@@ -21,7 +21,7 @@ import { parseAcpIdentity, withAcpChildIdentity } from '../gateway/acpChildIdent
 type Project = Parameters<typeof WorkspaceHeader>[0]['project'];
 const identity = { agentRuntime: 'codex', model: 'gpt-6.1-sol', thinkingLevel: 'xhigh' };
 const titles: [string, Project, string][] = [
-  ['short', { id: 'p', kind: 'project', name: 'DIA', ...identity } as Project, 'DIA'],
+  ['short', { id: 'p', kind: 'project', name: 'Ops', ...identity } as Project, 'Ops'],
   ['absent', undefined, 'workspace'],
   ['long', { id: 't', kind: 'thread', projectName: 'vimicate', name: 'review the header spacing on narrow panes', ...identity } as Project, 'vimicate › review the header spacing on narrow panes'],
 ];
@@ -81,7 +81,7 @@ it.each([true, false])('shows the billing account in brackets after the runtime,
 });
 
 it('dims an offline last known account and leaves the line plain when unknown', async () => {
-  const project = { id: 'project', kind: 'project', name: 'dia', agentRuntime: 'claude-cli', model: 'claude-opus-5-5' } as Project;
+  const project = { id: 'project', kind: 'project', name: 'ops', agentRuntime: 'claude-cli', model: 'claude-opus-5-5' } as Project;
   await act(async () => root.render(<WorkspaceHeader project={project} billing={{ text: 'secondary', pinned: true, tone: 'offline', accessibilityLabel: 'Billing account secondary, pinned to this thread, last known' }} />));
   const account = [...container.querySelectorAll('span')].find(node => node.textContent === 'secondary')!;
   expect(flatStyle(account).color).not.toBe('#fbf1c7');
@@ -93,8 +93,8 @@ it('dims an offline last known account and leaves the line plain when unknown', 
 it('shows a spawned ACP child as ACP, never as acpx with its parent model', async () => {
   // OpenClaw 2026.12.7 lists the child with the parent's model, inherited, on runtime acpx.
   const sessions = [
-    { key: 'agent:main:direct:vimicate-ios:project:owl', modelProvider: 'openai', model: 'gpt-6.2-sol', agentRuntime: { id: 'codex' } },
-    { key: 'agent:main:acp:00000000-0000-4000-8000-0000000000a2', label: 'review (Neon)', classification: 'acp', parentSessionKey: 'agent:main:direct:vimicate-ios:project:owl', modelProvider: 'openai', model: 'gpt-6.2-sol', modelOverrideSource: 'inherited', agentRuntime: { id: 'acpx' } },
+    { key: 'agent:main:direct:vimicate-ios:project:example', modelProvider: 'openai', model: 'gpt-6.2-sol', agentRuntime: { id: 'codex' } },
+    { key: 'agent:main:acp:00000000-0000-4000-8000-0000000000a2', label: 'review (Neon)', classification: 'acp', parentSessionKey: 'agent:main:direct:vimicate-ios:project:example', modelProvider: 'openai', model: 'gpt-6.2-sol', modelOverrideSource: 'inherited', agentRuntime: { id: 'acpx' } },
   ];
   const child = projectsFromPayload({ defaults: { thinkingDefault: 'high' }, sessions }).find(entry => entry.sessionKey.includes(':acp:'));
   await act(async () => root.render(<WorkspaceHeader project={child} />));
@@ -117,12 +117,12 @@ it('shows an ACP child without ACP meta as ACP, never as its inherited claude-cl
 });
 
 it('shows a child the plugin resolves exactly like a thread switched with :model neon', async () => {
-  const owl = 'agent:main:direct:vimicate-ios:project:owl';
+  const parent = 'agent:main:direct:vimicate-ios:project:example';
   const childKey = 'agent:main:acp:00000000-0000-4000-8000-0000000000a3';
   const sessions = [
-    { key: owl, sessionId: 'owl-1', modelProvider: 'openai', model: 'gpt-6.2-sol', agentRuntime: { id: 'codex' } },
-    { key: childKey, sessionId: 'gen-1', label: 'review (Neon)', classification: 'acp', parentSessionKey: owl, modelProvider: 'openai', model: 'gpt-6.2-sol', modelOverrideSource: 'inherited', agentRuntime: { id: 'acpx' } },
-    { key: `${owl}:thread:perf`, sessionId: 'perf-1', label: 'perf upgrade', parentSessionKey: owl, modelProvider: 'acp-antigravity', model: 'gemini-4-neon', thinkingLevel: 'high', modelOverrideSource: 'user', agentRuntime: { id: 'acp-antigravity' } },
+    { key: parent, sessionId: 'parent-1', modelProvider: 'openai', model: 'gpt-6.2-sol', agentRuntime: { id: 'codex' } },
+    { key: childKey, sessionId: 'gen-1', label: 'review (Neon)', classification: 'acp', parentSessionKey: parent, modelProvider: 'openai', model: 'gpt-6.2-sol', modelOverrideSource: 'inherited', agentRuntime: { id: 'acpx' } },
+    { key: `${parent}:thread:perf`, sessionId: 'perf-1', label: 'example upgrade', parentSessionKey: parent, modelProvider: 'acp-antigravity', model: 'gemini-4-neon', thinkingLevel: 'high', modelOverrideSource: 'user', agentRuntime: { id: 'acp-antigravity' } },
   ];
   const rows = projectsFromPayload({ defaults: { thinkingDefault: 'high' }, sessions });
   const read = parseAcpIdentity({ schemaVersion: 1, sessionKey: childKey, sessionId: 'gen-1',

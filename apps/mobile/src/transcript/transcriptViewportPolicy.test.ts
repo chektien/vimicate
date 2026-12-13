@@ -32,7 +32,7 @@ describe('transcript viewport policy', () => {
   it('recognizes an offset stranded below contracted content', () => {
     expect(transcriptViewportIsOffContent(1_400, 1_000, 500)).toBe(true);
     expect(transcriptViewportIsOffContent(480, 1_000, 500)).toBe(false);
-    // Physical owlpi entry: tail publication, then a native sample far above
+    // Physical device entry: tail publication, then a native sample far above
     // the start with rows 37-52 still measured. That is off-content, not review.
     expect(transcriptViewportIsOffContent(-997_668, 1_978, 513)).toBe(true);
     expect(transcriptViewportIsOffContent(-540, 1_978, 513)).toBe(false);

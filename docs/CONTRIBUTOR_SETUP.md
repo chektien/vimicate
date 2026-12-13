@@ -11,6 +11,7 @@ account or Expo account. It leaves an existing Gateway installation alone.
 - [Run it again](#run-it-again)
 - [Use a physical iPad or iPhone](#use-a-physical-ipad-or-iphone)
 - [Optional Antigravity CLI models (ACP)](#optional-antigravity-cli-models-acp)
+- [Live Voice](#live-voice)
 - [Update OpenClaw](#update-openclaw)
 - [Troubleshooting](#troubleshooting)
 - [Optional Release simulator build](#optional-release-simulator-build)
@@ -26,14 +27,15 @@ used for this setup. They are not minimum-version requirements.
 | pnpm | 12.15.0 |
 | CocoaPods | 1.17.0 |
 | Xcode | 27.0 |
-| OpenClaw | **2026.10.6**, installed separately below |
+| OpenClaw | **2026.12.10**, installed separately below |
 
 The app uses Expo SDK 57, React Native 0.86.3 and React 19.2.3. Install mobile
 dependencies with pnpm and keep the committed lockfile, workspace configuration
 and patches. Expo Go cannot load Vimicate's local native modules.
 
 The host integration checks exact OpenClaw package contents. Use the pinned
-version below, not `latest`. Read [known limitations](KNOWN_LIMITATIONS.md)
+version below, not `latest`. Stock 2026.12.7 is also supported and can replace
+2026.12.10 in the install command. Read [known limitations](KNOWN_LIMITATIONS.md)
 before relying on this source alpha.
 
 ## Build the contributor app
@@ -89,7 +91,7 @@ Run once, in the same terminal.
 ```sh
 mkdir -m 700 "$CONTRIBUTOR_HOST_ROOT"
 npm install --prefix "$CONTRIBUTOR_HOST_ROOT/tools" \
-  --ignore-scripts --no-audit --no-fund openclaw@2026.10.6
+  --ignore-scripts --no-audit --no-fund openclaw@2026.12.10
 node host/openclaw/prepare-contributor-host.mjs \
   "$CONTRIBUTOR_OPENCLAW_PACKAGE" \
   "$CONTRIBUTOR_HOST_ROOT/prepared" \
@@ -200,16 +202,22 @@ build compatible with it. Native module changes always require a new build.
 
 ## Optional Antigravity CLI models (ACP)
 
-Vimicate supports Antigravity CLI sessions exposed through OpenClaw's built-in
-`acpx` backend. The app renders ACP threads, preserves split assistant text,
+Vimicate supports Antigravity CLI sessions exposed through OpenClaw's `acpx`
+runtime plugin. The app renders ACP threads, preserves split assistant text,
 opens `#Lstart-Lend` file links at their start line, and shows Antigravity
 quota in the status bar through the `vimicate.antigravity.usage` method inside
 the included `vimicate-history-family` plugin.
 
 ### Prerequisites
 
-1. Install an OpenClaw version that ships the built-in `acpx` plugin and is
-   supported by `host/openclaw` (for example, `openclaw@2026.12.7`).
+1. Install the official `acpx` runtime plugin into the prepared host. The
+   stock 2026.12.10 and 2026.12.7 packages do not include it. Run this from a
+   terminal with the [host environment](#set-the-host-environment) loaded.
+
+   ```sh
+   node "$CONTRIBUTOR_OPENCLAW_BIN" plugins install @openclaw/acpx
+   ```
+
 2. Install the Antigravity CLI (`agy`) on the Gateway host and sign in locally.
    Run `agy usage --json` to confirm it returns quota data. The included
    Vimicate plugin looks for `agy` at `/opt/homebrew/bin/agy` or
@@ -284,6 +292,34 @@ model from the completion menu, and send a short prompt. Once `agy` is
 installed and the Vimicate plugin is loaded, the status bar displays
 Antigravity quota automatically on `acp-antigravity` threads.
 
+## Live Voice
+
+Live Voice is a spoken call with the agent in the selected thread. Type
+`:voice` in a thread to start a call and `:voice end` to end it. A realtime
+voice model on the Gateway talks with you and hands spoken requests to the
+thread's own model as ordinary work. The call can continue in the background
+and with the screen locked.
+
+**Live Voice does not start on stock OpenClaw.** On stock 2026.12.10 and
+2026.12.7 the included plugin cannot confirm that voice work will stay on the
+thread's model, so the app refuses to start a call. The compatibility checker reports
+`Live Voice blocked: core-route-unverified`, and the app shows "This Gateway
+can't keep voice work on the thread's model yet". Admitting a call needs changes
+to OpenClaw's Talk route on the Gateway. Those changes are not part of this
+repository or of any stock OpenClaw package the plugin supports.
+
+The app code is built for OpenAI GPT-Live through OpenClaw's Gateway relay,
+selected with `talk.realtime.model`. The maintainer uses `gpt-live-1.1-codex`.
+OpenClaw offers that model only with a ChatGPT sign-in on the Gateway, and it
+does not fall back to an OpenAI Platform API key. Other realtime voice models
+have not been tested with Vimicate. See OpenClaw's
+[Talk mode](https://docs.openclaw.ai/nodes/talk) documentation for provider setup.
+
+iOS asks for microphone access the first time you start a call. The app asks
+before it checks the Gateway, so the prompt can appear even when the Gateway
+will refuse the call. The microphone opens only after the Gateway has started
+the call.
+
 ## Update OpenClaw
 
 Before changing the pinned host version, follow
@@ -303,6 +339,7 @@ an automatic OpenClaw updater.
 | A setup code fails or has already been used | Generate a fresh code for the same Gateway and complete device approval. |
 | A new thread cannot be created | Send the first prompt in its parent project to initialize the Gateway session. |
 | The agent replies in text instead of showing a question card | Check that the provider and harness support structured questions. |
+| Live Voice says the Gateway can't keep voice work on the thread's model | This is expected on stock OpenClaw. See [Live Voice](#live-voice). |
 | Shared iCloud Downloads is unavailable | This optional feature needs an iCloud directory on the host. Registered project files work without it. |
 
 For bug reports and source checks, see [Contributing](../CONTRIBUTING.md).

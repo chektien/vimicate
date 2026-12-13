@@ -12,8 +12,9 @@ the app does not install or activate the plugin.
 
 Follow the [contributor setup guide](../../docs/CONTRIBUTOR_SETUP.md#prepare-an-independent-stock-host)
 to install OpenClaw, prepare the plugin in a new state directory, start a
-Gateway and pair the app. The recipe targets stock `openclaw@2026.10.6` and does
-not need existing history or another installation's configuration.
+Gateway and pair the app. The recipe targets stock `openclaw@2026.12.10`, with
+stock 2026.12.7 also supported. It does not need existing history or another
+installation's configuration.
 
 `prepare-contributor-host.mjs` takes three absolute paths.
 
@@ -47,7 +48,7 @@ the source checkout.
 | `session-billing.mjs` | Reads session billing state and optional Antigravity CLI (`agy`) quota |
 | `history-proof.mjs` | Answers a per-session history completeness proof, so the app can skip a read whose result cannot have changed |
 | `acp-file-link-proxy.mjs` | Optional ACP stdio proxy that rewrites `file:` Markdown citations to local paths |
-| `talk-consult-route.mjs` | Keeps Live Voice consult work on the thread's own model, or refuses it; stands down on a core that owns the route |
+| `talk-consult-route.mjs` | Keeps Live Voice consult work on the thread's own model, or refuses it, and stands down on a core that owns the route |
 
 OpenClaw owns session generations, SQLite transcripts, resets and the run
 lifecycle. The plugin does not keep a second transcript or use a JSONL fallback.
@@ -120,7 +121,7 @@ loaded, check the selected plugin against an exact target version.
 
 ```sh
 node host/openclaw/check-update-compatibility.mjs \
-  "$OPENCLAW_CONFIG_PATH" --tag 2026.10.6
+  "$OPENCLAW_CONFIG_PATH" --tag 2026.12.10
 ```
 
 This reads the Vimicate plugin's compatibility metadata and verifies its
@@ -129,8 +130,8 @@ restart the Gateway or prove that the target package will work.
 
 The checker first decides whether OpenClaw would load the plugin at all, using
 the loader's own activation rules (read from `config-state` in 2026.11.7,
-2026.11.11 and 2026.12.3 to 2026.12.6, where they are the same). In order, `plugins.enabled:
-false`, the ID in `plugins.deny`, the entry's `enabled: false` and a nonempty
+2026.11.11, 2026.12.3 to 2026.12.7 and 2026.12.10, where they are the same). In
+order, `plugins.enabled: false`, the ID in `plugins.deny`, the entry's `enabled: false` and a nonempty
 `plugins.allow` without the ID each stop it from loading. Otherwise a build on
 `plugins.load.paths` loads, with or without an entry. IDs are compared trimmed
 and lowercased. A configuration with two entry keys for the plugin, or a memory
@@ -188,15 +189,21 @@ With `--package`, the checker also reports whether the selected build will admit
 Live Voice on that candidate (`Live Voice admitted: core-session-route` or
 `Live Voice blocked: <reason>`). Add `--require-live-voice` when the
 installation is meant to carry Live Voice. The check then fails unless the
-candidate's Talk route closure is accepted and, on 2026.11.11, 2026.12.3,
-2026.12.4 and 2026.12.5, every core-route owner matches. 2026.11.7 has no mandatory core route. Its
-legacy closure is checked with the plugin's own static-import scan, still
+candidate's Talk route closure is accepted and, on 2026.11.11 and every later
+supported release, every core-route owner matches. 2026.11.7 has no mandatory
+core route. Its legacy closure is checked with the plugin's own static-import scan, still
 without importing anything. Exact core owners report `core-session-route`.
 Other accepted bytes report `plugin-hook-route` only with the hook grant below
 and `hook-grant-missing` without it. The stock npm 2026.11.7 tree reports
 `talk-closure-unaccepted`, as the plugin itself refuses it. Its 1,736 paths and
 entry hashes match, but its digest differs from the pin, which was taken from an
 installed 2026.11.7.
+
+On 2026.11.11 and later, every stock package reports
+`Live Voice blocked: core-route-unverified`, including the setup guide's
+2026.12.10 and 2026.12.7. Only a Gateway with changes to OpenClaw's Talk route,
+which this repository does not include, has matching core-route owners. See
+[core-route compositions](#core-route-compositions).
 
 When Vimicate documents support for another release, evaluate it in a new host
 directory using that exact version. Keep your working installation and its
@@ -215,7 +222,7 @@ tool.
 OpenClaw 2026.11.7 runs work that a Live Voice (Talk) conversation hands to the
 agent without the thread's model or runtime, so it would run on the agent
 default. The plugin's route guard has one enforcement point,
-`before_model_resolve`, registered at the highest priority:
+`before_model_resolve`, registered at the highest priority.
 
 - A thread on the embedded `openclaw` runtime, with no pinned auth profile and
   no locked model selection, always gets its own provider and model for
@@ -224,14 +231,14 @@ default. The plugin's route guard has one enforcement point,
   profile, a reset thread, or a guard that could not load) gets a reserved
   route, `vimicate-live-voice/blocked-<reason>`, that fails in model
   resolution before any provider is contacted. The voice model hears a
-  generic failure; the app shows the accurate reason. The thread's selection
-  never changes.
+  generic failure, and the app shows the accurate reason. The thread's
+  selection never changes.
 
-The guard does not use `before_agent_run`: it would act only after model
+The guard does not use `before_agent_run`. That hook would act only after model
 resolution, and one enforcement point keeps the decision in one place. The
 hook fails open in OpenClaw, so the handler never throws and the pinned
 runtime loads at service start. Do not configure a `hooks.timeoutMs` for this
-plugin; a timed-out hook also fails open.
+plugin, because a timed-out hook also fails open.
 
 `vimicate.talk.route.read {sessionKey}` reports the same decision under
 `delegation` and whether it is enforced under `enforcement`. Enforcement is
@@ -241,58 +248,59 @@ model hooks for locked threads). The guard reads OpenClaw's own session
 runtime projection, pinned by version, entry hashes and import-closure digest
 in `talk-consult-runtime.mjs`.
 
-A core that runs the consult as the thread's own turn changes this. The
-2026.11.7 `talk-consult-session-route` backport is recognised only by the
-exact patched bytes of its seven owners (`TALK_CONSULT_CORE_ROUTE_PROFILES` in
-`talk-consult-runtime.mjs`, hashes from the OpenClaw patch plan's 11.7 audit).
-Every profile pins exact owner hashes; a version number alone never qualifies.
-On such a core:
+### Core-route compositions
 
-- the hook returns no override for consult runs, so the thread keeps its own
-  model, runtime, auth profile and fallback chain;
-- `route.read` reports `enforcement: { active: true, reason:
-  "core-session-route" }`, and `delegation` is available for embedded, CLI
-  (for example `claude-cli`) and harness (for example `codex`) threads, but
-  not for ACP threads (`runtime-unsupported`; the core refuses them) or
-  model-selection-locked threads (`model-selection-locked`).
+A core that runs the consult as the thread's own turn changes this. The
+profiles below name three kinds of tree for each release. **Stock** is the
+unmodified npm package. **Core** and **core plus Talk** are the maintainer's
+locally patched OpenClaw builds, the second with changes to the Talk route.
+Those patches are not part of this repository, so a contributor can install
+only the stock tree. The plugin recognises each composed tree by exact digest
+so the maintainer's Gateway passes the same checks.
+
+The 2026.11.7 core-route change is recognised only by the exact patched bytes
+of its seven owners (`TALK_CONSULT_CORE_ROUTE_PROFILES`, exported from
+`talk-consult-runtime.mjs`). Every profile pins exact owner hashes, and a
+version number alone never qualifies. On such a core the hook returns no
+override for consult runs, so the thread keeps its own model, runtime, auth
+profile and fallback chain. `route.read` reports
+`enforcement: { active: true, reason: "core-session-route" }`. Its
+`delegation` is available for embedded, CLI (for example `claude-cli`) and
+harness (for example `codex`) threads. It is not available for ACP threads,
+which the core refuses (`runtime-unsupported`), or for model-selection-locked
+threads (`model-selection-locked`).
 
 Any other bytes, including stock 2026.11.7 and a patched owner with one
 changed byte, keep the fail-closed guard above. Install this guard and the
-core backport together, and roll them back together.
+core change together, and roll them back together.
 
-2026.11.11 admits Live Voice only through its core route. Its profile pins the
-nine owners of the stock-Voice review draft (provisional until the sealed
-installer passes on a disposable Gateway), and every one must match. Stock or
-mixed 11.11 owners refuse every consult, and the read reports enforcement
-`runtime-unavailable` and delegation `core-route-unverified`, whether or not the
-hook grant below is configured. Do not configure the grant for 11.11. Its Talk
-runtime closure is the parser audit of the stock npm tree (1,885 files). A
-composed tree that changes any of them needs its own audited digest in
-`accepted` first. Until then the read fails closed.
+2026.11.11 admits Live Voice only through its core route. Its profile pins
+nine owners, and every one must match. Stock or mixed 11.11 owners refuse
+every consult, and the read reports enforcement `runtime-unavailable` and
+delegation `core-route-unverified`, whether or not the hook grant below is
+configured. From 11.11 onwards the route guard neither needs nor honours that
+grant. The 11.11 Talk runtime closure (1,885 files) accepts the stock tree and
+the maintainer's composed tree, each by exact digest. Any other tree fails
+closed.
 
-2026.12.3 follows the same rule. Its core route is the six owners of the 12.3
-Talk publisher, and all six must match. The Talk runtime closure (1,967 files)
-contains one of them, `agent-consult-tool`, so stock, the core composition and
-core plus Talk each have their own accepted digest. Do not configure the grant
-for 12.3 either. Any later change to the Talk publisher needs a re-pin of this
-closure, the six core-route hashes and the host read closure. A change to a core
-row owner inside the host read closure needs a re-pin of its core and core plus
-Talk digests. The catalog worker idle-retire re-port did this, and the earlier
-never-installed 12.3 digests were replaced rather than kept.
+2026.12.3 follows the same rule. Its core route has six owners, and all six
+must match. The Talk runtime closure (1,967 files) contains one of them,
+`agent-consult-tool`, so stock, core and core plus Talk each have their own
+accepted digest. A later change to a Talk route owner needs a re-pin of this
+closure, the six core-route hashes and the host read closure. A change to a
+core owner inside the host read closure needs a re-pin of its core and core
+plus Talk digests.
 
-2026.12.4 follows the 12.3 rule with the six owners of the 12.4 Talk publisher.
-Four of them keep their 12.3 names and bytes. The Talk runtime closure again has
-1,967 files with `agent-consult-tool` inside, and the host read closure has
-4,153. Each has three accepted digests (stock, core, core plus Talk). The 12.4
-core digests were first taken from the 12.4 builder candidate. The 12.4 core
-and Talk publishers (agent repo `devloop/u9`, round 4) reproduce both core and
-both core plus Talk digests exactly, so no re-pin was needed. A later change to
-a core or Talk owner inside either closure still needs one. The host read
-closure was checked against measured reach on isolated 12.4 Gateways. That
-covers the modules the measured read scenarios executed above a no-op baseline
-in every sample, with worker calls summed per pool. It does not prove that
-every module a read can execute is pinned. Main-thread modules seen in only
-some samples are reported but not asserted.
+2026.12.4 follows the 12.3 rule with six owners, four of which keep their 12.3
+names and bytes. The Talk runtime closure again has 1,967 files with
+`agent-consult-tool` inside, and the host read closure has 4,153. Each has
+three accepted digests (stock, core, core plus Talk). A later change to a core
+or Talk owner inside either closure needs a re-pin. The host read closure was
+checked against measured reach on isolated 12.4 Gateways. That covers the
+modules the measured read scenarios executed above a no-op baseline in every
+sample, with worker calls summed per pool. It does not prove that every module
+a read can execute is pinned. Main-thread modules seen in only some samples are
+reported but not asserted.
 12.4 also checks the realtime and transcription model against the caller's
 operator model policy before a Talk session starts (#212347). That happens in
 the Talk handlers, which the core route pins, and not on the consult route the
@@ -301,11 +309,9 @@ plugin resolves. A caller whose role policy denies the Talk model gets
 
 2026.12.5 maps the 12.4 host read closure and Talk runtime closure file for
 file (4,153 and 1,967 paths). Each again has three accepted digests (stock,
-core, core plus Talk), measured on the 12.5 core and Talk publishers (agent repo
-`devloop/u10`, round 3). The core route is the six owners of the 12.5 Talk
-publisher. Four keep their 12.4 names and bytes, and the handlers owner keeps
-the #212347 model admission. Stock and core only refuse Live Voice as
-`core-route-unverified`. The host read
+core, core plus Talk). The core route has six owners. Four keep their 12.4
+names and bytes, and the handlers owner keeps the #212347 model admission.
+Stock and core only refuse Live Voice as `core-route-unverified`. The host read
 closure was checked against measured reach on an isolated stock 12.5 Gateway in
 the same way as 12.4. 12.5 also ends a session's public sharing when it is
 reset (#212899). The isolated Gateway publishes the family session whose
@@ -314,28 +320,30 @@ generation and its token are refused, and that the census, the archived rows,
 run truth, billing and the registry follow the new generation.
 
 2026.12.6 is a rewrite release. Its host read closure (4,254 paths) is the
-parser audit of the 12.5 roots mapped through the agent repo's 12.5 to 12.6
-owner map, plus the 118-byte re-export through which the stock prewarm loads the
-session row projection. Only the stock digest is accepted until the 12.6 core
-and Talk publishers exist. A composed 12.6 tree is refused. The 12.6 Talk route
-profile (1,979 paths) accepts only stock and requires a core route that has no
-12.6 owners yet, so every 12.6 tree reports
-`Live Voice blocked: core-route-unverified` and `--require-live-voice` fails. 12.6 rewrote the chat history page owner, but
-the plugin's offset reads still reach the same kernel and keep every export it
-binds, so the adapter is unchanged. 12.6 `sessions.describe` no longer returns
-`sessionStartedAt`. The plugin never read it there, and the isolated Gateway
-now takes the native start time from the stored entry.
+parser audit of the 12.5 roots mapped to their 12.6 owners, plus the 118-byte
+re-export through which the stock prewarm loads the session row projection.
+It accepts three digests (stock, core, core plus Talk). The 12.6 Talk route
+profile (1,979 paths) accepts the same three compositions. Live Voice needs all
+six 12.6 core-route owners, which only core plus Talk carries. Stock and core
+only report `Live Voice blocked: core-route-unverified`, and
+`--require-live-voice` fails on them. 12.6 rewrote the chat history page owner,
+but the plugin's offset reads still reach the same kernel and keep every export
+it binds, so the adapter is unchanged. 12.6 `sessions.describe` no longer
+returns `sessionStartedAt`. The plugin never read it there, and the isolated
+Gateway now takes the native start time from the stored entry.
 
 2026.12.7 is a small release next to 12.6. Its host read closure (4,255 paths)
 is the parser audit of the 12.6 roots, each mapped to the one 12.7 chunk of its
 stem with the same top-level functions, and the prewarm's projection re-export
 stays a measured root. The five bound history owners are equal to 12.6 apart
-from chunk names, so the adapter is unchanged. Only the stock digest is accepted
-until the 12.7 core and Talk publishers exist. The 12.7 Talk route profile
-(1,977 paths) keeps the four entries equal to 12.6 apart from chunk names and
-also accepts only stock until then. It requires a core route that has no 12.7
-owners yet, so every 12.7 tree reports `Live Voice blocked: core-route-unverified`
-and `--require-live-voice` fails. Plugin schema 22 adds the 12.7 files.
+from chunk names, so the adapter is unchanged. The host read closure accepts
+five digests, stock plus two successive generations of the core composition,
+each with and without the Talk changes. The 12.7 Talk route profile (1,977
+paths) keeps the four entries equal to 12.6 apart from chunk names and accepts
+stock, core and core plus Talk. As on 12.6, only core plus Talk carries all six
+core-route owners. Stock and core only report
+`Live Voice blocked: core-route-unverified`, and `--require-live-voice` fails
+on them. Plugin schema 22 adds the 12.7 files.
 Plugin schema 23 adds `acp-identity.mjs`, the read-only `vimicate.acp.identity`
 method that names a spawned ACP child's harness model from its ACP metadata and
 the acpx run record bound to its current backend session. It is a stopgap for
@@ -348,8 +356,13 @@ Gateway's own `acp-*` model. It also adds
 a question card once per turn when the turn has not yet shown its decision context
 as visible text, then allows the retry. The text is read from the agent event
 stream and kept only in memory for runs in progress.
-2026.12.10 (4,283 paths, Talk 2,011) maps the 12.7 roots the same way, stock only,
-with its review in `runtime-closure-december10.mjs`. Plugin schema 25 adds it.
+
+2026.12.10 (4,283 paths, Talk 2,011) maps the 12.7 roots the same way, with its
+review in `runtime-closure-december10.mjs`. The host read closure and the Talk
+route profile each accept stock, core and core plus Talk. Live Voice again needs
+all six core-route owners, which only core plus Talk carries. A fresh stock
+`openclaw@2026.12.10` install passes `--require-history` and reports
+`Live Voice blocked: core-route-unverified`. Plugin schema 25 adds it.
 
 `run-composed-check.mjs` is the final composed step of a release. It clones the
 stock, core and core plus Talk trees into an empty scratch directory, runs
@@ -358,9 +371,10 @@ core-route owners and the profile test's `PUBLISHED` block into this checkout),
 runs the release profile, update and Talk tests on each composition, builds a
 plugin from the checkout, runs the isolated Gateway on core plus Talk and ends
 with `check-update-compatibility --require-history --require-live-voice`. Pass
-`--core-audit` and `--talk-patch` to check the Gateway's pins against the agent
-repo's audit and Talk manifest. Run it in a clean environment under a memory and
-time watchdog (allow about 90 minutes):
+`--core-audit` and `--talk-patch` to check the Gateway's pins against the core
+audit and Talk manifest that produced the composed trees. Those inputs belong to
+the maintainer's patched builds and are not included here. Run it in a clean
+environment under a memory and time watchdog, and allow about 90 minutes.
 
 ```sh
 env -i HOME=<scratch>/home TMPDIR=<scratch>/tmp PATH=/opt/homebrew/bin:/usr/bin:/bin \
@@ -368,18 +382,22 @@ env -i HOME=<scratch>/home TMPDIR=<scratch>/tmp PATH=/opt/homebrew/bin:/usr/bin:
   --core-talk <core-talk> --core-audit <audit.json> --talk-patch <talk.json> --scratch <empty dir>
 ```
 
-The hook runs only with conversation access granted in the Gateway
-configuration. `prepare-contributor-host.mjs` writes it into its fragment.
-For an existing host, merge it into the plugin's entry yourself:
+### Hook grant
+
+On 2026.11.7 the route guard runs only with conversation access granted in
+the Gateway configuration. `prepare-contributor-host.mjs` writes the grant into
+its fragment. For an existing host, merge it into the plugin's entry yourself.
 
 ```json
 { "plugins": { "entries": { "vimicate-history-family": {
   "hooks": { "allowConversationAccess": true } } } } }
 ```
 
-Without it the hook does not run, consult work keeps OpenClaw's default route,
-and the route read reports `hook-grant-missing`; the app then refuses to start
-a call.
+Without it on 2026.11.7 the hook does not run, consult work keeps OpenClaw's
+default route, and the route read reports `hook-grant-missing`. The app then
+refuses to start a call. From 2026.11.11 onwards the route guard ignores the
+grant, and Live Voice depends on the core route instead. Leave the grant from
+the setup fragment in place.
 
 ## Remote project folders
 

@@ -9,14 +9,14 @@ describe('delivery final projection', () => {
     const sessionKey = 'agent:main:notes:standup';
     const runId = 'delivery-run';
     const toolCallId = 'delivery-call';
-    const deliveryId = '1480855314935844997';
-    const finalText = 'Posted to #hmd. Message id: 1514813591587393749.';
+    const deliveryId = '1000000000000000001';
+    const finalText = 'Posted to #example. Message id: 1000000000000000002.';
     const canonical = messagesFromPayload({
       sessionKey,
       messages: [
         { id: 'prompt', role: 'user', runId, timestamp: 1_000, content: 'post to my team' },
         { id: 'call', role: 'assistant', runId, timestamp: 2_000, content: [{
-          type: 'toolCall', id: toolCallId, name: 'message', arguments: { action: 'send', channel: '#hmd' },
+          type: 'toolCall', id: toolCallId, name: 'message', arguments: { action: 'send', channel: '#example' },
         }] },
         { id: 'result', role: 'toolResult', runId, timestamp: 3_000, content: [{
           type: 'toolResult', toolCallId, name: 'message', text: JSON.stringify({ guild_id: deliveryId }),

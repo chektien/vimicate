@@ -227,6 +227,16 @@ host integration, synthetic tests and required assets. It does not include model
 subscriptions, signing credentials, private conversations or the maintainer's
 original development history.
 
+Live Voice, a spoken call with the agent in a thread, is included in the source
+but does not start on stock OpenClaw. It needs changes to OpenClaw's Talk route
+that are not in this repository, and it is built for a GPT-Live voice model on the Gateway.
+See [Live Voice](docs/CONTRIBUTOR_SETUP.md#live-voice).
+
+My own Gateway runs OpenClaw with local patches that are not included here,
+and some behavior I rely on depends on them. The
+[known limitations](docs/KNOWN_LIMITATIONS.md#the-maintainers-gateway-is-not-stock)
+list which.
+
 ## Set up Vimicate
 
 Start with the [contributor setup guide](docs/CONTRIBUTOR_SETUP.md). It takes you

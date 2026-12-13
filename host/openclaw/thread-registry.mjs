@@ -6,6 +6,17 @@ import { registryFindThreadIndex, registryMergeThread, registryNormalizedRevisio
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const text = value => typeof value === 'string' ? value.trim() : '';
+const appLabel = value => text(value).toLocaleLowerCase().replace(/\s+/g, ' ');
+const appNumber = value => typeof value === 'number' && Number.isFinite(value) ? value : 0;
+// Mirrors the app's tombstone rule (registryProjection.ts threadBlockedByTombstone, with its
+// text/number/normalizedLabel parsing): a removed row in the same project with the same label
+// hides an active row unless that row was explicitly created after the removal. `self` is the
+// row being written, which a revival replaces, so it is not counted as a tombstone.
+function hiddenByRemovedLabel(threads, entry, self) {
+  const created = appNumber(entry.explicitlyCreatedAtSeconds);
+  return threads.some((other, at) => at !== self && other.state === 'removed' && text(other.parentProjectID) === text(entry.parentProjectID)
+    && appLabel(other.label) === appLabel(entry.label) && (!created || created <= appNumber(other.removedAtSeconds)));
+}
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 function check(value, message) { if (!value) throw new Error(`vimicate registry: ${message}`); }
 function object(value) { return value && typeof value === 'object' && !Array.isArray(value); }
@@ -168,7 +179,17 @@ export function createThreadRegistry({ vimicateDir, readCurrent, readCurrentAsyn
         const index = registryFindThreadIndex(registry.threads, incoming, mode), prior = index >= 0 ? registry.threads[index] : null;
         if (mode === 'upsert') incoming = upsert(incoming, prior);
         let merged = prior ? registryMergeThread(prior, incoming, mode) : incoming;
-        if (mode === 'upsert') merged = withBinding(merged, incoming.currentBinding);
+        if (mode === 'upsert') {
+          merged = withBinding(merged, incoming.currentBinding);
+          const route = text(merged.currentBinding?.stableSessionKey);
+          check(!registry.threads.some((other, at) => at !== index && other.state === 'active'
+            && text(other.currentBinding?.stableSessionKey) === route), 'another active thread already owns this OpenClaw session');
+          // An active row keeping its project and label is left as it is; any other write must stay visible.
+          const unchanged = prior?.state === 'active' && text(prior.parentProjectID) === text(merged.parentProjectID)
+            && appLabel(prior.label) === appLabel(merged.label);
+          check(unchanged || !hiddenByRemovedLabel(registry.threads, merged, index),
+            'that label belongs to a removed thread in this project; choose another label');
+        }
         if (index >= 0) registry.threads[index] = merged; else registry.threads.push(merged);
         changed = true;
       }
