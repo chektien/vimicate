@@ -42,7 +42,7 @@ const notCanonical = detail => new Error(`Selected Vimicate build does not decla
  * The extension entry OpenClaw would load from this build, resolved from the `package.json` fields
  * the loader reads and in its order (`discoverPluginDirectory`, `resolvePackageExtensionEntries`,
  * `resolvePackageSetupSource` and `resolvePackageRuntimeExtensions`, identical in npm 2026.11.7,
- * 2026.11.11, 2026.12.3, 2026.12.4, 2026.12.5, 2026.12.6 and 2026.12.7). A declaration the loader rejects returns its diagnostic. Any branch that
+ * 2026.11.11, 2026.12.3, 2026.12.4, 2026.12.5, 2026.12.6, 2026.12.7 and 2026.12.10). A declaration the loader rejects returns its diagnostic. Any branch that
  * would select something other than one declared JavaScript entry is not followed and throws, as
  * does an entry that resolves anywhere but this build's own `index.mjs`.
  */
@@ -76,7 +76,7 @@ function declaredEntry(metadata) {
 /**
  * The checks OpenClaw's discovery applies to a `plugins.load.paths` directory before it admits the
  * candidate (`resolvePackageEntrySource`, `checkSourceEscapesRoot` and `checkPathStatAndPermissions`
- * from `addCandidate`, identical in npm 2026.11.7, 2026.11.11, 2026.12.3, 2026.12.4, 2026.12.5, 2026.12.6 and 2026.12.7). It opens the extension
+ * from `addCandidate`, identical in npm 2026.11.7, 2026.11.11, 2026.12.3, 2026.12.4, 2026.12.5, 2026.12.6, 2026.12.7 and 2026.12.10). It opens the extension
  * entry inside the plugin root, rejecting symbolic links and hard links. It then refuses an entry
  * whose real path leaves the root, and for the root and the entry an unreadable path, a
  * world-writable mode or an owner other than the Gateway's user or root. `package.json` and

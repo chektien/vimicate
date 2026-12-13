@@ -8,6 +8,7 @@ import { DECEMBER_4_PROFILES } from './sqlite-history-profiles-december4.mjs';
 import { DECEMBER_5_PROFILES } from './sqlite-history-profiles-december5.mjs';
 import { DECEMBER_6_PROFILES } from './sqlite-history-profiles-december6.mjs';
 import { DECEMBER_7_PROFILES } from './sqlite-history-profiles-december7.mjs';
+import { DECEMBER_10_PROFILES } from './sqlite-history-profiles-december10.mjs';
 
 // Private canonical functions: verify before importing, re-audit on upgrades.
 export const PROFILES = {
@@ -231,4 +232,5 @@ export const PROFILES = {
   ...DECEMBER_5_PROFILES,
   ...DECEMBER_6_PROFILES,
   ...DECEMBER_7_PROFILES,
+  ...DECEMBER_10_PROFILES,
 };

@@ -21,22 +21,23 @@ const progress = (text: string, seq: number) => chat({ seq, state: 'delta', delt
 const assistant = (text: string, seq: number) => chat({ seq, state: 'delta', deltaText: text, message: { role: 'assistant', content: [{ type: 'text', text }], timestamp: 1_796_961_700_000 + seq } });
 const assistantDelta = (deltaText: string, seq: number) => chat({ seq, state: 'delta', deltaText });
 
-function replay(frames: ReturnType<typeof chat>[]) {
+function replay(frames: ReturnType<typeof chat>[], agentRuntime = '') {
   const streams = new ChatStreamAccumulator();
   let rows: WorkspaceMessage[] = [];
   for (const frame of frames) {
-    const projected = projectGatewayEvent(streams.normalize(frame), sessionKey);
+    const projected = projectGatewayEvent(streams.normalize(frame), sessionKey, '', agentRuntime);
     if (projected) rows = upsertLiveMessage(rows, projected.message);
   }
   return rows;
 }
 
-describe('ACP tool summaries published as queued follow-up progress', () => {
+// Run with no runtime and as an ACP harness session, so the ACP-only paths are exercised too.
+describe.each(['', 'acp-antigravity'])('ACP tool summaries published as queued follow-up progress (runtime %j)', (agentRuntime) => {
   it('shows a tool summary as one tool row, never as assistant text', () => {
     const rows = replay([
       progress(`${command} (in_progress)`, 1),
       progress(completedSummary, 2),
-    ]);
+    ], agentRuntime);
     expect(rows.filter(row => row.role === 'assistant')).toEqual([]);
     const tools = rows.filter(row => row.role === 'tool');
     expect(tools).toHaveLength(1);
@@ -52,7 +53,7 @@ describe('ACP tool summaries published as queued follow-up progress', () => {
       assistantDelta(' now.', 3),
       progress(`${command} (failed): Command exited with code 1.`, 4),
       assistantDelta(' Done.', 5),
-    ]);
+    ], agentRuntime);
     const answers = rows.filter(row => row.role === 'assistant');
     expect(answers).toHaveLength(1);
     expect(answers[0]!.text).toBe('Checking the worktrees now. Done.');
@@ -65,7 +66,7 @@ describe('ACP tool summaries published as queued follow-up progress', () => {
     expect(progressDeltaToolActivity({ ...assistant('Step 1 (completed): tests pass', 1).payload, replace: true })).toBeNull();
     expect(progressDeltaToolActivity(progress('Queued behind the current task.', 1).payload)).toBeNull();
     expect(progressDeltaToolActivity(chat({ state: 'final', message: { role: 'assistant', content: [{ type: 'text', text: completedSummary }] } }).payload)).toBeNull();
-    const rows = replay([assistant('Step 1 (completed): tests pass', 1)]);
+    const rows = replay([assistant('Step 1 (completed): tests pass', 1)], agentRuntime);
     expect(rows.map(row => row.role)).toEqual(['assistant']);
   });
 
@@ -76,7 +77,7 @@ describe('ACP tool summaries published as queued follow-up progress', () => {
       'Jobs:\n- worker-1 (completed)\n- worker-2 (failed)\n',
     ]) {
       expect(progressDeltaToolActivity(progress(text, 1).payload)).toBeNull();
-      expect(replay([progress(text, 1)]).map(row => row.role)).toEqual(['assistant']);
+      expect(replay([progress(text, 1)], agentRuntime).map(row => row.role)).toEqual(['assistant']);
     }
   });
 

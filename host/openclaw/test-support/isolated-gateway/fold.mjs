@@ -12,6 +12,8 @@ import { HOST_CLOSURE_DECEMBER_6_ROOTS, HOST_CLOSURE_DECEMBER_6_DYNAMIC, HOST_CL
   HOST_CLOSURE_DECEMBER_6_TABLES } from '../../runtime-closure-december6.mjs';
 import { HOST_CLOSURE_DECEMBER_7_ROOTS, HOST_CLOSURE_DECEMBER_7_DYNAMIC, HOST_CLOSURE_DECEMBER_7_BUNDLES,
   HOST_CLOSURE_DECEMBER_7_TABLES } from '../../runtime-closure-december7.mjs';
+import { HOST_CLOSURE_DECEMBER_10_ROOTS, HOST_CLOSURE_DECEMBER_10_DYNAMIC, HOST_CLOSURE_DECEMBER_10_BUNDLES,
+  HOST_CLOSURE_DECEMBER_10_TABLES } from '../../runtime-closure-december10.mjs';
 
 /**
  * Measured roots per release, and the one root whose removal must turn the reach check red.
@@ -31,6 +33,8 @@ export const FOLDING = Object.freeze({
     tables: HOST_CLOSURE_DECEMBER_6_TABLES, control: ['session-row-projection-E9NfyoyE.mjs', 'session-row-projection-BBw_dNuw.mjs'] },
   '2026.12.7': { roots: HOST_CLOSURE_DECEMBER_7_ROOTS, dynamic: HOST_CLOSURE_DECEMBER_7_DYNAMIC, bundles: HOST_CLOSURE_DECEMBER_7_BUNDLES,
     tables: HOST_CLOSURE_DECEMBER_7_TABLES, control: ['session-row-projection-A-9xUa5A.mjs', 'session-row-projection-CA02uVj0.mjs'] },
+  '2026.12.10': { roots: HOST_CLOSURE_DECEMBER_10_ROOTS, dynamic: HOST_CLOSURE_DECEMBER_10_DYNAMIC, bundles: HOST_CLOSURE_DECEMBER_10_BUNDLES,
+    tables: HOST_CLOSURE_DECEMBER_10_TABLES, control: ['session-row-projection-BaXKMM9b.mjs', 'session-row-projection-DJtb2NC0.mjs'] },
 });
 
 const audit = path.join(import.meta.dirname, '..', '..', 'audit-rooted-closure.mjs');

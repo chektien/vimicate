@@ -1,5 +1,5 @@
 import type { GatewayFrame } from './gatewayEvents';
-import { progressDeltaToolActivity } from './progressToolDelta';
+import { progressDeltaToolActivity, progressSnapshotText, stableHash, UNREAD_TOOL_PROGRESS } from './progressToolDelta';
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -30,6 +30,12 @@ export function mergeChatStreamMessage(previous: unknown, payload: Record<string
   return { ...message, content };
 }
 
+const TERMINAL_STATES = ['final', 'complete', 'completed', 'error', 'failed', 'aborted'];
+// Against 2026.12.7 only `aborted` carries the run buffer as its message. The
+// other unsuccessful states are kept so a later runtime doing the same is covered.
+const UNSUCCESSFUL_STATES = ['error', 'failed', 'aborted'];
+const progressFingerprint = (text: string) => `${text.length}:${stableHash(text)}`;
+
 /**
  * Since 2026.9.8 the Gateway sends a run's full chat `message` once and then
  * only `deltaText`. Restore the cumulative message on every chat frame so the
@@ -38,6 +44,9 @@ export function mergeChatStreamMessage(previous: unknown, payload: Record<string
  */
 export class ChatStreamAccumulator {
   private readonly messages = new Map<string, unknown>();
+  private readonly progress = new Map<string, string>();
+  /** Runs that have shown an answer delta or a parsed tool summary. */
+  private readonly active = new Map<string, true>();
 
   normalize(frame: GatewayFrame): GatewayFrame {
     if (frame.event !== 'chat') return frame;
@@ -49,15 +58,53 @@ export class ChatStreamAccumulator {
     // A tool summary published as a progress delta is a whole snapshot of its
     // own. The Gateway does not count it as sent assistant text, so the next
     // `deltaText` still extends the assistant text sent before it.
-    if (progressDeltaToolActivity(payload)) return frame;
+    // Every snapshot of that shape stays out of the text baseline, parsed or
+    // not, so an unrecognised tool summary can never become the answer that
+    // later deltas extend.
+    const progress = progressSnapshotText(payload);
+    if (progress !== null) {
+      this.rememberProgress(key, progress);
+      if (progressDeltaToolActivity(payload)) { this.markActive(key); return frame; }
+      return this.active.has(key) ? { ...frame, payload: { ...payload, [UNREAD_TOOL_PROGRESS]: true } } : frame;
+    }
+    if (state === 'delta' || state === 'streaming') this.markActive(key);
+    if (TERMINAL_STATES.includes(state)) {
+      const last = this.progress.get(key);
+      this.progress.delete(key);
+      this.active.delete(key);
+      // A run that stops before any answer text can end on a terminal frame
+      // that still carries the last progress snapshot. Only an unsuccessful
+      // end is blanked: a final reply equal to a command block is a real reply.
+      if (last !== undefined && UNSUCCESSFUL_STATES.includes(state)) {
+        const reply = record(payload.message);
+        const content = Array.isArray(reply.content) ? reply.content : [];
+        const only = content.length === 1 ? record(content[0]) : {};
+        if (only.type === 'text' && typeof only.text === 'string' && progressFingerprint(only.text) === last) {
+          this.messages.delete(key);
+          return { ...frame, payload: { ...payload, message: { ...reply, content: [] } } };
+        }
+      }
+    }
     const merged = mergeChatStreamMessage(this.messages.get(key), payload);
     if (state === 'delta' || state === 'streaming') this.remember(key, merged);
-    else if (['final', 'complete', 'completed', 'error', 'failed', 'aborted'].includes(state)) this.messages.delete(key);
+    else if (TERMINAL_STATES.includes(state)) this.messages.delete(key);
     if (payload.message !== undefined || merged === undefined) return frame;
     return { ...frame, payload: { ...payload, message: merged } };
   }
 
-  clear() { this.messages.clear(); }
+  clear() { this.messages.clear(); this.progress.clear(); this.active.clear(); }
+
+  private markActive(key: string) {
+    this.active.delete(key);
+    this.active.set(key, true);
+    while (this.active.size > MAX_RUNS) this.active.delete(this.active.keys().next().value!);
+  }
+
+  private rememberProgress(key: string, text: string) {
+    this.progress.delete(key);
+    this.progress.set(key, progressFingerprint(text));
+    while (this.progress.size > MAX_RUNS) this.progress.delete(this.progress.keys().next().value!);
+  }
 
   private remember(key: string, message: unknown) {
     this.messages.delete(key);

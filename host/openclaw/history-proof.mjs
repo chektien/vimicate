@@ -10,8 +10,8 @@ import { visibleSession } from './session-billing.mjs';
 
 /**
  * Read-only completeness proof for `chat.history` (BUG-337). For each visible,
- * idle session it answers an opaque digest over everything a 2026.12.7 history
- * read composes that can change a question, a final, an edit, a compaction or a
+ * idle session it answers an opaque digest over everything a 2026.12.7 or 2026.12.10
+ * history read composes that can change a question, a final, an edit, a compaction or a
  * deletion: the stock transcript watermark (rewrite generation and newest
  * sequence), the session's transcript row count, its event identities, its
  * window row and transcript clocks, its retained pending inputs, the session
@@ -21,13 +21,16 @@ import { visibleSession } from './session-billing.mjs';
  * merges. Equal digests for one session generation mean a history read taken
  * after the first digest is still complete. No message body is read.
  *
- * Audited against OpenClaw 2026.12.7 only. Any other runtime answers UNAVAILABLE
- * until its history composition is audited and listed.
+ * Audited against OpenClaw 2026.12.7 and 2026.12.10. 12.10 keeps the agent
+ * database schema byte for byte and the chat.history composition apart from one
+ * new input, the withheld failure notice, which is covered below. Any other
+ * runtime answers UNAVAILABLE until its history composition is audited and listed.
  *
  * Any doubt answers no proof for that key, never a guess: a hidden, missing,
  * replaced or incognito session, a run in progress, a queued input (its queued
  * and steer state live in memory), a watermark or description that moved while
- * reading, an unexpected storage layout or an unresolvable CLI transcript. It
+ * reading, a withheld failure notice, an unexpected storage layout or an
+ * unresolvable CLI transcript. It
  * never writes and returns no paths, counts or error text.
  */
 export const HISTORY_PROOF_METHOD = 'vimicate.history.proof';
@@ -35,7 +38,7 @@ export const HISTORY_PROOF_SCHEMA = 1;
 export const HISTORY_PROOF_UNAVAILABLE = 'History proof unavailable.';
 export const MAX_PROOF_ROUTES = 32;
 /** Runtimes whose `chat.history` composition this proof was audited against. */
-export const HISTORY_PROOF_AUDITED_RUNTIMES = Object.freeze(['2026.12.7']);
+export const HISTORY_PROOF_AUDITED_RUNTIMES = Object.freeze(['2026.12.7', '2026.12.10']);
 /** A failed load (unaudited runtime, closure or pin mismatch) is not retried for this long, so no call re-hashes the closure. */
 export const FAILED_LOAD_RETRY_MS = 60_000;
 const ROUTE = /^agent:([A-Za-z0-9_-]+):.+$/u;
@@ -204,12 +207,30 @@ export function createCliTranscriptWitness({ projectsDir = () => claudeProjectsD
  * check), and the model selection, since the CLI merge is skipped when the
  * session's provider is neither `claude-cli` nor `anthropic`. The described
  * row's model is the effective one, so a changed configured default moves it
- * too.
+ * too. From 2026.12.10 the last run and its error are inputs as well: stock
+ * withholds that run's failure notice while its failure presentation is pending
+ * in memory (`pendingSessionFailure`), and the history read checks both fields
+ * did not change while it read.
  */
 export function sessionHistoryInputs(entry, described) {
   const pick = (value, names) => names.map(name => value?.[name] ?? null);
   return stableJson([pick(entry, ['sessionStartedAt', 'lifecycleRevision', 'modelProvider', 'model', 'providerOverride', 'modelOverride',
-    'modelOverrideSource', 'modelOverrideRouteResolution']), pick(described, ['modelProvider', 'model', 'sessionModelRevision'])]);
+    'modelOverrideSource', 'modelOverrideRouteResolution', 'lastRunId', 'lastRunError']),
+  pick(described, ['modelProvider', 'model', 'sessionModelRevision', 'lastRunError'])]);
+}
+
+/**
+ * True while stock 2026.12.10 withholds the last run's failure notice. The
+ * described row carries the entry's `lastRunError` except during a pending
+ * failure presentation, when it is blank. Held in memory, so no row moves when
+ * it settles and the notice appears. Any mismatch answers no proof.
+ */
+export function failureNoticeWithheld(entry, described) {
+  if (stableJson(entry?.lastRunError ?? null) !== stableJson(described?.lastRunError ?? null)) return true;
+  // A failed run with no error summary still gets a withheld notice, but stock blanks nothing on the row then, so the
+  // two agree. Refuse whenever the last run failed without a summary.
+  const failed = entry?.status === 'failed' || described?.status === 'failed';
+  return failed && !entry?.lastRunError;
 }
 
 /**
@@ -225,7 +246,8 @@ export async function proveSession({ sessionKey, describe, options, getSessionEn
   if (!before) return undefined;
   const entry = await getSessionEntry({ agentId, sessionKey });
   current();
-  if (!plain(entry) || typeof entry.sessionId !== 'string' || entry.sessionId.toLowerCase() !== before || entry.incognito === true) return undefined;
+  if (!plain(entry) || typeof entry.sessionId !== 'string' || entry.sessionId.toLowerCase() !== before || entry.incognito === true
+    || failureNoticeWithheld(entry, described)) return undefined;
   const scope = { agentId, sessionKey, sessionId: before };
   const first = sqliteHistoryRevision(readWatermark(scope));
   const rows = snapshot(agentId, scope);

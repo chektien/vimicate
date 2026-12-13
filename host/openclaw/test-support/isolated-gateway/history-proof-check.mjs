@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { textOf } from './plugin-surface.mjs';
 import { cliTurn } from './cli-turn.mjs';
 
-const AUDITED = ['2026.12.7'];
+const AUDITED = ['2026.12.7', '2026.12.10'];
 
 /**
  * BUG-337: `vimicate.history.proof` on a started Gateway. On an audited

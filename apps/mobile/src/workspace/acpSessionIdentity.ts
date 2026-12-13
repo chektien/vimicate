@@ -30,6 +30,11 @@ export function isAcpBackendRuntime(agentRuntime: string | undefined) {
   return (agentRuntime ?? '').trim().toLocaleLowerCase() === ACP_BACKEND_RUNTIME;
 }
 
+/** Any ACP runtime: the generic backend (`acpx`) or a named harness (`acp-antigravity`). */
+export function isAcpRuntime(agentRuntime: string | undefined) {
+  return isAcpBackendRuntime(agentRuntime) || ACP_HARNESS_PROVIDER.test((agentRuntime ?? '').trim());
+}
+
 export function sessionModelIdentity(sessionKey: string, raw: Record<string, unknown>, defaults: Record<string, unknown>): SessionModelIdentity {
   const runtime = isRecord(raw.agentRuntime) ? raw.agentRuntime : undefined;
   const runtimeId = stringAt(runtime ?? {}, ['id']);

@@ -30,7 +30,7 @@ export type GatewayEventProjection = {
   message: WorkspaceMessage;
 };
 
-export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: string, workspacePath = ''): GatewayEventProjection | null {
+export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: string, workspacePath = '', agentRuntime = ''): GatewayEventProjection | null {
   const event = stringValue(frame.event);
   const payload = recordValue(frame.payload);
   const request = recordValue(payload.request);
@@ -63,7 +63,7 @@ export function projectGatewayEvent(frame: GatewayFrame, selectedSessionKey: str
     const wireMessage = recordValue(payload.message);
     const asyncMetadata = asyncQuestionMetadata(wireMessage);
     const content = answerContent(wireMessage, wireMessage.content ?? payload.message);
-    const tool = liveChatToolRow(payload, content, runId);
+    const tool = liveChatToolRow(payload, content, runId, agentRuntime);
     if (tool !== undefined) return tool && projection(sessionKey, tool, eventTimestamp);
     const extractedText = gatewayContentText(content) || stringValue(payload.errorMessage);
     if (state === 'error' && isAssistantProjectionDiagnostic(extractedText)) return null;
@@ -194,7 +194,7 @@ export function projectRegisteredGatewayEvent(
   if (!sessionKey) return null;
   const owner = projects.find((project) => project.sessionKey === sessionKey);
   if (!owner) return null;
-  const projected = projectGatewayEvent(frame, sessionKey, owner.path);
+  const projected = projectGatewayEvent(frame, sessionKey, owner.path, owner.agentRuntime);
   const generation = projected?.message.transcriptSessionId;
   if (projected?.message.id.startsWith('session-failure:') && generation && owner.sessionId && generation !== owner.sessionId) return null;
   return projected ? { ...projected, message: markToolBoundaryCandidate(projected.message, owner.agentRuntime) } : projected;

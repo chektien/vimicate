@@ -22,6 +22,10 @@ import { probeAfterRestart } from './restart.mjs';
  * order as a real update. Nothing of the live installation is used.
  */
 const FIXTURES = {
+  // 12.10 keeps the 12.7 reset that ends public sharing (#212899). It has no fresh-worker case: describe no longer
+  // backfills a cold row in an agent database worker. The shared worker host's entry read computes the preview
+  // without writing (`readSessionRowTranscriptFieldsInDatabase`), and only background maintenance stores it.
+  '2026.12.10': { io: 'io.runtime-iAbrhnzv.mjs', accessor: 'session-accessor-JPwEUR21.mjs', events: 'agent-events-DUnwsgE2.mjs', drift: 'transcript-payload-read-Z1ambyra.mjs', shareReset: true },
   // 12.7 keeps the 12.6 reset that ends public sharing (#212899).
   '2026.12.7': { io: 'io.runtime-B2R6fWIh.mjs', accessor: 'session-accessor-BypTQLo9.mjs', events: 'agent-events-CE52QY_T.mjs', fresh: ['runs.read', 'billing.read'], drift: 'transcript-payload-read-5m5Unnye.mjs', shareReset: true },
   // 12.6 keeps the 12.5 reset that ends public sharing (#212899).
@@ -214,7 +218,7 @@ export async function runIsolatedGateway({ stock, composed, audit: auditFile, pl
     // owner of this release has its audited bytes. Where the core route is optional (11.7), the plugin's
     // hook guard answers instead. The loader runs with stubbed exports, so nothing from the tree is imported.
     const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, loadTalkConsultRuntime } = await import(path.join(pluginDir, 'talk-consult-runtime.mjs'));
-    // A release that requires a core route before its Talk publisher is recorded (2026.12.7 so far) has no owners,
+    // A release that requires a core route before its Talk publisher is recorded (2026.12.10 so far) has no owners,
     // so nothing is admitted. A release without a Talk route profile reports no Talk route at all.
     const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
     const talk = owners.length || TALK_CONSULT_RUNTIME_PROFILES[version]?.coreRouteRequired === true ? {

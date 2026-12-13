@@ -90,4 +90,13 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-Be8sJLFn.mjs': '904a8c1277475564f8d94e16ee1355a9a6776c981888a849e45fed027f0e3d5a',
     'agent-command-CsfZ6y8P.mjs': '92aa46e25b2ef96be7a0ae3f18427827322017ba17e984f183ba734da2af60bd',
   }),
+  // The 5 owners of the 2026.12.10 Talk publisher (`after`) and the core-owned agent-command-0wI2Z9vE.mjs. All must match. Stock, core only or any mix refuses.
+  '2026.12.10': Object.freeze({
+    'agent-consult-tool-CCU5qa7O.mjs': 'f6252e8331fbc0071e371212ec8d9250b10ee12fa54568217152a83907559a98',
+    'extensions/openai/capability-catalog.js': 'd11c9f3ce7d1679857c165d3859378829d59c0da11020bba1fc3975db5ecb5d8',
+    'handlers-DCAI00R7.mjs': '102d8acc81d031953a5f9084bd87562a40cccd6d5a7a0d9d5c8173ba0c5b20f1',
+    'plugin-sdk/realtime-voice-provider.js': 'f7cabb4fd4e0e9b7c4af2c47d524524bed87c03563512403840a0b09e79688eb',
+    'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': 'ed471c68193eb38c7a61cfb64f05de1881b1c9fb6b34c395a70444794e40beca',
+    'agent-command-0wI2Z9vE.mjs': '8da6c2fa6bbb439f791668c18cea72607c902dd87b7aa8ed61ba6b7285fc8018',
+  }),
 });

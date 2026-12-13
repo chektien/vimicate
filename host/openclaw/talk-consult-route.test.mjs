@@ -372,8 +372,8 @@ test('the core route is recognised only by its exact audited owner bytes', async
 });
 
 test('the shipped core route pin names the exact 2026.11.7 backport owners', () => {
-  // 12.6 and 12.7 join once their Talk publishers are recorded, and their profile tests then pin the owners.
-  const later = ['2026.12.6', '2026.12.7'].filter(version => Object.hasOwn(TALK_CONSULT_CORE_ROUTE_PROFILES, version));
+  // 12.6, 12.7 and 12.10 join once their Talk publishers are recorded, and their profile tests then pin the owners.
+  const later = ['2026.12.6', '2026.12.7', '2026.12.10'].filter(version => Object.hasOwn(TALK_CONSULT_CORE_ROUTE_PROFILES, version));
   assert.deepEqual(Object.keys(TALK_CONSULT_CORE_ROUTE_PROFILES), ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', ...later]);
   const owners = TALK_CONSULT_CORE_ROUTE_PROFILES['2026.11.7'];
   assert.equal(Object.keys(owners).length, 7);
@@ -515,7 +515,7 @@ test('an accepted closure list admits only its exact digests over the pinned pat
   await assert.rejects(load([{ files: closure.files, digest: closure.digest }]), /import closure integrity mismatch/u);
 });
 
-// Point OPENCLAW_TALK_PROFILE_BYTES at an installed-layout 2026.11.11 or 2026.12.3 to 2026.12.7 tree (stock or composed) to run the parser audit.
+// Point OPENCLAW_TALK_PROFILE_BYTES at an installed-layout 2026.11.11 or 2026.12.3 to 2026.12.10 tree (stock or composed) to run the parser audit.
 const talkBytes = process.env.OPENCLAW_TALK_PROFILE_BYTES;
 test('the Talk closure of the supplied tree\'s release matches a parser audit of it', { skip: !talkBytes }, async () => {
   const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
@@ -535,17 +535,18 @@ test('the Talk closure of the supplied tree\'s release matches a parser audit of
 // core plus Talk keeps that policy, and the consult route the plugin resolves is a separate path. 12.5 keeps it in its
 // renamed handlers owner. 12.6 inlines the helper, so its handlers call admitOperatorTurnModel directly at the
 // browser, relay and transcription sites, each behind the operator authority's model policy. 12.7 keeps those three sites
-// and only lets realtime config resolution fall back when a secret input is unresolved.
+// and only lets realtime config resolution fall back when a secret input is unresolved. 12.10 keeps the same three sites.
 const TALK_HANDLERS = { '2026.12.4': 'handlers-M3tgXhcE.mjs', '2026.12.5': 'handlers-ajCY8bPK.mjs', '2026.12.6': 'handlers-D1LH5QH5.mjs',
-  '2026.12.7': 'handlers-BxGKYs_M.mjs' };
-test('the 12.4 to 12.7 Talk handlers keep the operator model admission in stock and in the pinned core route', { skip: !talkBytes }, async t => {
+  '2026.12.7': 'handlers-BxGKYs_M.mjs', '2026.12.10': 'handlers-DCAI00R7.mjs' };
+test('the 12.4 to 12.10 Talk handlers keep the operator model admission in stock and in the pinned core route', { skip: !talkBytes }, async t => {
   const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
-  if (!Object.hasOwn(TALK_HANDLERS, version)) return t.skip('12.4 to 12.7 only');
+  if (!Object.hasOwn(TALK_HANDLERS, version)) return t.skip('12.4 to 12.10 only');
   const name = TALK_HANDLERS[version], text = await fs.readFile(path.join(talkBytes, 'dist', name), 'utf8');
-  if (version === '2026.12.6' || version === '2026.12.7') {
+  if (['2026.12.6', '2026.12.7', '2026.12.10'].includes(version)) {
     assert.equal(text.match(/admitOperatorTurnModel\(/gu)?.length, 3);
     assert.equal(text.match(/operatorAuthority\?\.modelPolicy\)\{?(?:const \w=[^;]+;)?admitOperatorTurnModel\(/gu)?.length, 3);
-    assert.match(text, /import\{n as admitOperatorTurnModel,[^}]*\}from"\.\/operator-admission-[A-Za-z0-9_-]{8}\.mjs"/u);
+    // 12.10 imports it under another letter.
+    assert.match(text, /import\{[^}]*\b\w as admitOperatorTurnModel\b[^}]*\}from"\.\/operator-admission-[A-Za-z0-9_-]{8}\.mjs"/u);
   } else {
     // One definition and the browser, relay and transcription admission sites.
     assert.equal(text.match(/admitProviderModel\(/gu)?.length, 4);

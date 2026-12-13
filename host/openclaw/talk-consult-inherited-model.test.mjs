@@ -97,7 +97,7 @@ test('the route read gives the runtime a reader of the parent entry', async () =
 
 // Opt-in: the pinned Talk loader and the stock session-row reader that sessions.describe uses, on the same child.
 const supplied = [...new Set([process.env.OPENCLAW_PROFILE_BYTES, process.env.OPENCLAW_TALK_PROFILE_BYTES].filter(Boolean))];
-for (const version of ['2026.12.5', '2026.12.6', '2026.12.7']) {
+for (const version of ['2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10']) {
   const roots = [];
   for (const dir of supplied) {
     const metadata = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8').catch(() => '{}'));
@@ -108,8 +108,10 @@ for (const version of ['2026.12.5', '2026.12.6', '2026.12.7']) {
     for (const root of roots) {
       const runtime = await loadTalkConsultRuntime(root);
       const dist = path.join(root, 'dist');
-      const rowChunk = (await fs.readdir(dist)).find(name => /^session-row-prepared-read-[A-Za-z0-9_-]{8}\.mjs$/u.test(name));
-      const facts = Object.values(await import(path.join(dist, rowChunk))).find(value => value?.name === 'readSessionRowModelFacts');
+      // 12.10 moved the row model facts, body unchanged, from the prepared read into the projection record chunk.
+      const rowChunks = (await fs.readdir(dist)).filter(name => /^session-row-(?:prepared-read|projection-record)-[A-Za-z0-9_-]{8}\.mjs$/u.test(name));
+      let facts;
+      for (const chunk of rowChunks) facts ??= Object.values(await import(path.join(dist, chunk))).find(value => value?.name === 'readSessionRowModelFacts');
       assert.equal(typeof facts, 'function');
       const cfg = { agents: { defaults: { model: { primary: 'openai/gpt-4.1' } } } };
       const store = { [PARENT]: { sessionId: 'p-1', updatedAt: 1, providerOverride: 'openai', modelOverride: 'gpt-4o' } };

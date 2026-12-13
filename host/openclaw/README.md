@@ -348,6 +348,8 @@ Gateway's own `acp-*` model. It also adds
 a question card once per turn when the turn has not yet shown its decision context
 as visible text, then allows the retry. The text is read from the agent event
 stream and kept only in memory for runs in progress.
+2026.12.10 (4,283 paths, Talk 2,011) maps the 12.7 roots the same way, stock only,
+with its review in `runtime-closure-december10.mjs`. Plugin schema 25 adds it.
 
 `run-composed-check.mjs` is the final composed step of a release. It clones the
 stock, core and core plus Talk trees into an empty scratch directory, runs

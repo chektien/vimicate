@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { HOST_CLOSURE_DECEMBER_6 } from './runtime-closure-december6.mjs';
 import { HOST_CLOSURE_DECEMBER_7 } from './runtime-closure-december7.mjs';
+import { HOST_CLOSURE_DECEMBER_10 } from './runtime-closure-december10.mjs';
 import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES } from './talk-consult-runtime.mjs';
 
 const HERE = import.meta.dirname;
@@ -24,6 +25,11 @@ const RELEASES = {
   // again composes the agent-command hunk (talk-consult-session-route) into the declaring agent-command chunk.
   '2026.12.7': { flag: '--host-2026.12.7', host: HOST_CLOSURE_DECEMBER_7, closureFile: 'runtime-closure-december7.mjs',
     test: 'runtime-20261207-profile.test.mjs', owners: 5, coreOwners: ['agent-command-CsfZ6y8P.mjs'] },
+  // 12.10 maps the five Talk publisher owners one to one (the consult tool and the voice provider SDK keep their 12.7
+  // bytes) and the agent-command declaring chunk. Whether the 12.10 core builder again composes the route hunk into it
+  // is confirmed by --apply, which refuses when the core route differs between the two trees.
+  '2026.12.10': { flag: '--host-2026.12.10', host: HOST_CLOSURE_DECEMBER_10, closureFile: 'runtime-closure-december10.mjs',
+    test: 'runtime-20261210-profile.test.mjs', owners: 5, coreOwners: ['agent-command-0wI2Z9vE.mjs'] },
 };
 const sorted = list => [...list].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));

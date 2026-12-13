@@ -27,7 +27,7 @@ for (const i of [1, 2]) {
 }
 // A private CLI history boundary (transcript account provenance) on the family's current entry and on one pinned
 // entry. Native keeps it in the stored row. Plugin reads must treat these entries like any other and never echo it.
-const boundaryRelease = ['2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7'].includes(JSON.parse(await fs.readFile(path.join(TREE, 'package.json'), 'utf8')).version);
+const boundaryRelease = ['2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10'].includes(JSON.parse(await fs.readFile(path.join(TREE, 'package.json'), 'utf8')).version);
 const boundary = sessionId => (boundaryRelease ? { cliHistoryBoundary: { version: 1, sessionId, state: 'known', authFingerprint: 'c1'.repeat(32) } } : {});
 native.replaceSessionEntrySync(scope(current), { sessionId: current, updatedAt: 9000, sessionStartedAt: 9000, ...boundary(current) });
 append(current, 'current', 9000, { role: 'user', content: 'current' });
@@ -67,10 +67,10 @@ for (const [i, rpc] of (F_FRESH ? JSON.parse(F_FRESH) : []).entries()) {
   own.close();
   fresh[rpc] = { agentId, sessionKey, sessionId, preview };
 }
-// 12.7: a Claude CLI-bound session for the history proof check. Its provider override keeps the CLI merge on beside a
+// 12.7 and 12.10: a Claude CLI-bound session for the history proof check. Its provider override keeps the CLI merge on beside a
 // local row, and its transcript lives under this fixture's own HOME, where stock and the plugin both look.
 let cliProof;
-if (JSON.parse(await fs.readFile(path.join(TREE, 'package.json'), 'utf8')).version === '2026.12.7') {
+if (['2026.12.7', '2026.12.10'].includes(JSON.parse(await fs.readFile(path.join(TREE, 'package.json'), 'utf8')).version)) {
   const { cliTurn } = await import(new URL('./cli-turn.mjs', import.meta.url).href);
   const sessionKey = 'agent:main:cli-proof', sessionId = uuid(500), cliSessionId = '11111111-2222-4333-8444-555555555555';
   native.replaceSessionEntrySync({ agentId: 'main', sessionKey, storePath, env: process.env }, { sessionId, updatedAt: 9000, sessionStartedAt: 9000,

@@ -79,7 +79,8 @@ export function composedReleasePins({ version, stock, core, full, receipt, patch
   const owners = new Map();
   for (const [name, pin] of Object.entries(candidate.pins)) addOwner(owners, name, pin);
   const worker = candidate.workerBundle;
-  if (version === '2026.12.7') assert.ok(worker, 'missing published worker bundle receipt');
+  // 12.7 and 12.10 publish a repacked worker archive (U12, U13 core round 2), so their receipt must carry it.
+  if (version === '2026.12.7' || version === '2026.12.10') assert.ok(worker, 'missing published worker bundle receipt');
   if (worker) addWorkerBundle(owners, worker, stock, core, full);
   const suffix = '.pre-runtime-' + version.split('.').map(part => part.padStart(2, '0')).join('');
   verifyTree(stock, core, owners, suffix);

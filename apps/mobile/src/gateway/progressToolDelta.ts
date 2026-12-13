@@ -27,18 +27,36 @@ const STATUS = '(pending|in_progress|completed|failed)';
 const DETAIL_LINE = new RegExp(`^(.*?) \\(${STATUS}\\): (.+)$`);
 const BARE_STATUS_LINE = new RegExp(`^(.*?) \\(${STATUS}\\)$`);
 const ENDS_WITH_STATUS = new RegExp(` \\(${STATUS}\\)$`);
-const MAX_TITLE_LINES = 40;
 const MAX_PROGRESS_CHARACTERS = 64_000;
 
-export function progressDeltaToolActivity(payload: Record<string, unknown>): ToolActivity | null {
+/**
+ * Set by `ChatStreamAccumulator` on a progress snapshot the parser cannot read,
+ * once the same run has already shown an answer delta or a parsed tool summary.
+ * Only then is an unread snapshot known to be tool output: before that, the same
+ * shape also carries the queue notice and a slash command's reply block.
+ */
+export const UNREAD_TOOL_PROGRESS = 'vimicateUnreadToolProgress';
+
+/**
+ * The frame chat-broadcast `broadcastChatDelta` publishes: a whole replacing
+ * snapshot whose message has a role and one text part and no timestamp. The
+ * Gateway never counts it as sent assistant text, whatever it says.
+ */
+export function progressSnapshotText(payload: Record<string, unknown>): string | null {
   if (payload.state !== 'delta' || payload.replace !== true) return null;
   const text = typeof payload.deltaText === 'string' ? payload.deltaText : '';
-  if (!text || text.length > MAX_PROGRESS_CHARACTERS) return null;
+  if (!text) return null;
   const message = record(payload.message);
   if ('timestamp' in message || message.role !== 'assistant' || messageText(message.content) !== text) return null;
+  return text;
+}
+
+export function progressDeltaToolActivity(payload: Record<string, unknown>): ToolActivity | null {
+  const text = progressSnapshotText(payload);
+  if (!text || text.length > MAX_PROGRESS_CHARACTERS) return null;
   const lines = text.replace(/\s+$/, '').split('\n').map(line => line.replace(/\r$/, ''));
   const last = lines.length - 1;
-  for (let index = 0; index < Math.min(lines.length, MAX_TITLE_LINES); index += 1) {
+  for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     const match = DETAIL_LINE.exec(line)
       ?? (index === last && !lines.slice(0, last).some(earlier => ENDS_WITH_STATUS.test(earlier)) ? BARE_STATUS_LINE.exec(line) : null);
@@ -71,7 +89,7 @@ function messageText(content: unknown) {
 }
 
 /** One title keeps one row across its pending, running and finished updates. */
-function stableHash(value: string) {
+export function stableHash(value: string) {
   let hash = 0x811c9dc5;
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index);
