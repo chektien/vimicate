@@ -45,10 +45,10 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-CtlubxSI.mjs': '29f3c286548f983c176aaddd5b29a01c46087095e699e1c7bdd9e052bc344e62',
     'extensions/openai/capability-catalog.js': '7e6c277c030950f90ba4dee84846fba671eb2b1e6e059199da6b4f2f34194d51',
   }),
-  // The six owners of the 12.4 Talk publisher (`patches/talk-consult-20261204.json`, `after`, devloop/u9
-  // 6761a4f). Four keep their 12.3 names and give the 12.3 after bytes. agent-command and handlers take the
-  // 12.3 anchors on their 12.4 code, and the handlers owner keeps the #212347 model admission. All six must
-  // match. Stock, core only or any mix refuses.
+  // The six owners of the 12.4 Talk publisher (`patches/talk-consult-20261204.json`, `after`). Four keep their
+  // 12.3 names and give the 12.3 after bytes. agent-command and handlers take the 12.3 anchors on their 12.4 code,
+  // and the handlers owner keeps the #212347 model admission. All six must match. Stock, core only or any mix
+  // refuses.
   '2026.12.4': Object.freeze({
     'agent-consult-tool-CCU5qa7O.mjs': 'f6252e8331fbc0071e371212ec8d9250b10ee12fa54568217152a83907559a98',
     'plugin-sdk/realtime-voice-provider.js': '4a7c69f54da2df2a972b221f37b49d1d045202c2cf79a766bdbe299e964279f2',
@@ -57,10 +57,9 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-CtlubxSI.mjs': '29f3c286548f983c176aaddd5b29a01c46087095e699e1c7bdd9e052bc344e62',
     'extensions/openai/capability-catalog.js': '7e6c277c030950f90ba4dee84846fba671eb2b1e6e059199da6b4f2f34194d51',
   }),
-  // The six owners of the 12.5 Talk publisher (`patches/talk-consult-20261205.json`, `after`, devloop/u10
-  // round 3). Four keep their names and the 12.4 after bytes. agent-command and handlers take the 12.4 anchors
-  // on their 12.5 code, and the handlers owner keeps the #212347 model admission. All six must match. Stock,
-  // core only or any mix refuses.
+  // The six owners of the 12.5 Talk publisher (`patches/talk-consult-20261205.json`, `after`). Four keep their
+  // names and the 12.4 after bytes. agent-command and handlers take the 12.4 anchors on their 12.5 code, and the
+  // handlers owner keeps the #212347 model admission. All six must match. Stock, core only or any mix refuses.
   '2026.12.5': Object.freeze({
     'agent-consult-tool-CCU5qa7O.mjs': 'f6252e8331fbc0071e371212ec8d9250b10ee12fa54568217152a83907559a98',
     'plugin-sdk/realtime-voice-provider.js': '4a7c69f54da2df2a972b221f37b49d1d045202c2cf79a766bdbe299e964279f2',
@@ -81,7 +80,8 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-Be8sJLFn.mjs': '904a8c1277475564f8d94e16ee1355a9a6776c981888a849e45fed027f0e3d5a',
     'agent-command-CECqu_GB.mjs': '43d628755e0ae079687f11aa464af33da56dc728cb0827ca68647c8c835489d4',
   }),
-  // The 5 owners of the 2026.12.7 Talk publisher (`after`) and the core-owned agent-command-CsfZ6y8P.mjs. All must match. Stock, core only or any mix refuses.
+  // The 5 owners of the 2026.12.7 Talk publisher (`after`) and the core-owned agent-command-CsfZ6y8P.mjs. All must match for the core route.
+  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists 2026.12.7.
   '2026.12.7': Object.freeze({
     'agent-consult-tool-CCU5qa7O.mjs': 'f6252e8331fbc0071e371212ec8d9250b10ee12fa54568217152a83907559a98',
     'extensions/openai/capability-catalog.js': '2c16000ae8785b6edb5cb4a7ad7a5f8510206950f281fe71c575b717c867f7cf',
@@ -90,7 +90,8 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-Be8sJLFn.mjs': '904a8c1277475564f8d94e16ee1355a9a6776c981888a849e45fed027f0e3d5a',
     'agent-command-CsfZ6y8P.mjs': '92aa46e25b2ef96be7a0ae3f18427827322017ba17e984f183ba734da2af60bd',
   }),
-  // The 5 owners of the 2026.12.10 Talk publisher (`after`) and the core-owned agent-command-0wI2Z9vE.mjs. All must match. Stock, core only or any mix refuses.
+  // The 5 owners of the 2026.12.10 Talk publisher (`after`) and the core-owned agent-command-0wI2Z9vE.mjs. All must match for the core route.
+  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists 2026.12.10.
   '2026.12.10': Object.freeze({
     'agent-consult-tool-CCU5qa7O.mjs': 'f6252e8331fbc0071e371212ec8d9250b10ee12fa54568217152a83907559a98',
     'extensions/openai/capability-catalog.js': 'd11c9f3ce7d1679857c165d3859378829d59c0da11020bba1fc3975db5ecb5d8',
@@ -99,4 +100,24 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': 'ed471c68193eb38c7a61cfb64f05de1881b1c9fb6b34c395a70444794e40beca',
     'agent-command-0wI2Z9vE.mjs': '8da6c2fa6bbb439f791668c18cea72607c902dd87b7aa8ed61ba6b7285fc8018',
   }),
+});
+
+/**
+ * Stock cores whose native Talk consult already runs as a typed turn of the bound session
+ * (openclaw#199379, whose merge is an ancestor of the v2026.12.7 and later tags). The consult goes through
+ * `agentCommandFromGatewayIngress` with `allowModelOverride: false` inside the session's own turn, so
+ * it uses the thread's provider, model, runtime and pinned auth profile as a typed message would. A
+ * behavioural probe of the stock npm packages on 13 December 2026 confirmed that for embedded, Claude
+ * CLI, Codex-runtime and auth-pinned threads, through both the session runtime and the host consult
+ * runner. The plugin reports an ACP-bound thread on these releases as `acp-session`, and the app
+ * refuses Live Voice there.
+ *
+ * A version qualifies only when it is listed here with its route owner, and the owner must still have
+ * the audited shape (`talkConsultStockRouteShape`), not an exact digest, so the agent repo's core and
+ * Talk publishers, which rewrite the same owner, keep the stock route as well. An unlisted, older or
+ * newer version never qualifies.
+ */
+export const TALK_CONSULT_STOCK_ROUTE_PROFILES = Object.freeze({
+  '2026.12.7': Object.freeze({ owner: 'handlers-BxGKYs_M.mjs' }),
+  '2026.12.10': Object.freeze({ owner: 'handlers-DCAI00R7.mjs' }),
 });

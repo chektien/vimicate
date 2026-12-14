@@ -1,5 +1,6 @@
 import { colonCommandInput } from '../prompt/colonCommandInput';
 import { modelCommandIntent } from './modelCommandProjection';
+import { archivedThreadSendNotice } from './promptDeliveryNotice';
 
 const LOCAL_COMMANDS = new Set([':new', ':status', ':commands', ':context', ':diagnostics', ':healthcheck', ':approvals', ':approve', ':deny', ':reload-projects', ':reconnect', ':repair', ':stop', ':new-thread', ':close-thread', ':remove-project']);
 
@@ -19,4 +20,10 @@ export function submissionCommandInput(body: string, isDelivery: boolean) {
 export function noThreadNotice(body: string, isDelivery: boolean, sessionKey: string) {
   const { typedCommand } = submissionCommandInput(body, isDelivery);
   return !sessionKey.trim() && typedCommand ? `Select a thread before running ${typedCommand}` : '';
+}
+
+/** OpenClaw refuses input to an archived session, so say why instead of sending.
+ * Local commands such as :close-thread still run. */
+export function archivedTargetNotice(body: string, isDelivery: boolean, sessionKey: string, archive: { isArchived(sessionKey: string): boolean }) {
+  return !submissionCommandInput(body, isDelivery).locallyHandled && archive.isArchived(sessionKey.trim()) ? archivedThreadSendNotice : '';
 }

@@ -10,6 +10,7 @@ const scalarFields: Record<keyof Omit<WorkspaceProject, 'pendingQuestions' | 'qu
   model: true, agentRuntime: true, thinkingLevel: true, fastMode: true,
   totalTokens: true, contextTokens: true, estimatedCostUsd: true,
   sessionId: true, sessionStartedAtMs: true, backendLabel: true,
+  workspaceHost: true,
 };
 const keys = Object.keys(scalarFields) as (keyof typeof scalarFields)[];
 

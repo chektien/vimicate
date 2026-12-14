@@ -85,5 +85,11 @@ describe('transcript response edit handoff', () => {
     const tagged = { id: 't', role: 'assistant' as const, text: 'Intro\n```\none\n```js\ntwo\n```\nOutro' };
     expect(composeTranscriptHandoff(tagged, 4, 0, 'i').text.endsWith('\n\none\n```js\ntwo')).toBe(true);
   });
-});
 
+  it('names a Voice transcript header as the voice transcript, and a tool row as tool output', () => {
+    const header = { id: 'voice-group:one', role: 'tool' as const, text: 'Voice transcript · 2 replies · 5 lines', toolGroup: { count: 2, lastMessageId: 'two', kind: 'voice' as const } };
+    expect(composeTranscriptHandoff(header, 0, 0, 'i').text).toMatch(/^I have edited the voice transcript below\. /);
+    expect(composeTranscriptHandoff({ id: 'call', role: 'tool', text: 'tool · read' }, 0, 0, 'i').text).toMatch(/^I have edited the tool output below\. /);
+    expect(composeTranscriptHandoff({ id: 'group', role: 'tool', text: 'Reading files · 2 calls', toolGroup: { count: 2, lastMessageId: 'b' } }, 0, 0, 'i').text).toMatch(/^I have edited the tool output below\. /);
+  });
+});

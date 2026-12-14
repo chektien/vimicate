@@ -20,6 +20,8 @@ export type WorkspaceProject = {
   group?: string;
   updatedAt?: number;
   kind?: 'project' | 'thread';
+  /** Machine holding `path` when it is not the Gateway, from the registry's `repo@host` roots. */
+  workspaceHost?: string;
   parentSessionKey?: string;
   rootSessionKey?: string;
   projectName?: string;
@@ -66,7 +68,8 @@ export type WorkspaceMessage = TranscriptMessageMetadata & {
   absorbedLiveIdentity?: { messageId: string; runId: string; canonicalRunId?: string; transcriptSessionId?: string };
   /** Ephemeral bounded-window omission, never a canonical record. */
   historyOmission?: { promptMessageId?: string; firstTailMessageId: string };
-  toolGroup?: { count: number; lastMessageId: string }; // Ephemeral display header, never canonical.
+  /** Ephemeral display header, never canonical. `kind: 'voice'` heads a run of provider-owned speech. */
+  toolGroup?: { count: number; lastMessageId: string; kind?: 'voice' };
   /** `resultOf` names the call a saved result row belongs to. */
   tool?: { name: string; summary: string; durationMs?: number; skillName?: string; resultSucceeded?: true; resultOf?: string; messageSend?: MessageToolSend };
   attachments?: WorkspaceAttachment[];

@@ -50,7 +50,7 @@ function harness(options: { status?: 'connected' | 'idle'; send?: () => Promise<
     loadSessions: vi.fn(async () => {}), acceptThreadRegistryMutation: vi.fn(), startRunMonitor: vi.fn(),
     reconnect: vi.fn(async () => {}), repair: vi.fn(async () => {}), recordLocalInteraction: vi.fn(),
     scenePublicationAuthority,
-    models: { catalog: { fetch: async () => ({}) } },
+    models: { catalog: { fetch: async () => ({}) } }, nativeArchive: { isArchived: () => false },
     ...(options.queuedPrompts ? { queuedPrompts: options.queuedPrompts } : {}),
     rejectPromptSubmission: (_key, id) => { const index = rows.findIndex(row => row.id === id && row.source === 'local'); if (index >= 0) rows.splice(index, 1); },
   });

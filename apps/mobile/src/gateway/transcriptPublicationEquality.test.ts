@@ -5,6 +5,14 @@ import { sameTranscriptPublication, sameWorkspaceMessageExceptText } from './tra
 const row: WorkspaceMessage = { id: 'answer', role: 'assistant', text: 'done', sessionKey: 'one', source: 'history', attachments: [{ id: 'image', filename: 'proof.png', mimeType: 'image/png', uri: 'https://example.test/proof.png', headers: { z: 'last', a: 'first' } }] };
 
 describe('transcript publication equality', () => {
+  it('publishes Live Voice attribution that a restored row lacked', () => {
+    const spoken: WorkspaceMessage = { id: 'speech', role: 'assistant', text: 'Sure.', sessionKey: 'one', source: 'history' };
+    expect(sameTranscriptPublication([spoken], [{ ...spoken, voiceSpoken: true }])).toBe(false);
+    expect(sameTranscriptPublication([{ ...spoken, voiceSpoken: true }], [{ ...spoken, voiceSpoken: true, voiceTranscript: true }])).toBe(false);
+    expect(sameWorkspaceMessageExceptText({ ...spoken, voiceSpoken: true }, { ...spoken, voiceSpoken: true, voiceTranscript: true })).toBe(false);
+    expect(sameTranscriptPublication([{ ...spoken, voiceSpoken: true, voiceTranscript: true }], [{ ...spoken, voiceSpoken: true, voiceTranscript: true }])).toBe(true);
+  });
+
   it('publishes changed terminal and message-send evidence even when prose is unchanged', () => {
     expect(sameTranscriptPublication([row], [{ ...row, cliEndTurn: true }])).toBe(false);
     const call: WorkspaceMessage = { ...row, role: 'tool', tool: { name: 'message', summary: 'send', messageSend: { text: 'Checking.', final: false } } };

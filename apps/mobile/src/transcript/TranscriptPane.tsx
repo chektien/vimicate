@@ -20,6 +20,7 @@ import { TranscriptCursorRow } from './TranscriptCursorRow';
 import { TranscriptCursorContext, useTranscriptCursor } from './useTranscriptCursor';
 import { projectTranscriptVimState, type TranscriptBuffer, type TranscriptVimState } from './transcriptVim';
 import { useTranscriptViewport } from './useTranscriptViewport';
+import { transcriptEnclosingGroupFold } from './transcriptEnclosingFold';
 import { buildVisibleTranscriptRenderRows, retainStableTranscriptRenderRows, transcriptNavigationSourceRows, transcriptRenderIndexForSourceRow } from './transcriptVisibleRows';
 import { transcriptVisibleContentAnchor } from './transcriptViewportPolicy';
 import type { TranscriptRevealOwnership } from './transcriptTailFollowPolicy';
@@ -42,6 +43,7 @@ export type TranscriptPaneHandle = {
   toggleFold: (messageId: string, revealSourceRow?: number) => void;
   setFoldExpanded: (messageId: string, expanded: boolean, revealSourceRow?: number) => void;
   foldAtSourceRow: (sourceRow: number) => { messageId: string; messageIndex: number; sourceRow: number; expanded: boolean } | null;
+  enclosingFoldAtSourceRow: TranscriptPaneHandle['foldAtSourceRow'];
   recoveryAtSourceRow: (sourceRow: number) => { messageId: string; state: NonNullable<WorkspaceMessage['recovery']>['state'] } | null;
   linkAtSourceCursor: (sourceRow: number, sourceColumn: number) => TranscriptLinkTarget | null;
   renderedLineAtSourceRow: (sourceRow: number) => CompiledMarkdownLine | undefined;
@@ -245,6 +247,7 @@ export const TranscriptPane = memo(forwardRef<TranscriptPaneHandle, {
       const row = rowsRef.current[transcriptRenderIndexForSourceRow(rowsRef.current, sourceRow)];
       return row?.fold ? { messageId: row.foldKey ?? row.message.id, messageIndex: row.messageIndex, sourceRow: row.sourceRow, expanded: row.fold.expanded } : null;
     },
+    enclosingFoldAtSourceRow: (sourceRow) => transcriptEnclosingGroupFold(rowsRef.current, sourceRow),
     recoveryAtSourceRow: (sourceRow) => {
       const row = rowsRef.current[transcriptRenderIndexForSourceRow(rowsRef.current, sourceRow)];
       return row?.message.recovery ? { messageId: row.message.id, state: row.message.recovery.state } : null;

@@ -89,7 +89,7 @@ import { TALK_CLOSURE_DECEMBER_10_E } from './talk-closure-december10-e.mjs';
  * them, and the three entries are equal to 12.4 apart from chunk names
  * (`session-meta-readonly` keeps its 12.4 bytes). Stock, the 12.5 core
  * composition and core plus Talk each have their own accepted digest, measured
- * on the agent repo's 12.5 publishers (devloop/u10 round 3).
+ * on the agent repo's 12.5 publishers.
  *
  * 2026.12.6 keeps the three entries and 1,979 paths. `session-meta-readonly`
  * and `resolveSessionModelRef` are equal to 12.5 apart from chunk names. The
@@ -103,23 +103,26 @@ import { TALK_CLOSURE_DECEMBER_10_E } from './talk-closure-december10-e.mjs';
  * reports, and the thinking step changes only the capacity runtime, never the
  * reported `agentRuntime`. Stock, the 12.6 core composition and core plus Talk
  * each have an accepted digest of the same 1,979 paths, measured on the merged
- * agent branch (U11 round 4). Live Voice runs only on the six 12.6 core-route
+ * agent branch. Live Voice runs only on the six 12.6 core-route
  * owners, which only core plus Talk carries.
  *
  * 2026.12.7 keeps the four entries equal to 12.6 apart from chunk names, and
  * `plugin-sdk/model-session-runtime.js` only renames its chunk imports. The
  * closure has 1,977 paths. The consult owner and the core's admitted run context
  * are inside it, so the core composition and core plus Talk need their own
- * digests. Only stock is accepted until the agent repo's 12.7 core and Talk
- * publishers exist, and Live Voice needs the 12.7 core-route owners.
+ * digests. Stock, the agent repo's core publisher and core plus Talk each have
+ * one. Live Voice takes the core route on the 12.7 core-route owners, and any
+ * other tree only through the stock session route
+ * (`TALK_CONSULT_STOCK_ROUTE_PROFILES`).
  *
  * 2026.12.10 keeps every entry function equal to 12.7 apart from chunk and
  * minified names (`resolveGatewaySessionRuntimeProjection`,
  * `readAcpSessionMetaForEntryAsync`, `resolveSessionModelRef` and
  * `resolveSessionSelectedModelRefAsync`), with the same export letters. The
  * model selection chunk adds the runtime ownership reader beside them. The
- * closure has 2,011 paths. Only stock is accepted until the agent repo's 12.10
- * core and Talk publishers exist, and Live Voice needs the 12.10 core-route owners.
+ * closure has 2,011 paths. Stock, the core publisher and core plus Talk each have
+ * an accepted digest. Live Voice takes the core route on the 12.10 core-route
+ * owners, and any other tree only through the stock session route.
  *
  * From 2026.12.5 the `selectedModel` entry is the session row's own selector
  * (`resolveSessionSelectedModelRefAsync`), which `sessions.describe` calls with
@@ -186,7 +189,7 @@ export const TALK_CONSULT_RUNTIME_PROFILES = Object.freeze({
       accepted: Object.freeze([
         // Stock npm openclaw@2026.12.4, parser audit of the three entries.
         Object.freeze({ files: 1967, digest: '26df2f2de97cce2d3f8c37a3989ca1e83abba831637d53c80f56fd7da04a237f' }),
-        // The 12.4 core composition (builder and core publisher, devloop/u9 round 4). It changes admitted-run-context only.
+        // The 12.4 core composition (builder and core publisher). It changes admitted-run-context only.
         Object.freeze({ files: 1967, digest: '785a732556c323058f698b6b78777f382cce28fb773c67483dce400dfe467d40' }),
         // Core plus the six-owner 12.4 Talk publisher, which also changes agent-consult-tool.
         Object.freeze({ files: 1967, digest: '9090c42e6a20689e1a6930c9e619f49c5386a14f0bd8f856005cf735b44a141f' }),
@@ -207,7 +210,7 @@ export const TALK_CONSULT_RUNTIME_PROFILES = Object.freeze({
       accepted: Object.freeze([
         // Stock npm openclaw@2026.12.5, parser audit of the three entries.
         Object.freeze({ files: 1967, digest: '997eca845446652d8a196c7926890d34123522ca2aa9d2d67f42cde555bcb8d8' }),
-        // The 12.5 core publisher (patch-openclaw-runtime-20261205.py, devloop/u10 round 3) on stock.
+        // The 12.5 core publisher on stock.
         Object.freeze({ files: 1967, digest: '3bffe63bc4165f030d1a0b092fd123a5f20711b820d00719f264970430c21758' }),
         // Core plus the six-owner 12.5 Talk publisher, which also changes agent-consult-tool.
         Object.freeze({ files: 1967, digest: 'fe7a92e260bf998e7878ad19bee25d065a49da25976a246f959c9ac5712afb87' }),
@@ -268,8 +271,7 @@ export const TALK_CONSULT_RUNTIME_PROFILES = Object.freeze({
       paths: Object.freeze([...TALK_CLOSURE_DECEMBER_10_A, ...TALK_CLOSURE_DECEMBER_10_B, ...TALK_CLOSURE_DECEMBER_10_C,
         ...TALK_CLOSURE_DECEMBER_10_D, ...TALK_CLOSURE_DECEMBER_10_E]),
       accepted: Object.freeze([
-        // Stock npm openclaw@2026.12.10, parser audit of the entries. The core and core plus Talk digests are
-        // pending until the agent repo's 12.10 publishers exist.
+        // Stock npm openclaw@2026.12.10, parser audit of the entries.
         Object.freeze({ files: 2011, digest: '6ec56dde7dfdf655a721250002b5d33244e3493e5e9f6a01ebaf46fb53806199' }),
         // The 2026.12.10 core publisher on stock.
         Object.freeze({ files: 2011, digest: '99ee0f4863014bb49c9650b5c0fc281b986ec45e97b2ceacbed7c696aa81a8d4' }),

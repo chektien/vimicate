@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 // Writes synthetic archived generations into the disposable state before its Gateway exists.
-const { TREE, HOST, STATE, VDIR, F_IO, F_ACCESSOR, F_FRESH } = process.env;
+const { TREE, HOST, STATE, VDIR, F_IO, F_ACCESSOR, F_FRESH, F_ACP } = process.env;
 const load = name => import(pathToFileURL(path.join(TREE, 'dist', name)).href);
 const host = name => import(pathToFileURL(path.join(HOST, name)).href);
 await (await load(F_IO)).t()();
@@ -82,8 +82,22 @@ if (['2026.12.7', '2026.12.10'].includes(JSON.parse(await fs.readFile(path.join(
   await fs.writeFile(file, cliTurn(cliSessionId, 1), { mode: 0o600 });
   cliProof = { sessionKey, file, cliSessionId };
 }
+// The Talk controls get a thread bound to an external ACP agent, stored as OpenClaw stores the binding (one acp_sessions row in the
+// state database, keyed `@acp:v1:` plus the base64url JSON of [agentId, sessionKey], session_id the bound generation). The
+// Gateway reads it at startup like any stored binding. No ACP backend runs.
+let acpTalk;
+if (F_ACP) {
+  const sessionKey = 'agent:main:acp-talk', sessionId = uuid(600);
+  native.replaceSessionEntrySync({ agentId: 'main', sessionKey, storePath, env: process.env }, { sessionId, updatedAt: 9000, sessionStartedAt: 9000 });
+  const state = new DatabaseSync(path.join(STATE, 'state', 'openclaw.sqlite'));
+  const key = `@acp:v1:${Buffer.from(JSON.stringify(['main', sessionKey]), 'utf8').toString('base64url')}`;
+  state.prepare(`INSERT INTO acp_sessions (session_key, session_id, backend, agent, runtime_session_name, mode, state, last_activity_at, updated_at)
+    VALUES (?, ?, 'acpx', 'claude', 'fixture-acp-talk', 'persistent', 'idle', 9000, 9000)`).run(key, sessionId);
+  state.close();
+  acpTalk = { sessionKey, sessionId };
+}
 const write = (name, bytes) => fs.writeFile(path.join(VDIR, name), bytes, { mode: 0o600 });
 await write('manifest.json', JSON.stringify({ contract: 'sqlite-import-manifest-v1', sourceLedgerDigest: 'b'.repeat(64), families: { [key]: { anchorSessionId: current, archives } } }));
 await write('secret', crypto.randomBytes(48));
-await write('expected.json', JSON.stringify({ key, current, archives: expected, untouched, unindexed, fresh, cliBoundary, cliProof }));
+await write('expected.json', JSON.stringify({ key, current, archives: expected, untouched, unindexed, fresh, cliBoundary, cliProof, acpTalk }));
 process.exit(0);

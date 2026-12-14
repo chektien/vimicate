@@ -27,6 +27,7 @@ export function sameWorkspaceMessageExceptText(left: WorkspaceMessage, right: Wo
     && left.internalEvent === right.internalEvent
     && left.runFailure === right.runFailure
     && left.runAborted === right.runAborted && left.runStillActive === right.runStillActive
+    && left.voiceSpoken === right.voiceSpoken && left.voiceTranscript === right.voiceTranscript
     && left.cachedNotice === right.cachedNotice
     && left.inputQueueState === right.inputQueueState
     && left.inputPendingId === right.inputPendingId
@@ -58,6 +59,7 @@ export function sameWorkspaceMessageExceptText(left: WorkspaceMessage, right: Wo
     && left.historyOmission?.promptMessageId === right.historyOmission?.promptMessageId
     && left.toolGroup?.count === right.toolGroup?.count
     && left.toolGroup?.lastMessageId === right.toolGroup?.lastMessageId
+    && left.toolGroup?.kind === right.toolGroup?.kind
     && sameTool(left.tool, right.tool)
     && sameAttachments(left.attachments, right.attachments)
     && sameOmittedAttachments(left.omittedAttachments, right.omittedAttachments)

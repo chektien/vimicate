@@ -1,18 +1,21 @@
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 
 import { sameWorkspaceMessageExceptText } from '../gateway/transcriptPublicationEquality';
+import { foldsIntoVoiceTranscript, voiceTranscriptHeaderText } from './transcriptVoiceDisclosure';
 
 /** Presentation-only headers: canonical messages/order/cache remain untouched.
  * A continuing group inherits its committed key through member overlap, so both
  * live appends and older-page prepends preserve the same fold/selection/cell.
- * Every non-tool is a boundary; approvals and media must remain directly visible.
+ * Tool rows group under an activity header and provider-owned Live Voice speech
+ * under a Voice transcript header. Anything else is a boundary, and so is a
+ * change of kind; approvals and media must remain directly visible.
  */
 export function projectTranscriptToolGroups(messages: WorkspaceMessage[], previous: WorkspaceMessage[] = []): WorkspaceMessage[] {
   const owners = new Map<string, WorkspaceMessage>();
   let owner: WorkspaceMessage | undefined;
   for (const message of previous) {
     if (message.toolGroup) { owner = message; continue; }
-    if (!groupable(message)) { owner = undefined; continue; }
+    if (!groupKind(message)) { owner = undefined; continue; }
     if (owner) owners.set(message.id, owner);
     if (message.id === owner?.toolGroup?.lastMessageId) owner = undefined;
   }
@@ -20,19 +23,19 @@ export function projectTranscriptToolGroups(messages: WorkspaceMessage[], previo
   const projected: WorkspaceMessage[] = [];
   for (let index = 0; index < messages.length;) {
     const first = messages[index]!;
-    if (!groupable(first)) { projected.push(first); index++; continue; }
+    const kind = groupKind(first);
+    if (!kind) { projected.push(first); index++; continue; }
     let end = index + 1;
-    while (end < messages.length && groupable(messages[end]!)) end++;
+    while (end < messages.length && groupKind(messages[end]!) === kind) end++;
     const members = messages.slice(index, end);
     const count = members.length;
-    const notices = members.filter(m => m.internalEvent !== undefined).length;
-    const unit = notices === count ? 'update' : notices ? 'item' : 'call';
-    const running = members.filter(m => m.state === 'streaming').length;
-    const failed = members.filter(m => m.state === 'error').length;
-    const text = [activityLabel(members), `${count} ${unit}${count === 1 ? '' : 's'}`, running ? `${running} running` : '', failed ? `${failed} failed` : ''].filter(Boolean).join(' · ');
+    const text = kind === 'voice' ? voiceTranscriptHeaderText(members) : toolGroupText(members);
+    // Speech with no words renders nothing, so it gets no header either.
+    if (text === undefined) { projected.push(...members); index = end; continue; }
     const lastMessageId = members.at(-1)!.id;
-    const prior = members.map(member => owners.get(member.id)).find(header => header && !used.has(header.id));
-    let id = prior?.id ?? `tool-group:${first.id}`;
+    const prior = members.map(member => owners.get(member.id))
+      .find(header => header && !used.has(header.id) && (header.toolGroup?.kind ?? 'tool') === kind);
+    let id = prior?.id ?? `${kind}-group:${first.id}`;
     // Canonical prose can split a previously continuous group. Never give two
     // visible segments one recycler key, even if the old first member moved.
     while (used.has(id)) id += ':segment';
@@ -43,7 +46,7 @@ export function projectTranscriptToolGroups(messages: WorkspaceMessage[], previo
       ...(first.transcriptSessionId ? { transcriptSessionId: first.transcriptSessionId } : {}),
       ...(first.runId ? { runId: first.runId } : {}),
       ...(first.timestamp ? { timestamp: first.timestamp } : {}),
-      toolGroup: { count, lastMessageId },
+      toolGroup: { count, lastMessageId, ...(kind === 'voice' ? { kind } : {}) },
     };
     projected.push(prior?.text === text && sameWorkspaceMessageExceptText(prior, header) ? prior : header, ...members);
     index = end;
@@ -51,8 +54,18 @@ export function projectTranscriptToolGroups(messages: WorkspaceMessage[], previo
   return projected;
 }
 
-function groupable(message: WorkspaceMessage) {
-  return message.role === 'tool' && !message.toolGroup && !message.attachments?.length && !message.approval && !message.recovery;
+function groupKind(message: WorkspaceMessage): 'tool' | 'voice' | undefined {
+  if (message.role === 'tool' && !message.toolGroup && !message.attachments?.length && !message.approval && !message.recovery) return 'tool';
+  return foldsIntoVoiceTranscript(message) ? 'voice' : undefined;
+}
+
+function toolGroupText(members: WorkspaceMessage[]) {
+  const count = members.length;
+  const notices = members.filter(m => m.internalEvent !== undefined).length;
+  const unit = notices === count ? 'update' : notices ? 'item' : 'call';
+  const running = members.filter(m => m.state === 'streaming').length;
+  const failed = members.filter(m => m.state === 'error').length;
+  return [activityLabel(members), `${count} ${unit}${count === 1 ? '' : 's'}`, running ? `${running} running` : '', failed ? `${failed} failed` : ''].filter(Boolean).join(' · ');
 }
 /** Labels describe only recognizable call operations, never arbitrary payload text.
  * Mixed batches deliberately stay generic; a hidden run boundary is not an activity.

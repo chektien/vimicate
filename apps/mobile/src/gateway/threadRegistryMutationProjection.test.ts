@@ -38,6 +38,15 @@ describe('immediate thread-registry mutation projection', () => {
     expect(result.selectedKey).toBe('fresh');
   });
 
+  it('does not resurrect a thread hidden because OpenClaw archived its session', () => {
+    const result = immediateThreadRegistryMutationProjection(
+      [root], acceptedRegistry,
+      registry([active('child-id', 'child', 'draft', 0), active('fresh-id', 'fresh', 'video', 1)]),
+      'root', 'fresh', new Set(['child']),
+    );
+    expect(result.projects.map((project) => project.sessionKey)).toEqual(['root', 'fresh']);
+  });
+
   it('removes a closed thread and selects its root from the accepted tombstone response', () => {
     const removed = { ...active('child-id', 'child', 'draft', 0), state: 'removed', removedAtSeconds: 20 };
     const result = immediateThreadRegistryMutationProjection([root, child], acceptedRegistry, registry([removed]), 'child', 'root');
@@ -53,7 +62,7 @@ it('keeps inherited legacy activity untrusted through an actual registry mutatio
   const accept = useGatewayThreadRegistryMutation({
     projectsRef, registrySnapshot: { current: acceptedRegistry }, selectedRef: { current: 'child' }, selectedProjectIDRef: { current: 'child-id' },
     activityLedger: { current: ledger }, attentionLedger: { current: new WorkspaceAttentionLedger() }, starOverrides: { current: {} }, runRegistry: { current: new SessionRunRegistry() },
-    setProjects: vi.fn(), setProjectsReady: vi.fn(), setSelectedKey: vi.fn(), resetHistory: vi.fn(), publishSelectedRun: vi.fn(),
+    setProjects: vi.fn(), setProjectsReady: vi.fn(), setSelectedKey: vi.fn(), resetHistory: vi.fn(), publishSelectedRun: vi.fn(), nativeArchive: { archivedKeys: () => new Set<string>() },
   });
   accept(registry([active('child-id', 'child', 'draft', 0)]), 'child');
   expect(projectsRef.current.find(row => row.sessionKey === 'child')?.updatedAt).toBe(900);

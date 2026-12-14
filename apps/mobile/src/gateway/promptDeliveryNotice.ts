@@ -3,6 +3,7 @@
  * machine-row fold hides technical details, not the recovery guidance. */
 export const disconnectedSendNotice = 'Message not sent. Your draft is kept and is not queued. Pair or reconnect, then send when connected.';
 export const activeCommandBlockedNotice = 'Command not sent. Your draft is kept. Wait for this task to finish, or send ordinary text to update it. Use :interrupt <prompt> only if you want to stop it and start a new turn.';
+export const archivedThreadSendNotice = 'Message not sent. Your draft is kept. This thread is archived in OpenClaw. Restore it there to continue.';
 export const busyConversationNotice = 'This conversation is busy. Your draft is kept. Try again when the current task finishes.';
 
 // A Live Voice consult run the Vimicate route guard did not admit: the run id

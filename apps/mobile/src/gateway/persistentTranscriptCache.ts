@@ -11,7 +11,7 @@ import { validatedAbsorbedLiveIdentity } from './transcriptIdentityWall';
 import { inactiveMessageRecovery } from './messageRecovery';
 import { reconcileClaudeNativeLive } from './claudeNativeLiveConvergence';
 import { validatedMessageToolSend } from '../workspace/messageToolProgress';
-import { transcriptInternalEvent, transcriptInputAcceptedAt, transcriptInputReceiptRunId, transcriptSteerTargetRunId, transcriptCliProvenance, transcriptDeliveryProvenance, transcriptDisplayPosition, transcriptSessionIdentity, validatedRunFailureKind } from '../workspace/transcriptMetadata';
+import { transcriptInternalEvent, transcriptInputAcceptedAt, transcriptInputReceiptRunId, transcriptSteerTargetRunId, transcriptCliProvenance, transcriptDeliveryProvenance, transcriptDisplayPosition, transcriptSessionIdentity, transcriptVoiceAttribution, validatedRunFailureKind } from '../workspace/transcriptMetadata';
 import { CACHED_NOTICE_PREFIX, isCachedTranscriptNotice, legacyTranscriptNoticePreview } from './cachedTranscriptNotice';
 import { remoteQueuedInputScope } from './remoteQueuedInputScope';
 import { withRunStillActive } from './historyRunCompletion';
@@ -96,6 +96,7 @@ function cacheSafeMessage(message: WorkspaceMessage, textLimit: number): Workspa
     ...(runFailure ? { runFailure } : {}),
     ...(message.role === 'run' && message.runAborted === true ? { runAborted: true as const } : {}),
     ...(message.role !== 'run' && message.runStillActive === true ? { runStillActive: true as const } : {}),
+    ...transcriptVoiceAttribution(message),
     ...(inputQueueState ? { inputQueueState } : {}),
     ...(inputQueueState && message.inputPendingId ? { inputPendingId: message.inputPendingId } : {}),
     ...(message.timestamp ? { timestamp: message.timestamp } : {}),
@@ -153,6 +154,7 @@ function parsedMessage(value: unknown): WorkspaceMessage[] {
     ...(runFailure ? { runFailure } : {}),
     ...(value.role === 'run' && value.runAborted === true ? { runAborted: true as const } : {}),
     ...(value.role !== 'run' && value.runStillActive === true ? { runStillActive: true as const } : {}),
+    ...transcriptVoiceAttribution(value),
     ...(typeof value.timestamp === 'string' ? { timestamp: value.timestamp } : {}),
     ...(state ? { state } : {}),
     ...(typeof value.runId === 'string' ? { runId: value.runId } : {}),

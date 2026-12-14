@@ -3,13 +3,14 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
+import { archivedThreadSendNotice } from './promptDeliveryNotice';
 const probe = vi.hoisted(() => ({
   listeners: new Set<(state: string) => void>(),
   client: null as null | { status: string; connectionRevision: number; onEvent: (event: unknown) => void; onStatus: (status: string) => void },
   loadSessions: null as null | ReturnType<typeof import('./useGatewaySessionRefresh').useGatewaySessionRefresh>['loadSessions'],
   projectsPublished: vi.fn(), projectsRef: null as null | { current: unknown },
   census: vi.fn<(refreshDetails?: boolean) => Promise<Record<string, unknown>>>(), registry: vi.fn<() => Promise<Record<string, unknown>>>(),
-  truth: vi.fn<(key: string) => Promise<Record<string, unknown>>>(), patches: vi.fn(), patchGate: null as null | Promise<void>, history: vi.fn<(key: string) => Promise<Record<string, unknown>>>(), rows: [] as Record<string, unknown>[], revisions: {} as Record<string, number>, requests: [] as string[], healthFails: false, questionScope: false,
+  truth: vi.fn<(key: string) => Promise<Record<string, unknown>>>(), describe: vi.fn<(key: string) => Promise<Record<string, unknown>>>(), patches: vi.fn(), patchGate: null as null | Promise<void>, history: vi.fn<(key: string) => Promise<Record<string, unknown>>>(), rows: [] as Record<string, unknown>[], revisions: {} as Record<string, number>, requests: [] as string[], healthFails: false, questionScope: false,
 }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: (_: string, listener: (state: string) => void) => {
   probe.listeners.add(listener); return { remove: () => probe.listeners.delete(listener) };
@@ -31,7 +32,7 @@ vi.mock('./OpenClawClient', () => ({ OpenClawClient: class {
   disconnect() { this.connectionRevision++; this.status = 'idle'; this.onStatus('idle'); }
   hasOperatorScope(scope: string) { return probe.questionScope && scope === 'operator.questions'; }
   listSessions(refreshDetails = false) { return probe.census(refreshDetails); } readRegistry() { return probe.registry(); }
-  readSessionRunTruth(key: string) { return probe.truth(key); }
+  readSessionRunTruth(key: string) { return probe.truth(key); } describeSession(key: string) { return probe.describe(key); }
   async request(method: string, params: Record<string, unknown>) {
     probe.requests.push(method);
     if (method === 'health' && probe.healthFails) throw new Error('request timed out');
@@ -70,6 +71,7 @@ beforeEach(async () => {
   probe.rows = ['a', 'b'].map(key => ({ key, sessionId: key === 'a' ? '00000000-0000-4000-8000-000000000001' : '00000000-0000-4000-8000-000000000002', unread: false, hasActiveRun: false, lastActivityAt: 100 }));
   probe.census.mockReset().mockImplementation(async () => snapshot()); probe.registry.mockReset().mockImplementation(async () => registry());
   probe.truth.mockReset().mockImplementation(async key => ({ session: probe.rows.find(row => row.key === key) }));
+  probe.describe.mockReset().mockImplementation(async () => ({ session: null }));
   probe.revisions = {}; probe.requests = []; probe.healthFails = false; probe.questionScope = false; probe.patches.mockClear(); probe.patchGate = null; probe.history.mockReset().mockImplementation(async key => ({ sessionKey: key, sessionId: probe.rows.find(row => row.key === key)?.sessionId, messages: [{ id: `${key}-answer`, role: 'assistant', content: 'Ready' }] }));
   function Component() { gateway = useGatewayWorkspace({ restorePersisted: false }); return null; }
   root = createRoot(document.createElement('div'));
@@ -243,6 +245,59 @@ it('does not restore a queued mutation selection after the user switches away', 
   await act(async () => { void probe.loadSessions!(false, 'a'); gateway.selectProject('b'); await drain(); });
   await act(async () => { old.resolve(snapshot()); await drain(); });
   expect(probe.census).toHaveBeenCalledTimes(2); expect(gateway.selectedKey).toBe('b');
+});
+
+it('hides a registry thread OpenClaw archived after the first render, refuses sends to it, and shows it again once restored', async () => {
+  const archivedKey = 'agent:main:dashboard:archived-fixture'; const unlistedKey = 'agent:main:dashboard:unlisted-fixture';
+  const thread = (threadID: string, key: string, order: number) => ({ threadID, label: threadID, parentProjectID: 'a', state: 'active', order, currentBinding: { stableSessionKey: key } });
+  probe.registry.mockImplementation(async () => ({ ...registry(), threads: { json: JSON.stringify({ threads: [thread('Archived fixture', archivedKey, 1), thread('Unlisted fixture', unlistedKey, 2)] }) } }));
+  const archived = deferred<Record<string, unknown>>();
+  probe.describe.mockImplementation(key => key === archivedKey ? archived.promise : Promise.resolve({ session: null }));
+  const names = () => gateway.projects.map(project => project.name);
+  await act(async () => { await probe.loadSessions!(true); await drain(); });
+  // The first render never waits for the archive check.
+  expect(names()).toEqual(['a', 'Archived fixture', 'Unlisted fixture', 'b']);
+  await act(async () => { archived.resolve({ session: { key: archivedKey, archived: true, archivedAt: 1 } }); await drain(); });
+  expect(names()).toEqual(['a', 'Unlisted fixture', 'b']);
+  expect(probe.describe.mock.calls.map(([key]) => key).sort()).toEqual([archivedKey, unlistedKey].sort());
+  await act(async () => { await probe.loadSessions!(false); await drain(); });
+  expect(probe.describe).toHaveBeenCalledTimes(2);
+  // An explicit reload asks again, and the thread stays hidden while OpenClaw says archived.
+  await act(async () => { await probe.loadSessions!(true, '', true); await drain(); });
+  expect(probe.describe.mock.calls.filter(([key]) => key === archivedKey)).toHaveLength(2);
+  expect(names()).toEqual(['a', 'Unlisted fixture', 'b']);
+  const describes = probe.describe.mock.calls.length;
+
+  let sent!: boolean;
+  // A background delivery to an archived thread does not take over the selected thread's status line.
+  await act(async () => { sent = await gateway.submit('hello', [], archivedKey); await drain(); });
+  expect(sent).toBe(false);
+  expect(gateway.detail).not.toBe(archivedThreadSendNotice);
+  await act(async () => { gateway.selectProject(archivedKey); await drain(); });
+  await act(async () => { sent = await gateway.submit('   '); await drain(); });
+  expect(sent).toBe(false);
+  expect(gateway.detail).not.toBe(archivedThreadSendNotice);
+  await act(async () => { sent = await gateway.submit('hello'); await drain(); });
+  expect(sent).toBe(false);
+  expect(gateway.detail).toBe(archivedThreadSendNotice);
+  expect(probe.requests).not.toContain('chat.send');
+
+  probe.rows.push({ key: archivedKey, sessionId: '00000000-0000-4000-8000-000000000003', unread: false, hasActiveRun: false, lastActivityAt: 100 });
+  await act(async () => { await probe.loadSessions!(false); await drain(); });
+  expect(names()).toContain('Archived fixture');
+  expect(probe.describe).toHaveBeenCalledTimes(describes);
+});
+
+it('sends no queued archive check once the connection that started it is replaced', async () => {
+  const keys = Array.from({ length: 7 }, (_, index) => `agent:main:dashboard:unlisted-${index}`);
+  probe.registry.mockImplementation(async () => ({ ...registry(), threads: { json: JSON.stringify({ threads: keys.map((key, order) => ({ threadID: key, label: key, parentProjectID: 'a', state: 'active', order, currentBinding: { stableSessionKey: key } })) }) } }));
+  const gate = deferred<void>();
+  probe.describe.mockImplementation(async () => { await gate.promise; return { session: { archived: true } }; });
+  await act(async () => { await probe.loadSessions!(true); await drain(); });
+  expect(probe.describe).toHaveBeenCalledTimes(4);
+  await act(async () => { probe.client!.connectionRevision++; gate.resolve(); await drain(); });
+  expect(probe.describe).toHaveBeenCalledTimes(4);
+  expect(gateway.projects.filter(project => keys.includes(project.sessionKey))).toHaveLength(7);
 });
 
 it('continues the merged successor after a failed census and accepts later normal refreshes', async () => {

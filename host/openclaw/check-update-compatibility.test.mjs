@@ -182,20 +182,23 @@ test('the 12.3 to 12.10 stock and composed candidates pass and a one-byte varian
   const configPath = path.join(root, 'openclaw.json');
   await fs.writeFile(configPath, JSON.stringify(config));
   const cli = path.join(import.meta.dirname, 'check-update-compatibility.mjs');
-  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES } = await import('./talk-consult-runtime.mjs');
+  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute } = await import('./talk-consult-runtime.mjs');
   for (const { root: candidate, version } of candidateRoots.filter(Boolean)) {
     const { stdout } = await execFileAsync(process.execPath, [cli, configPath, '--tag', version, '--package', candidate]);
     assert.match(stdout, /candidate package boundary passed/u);
-    // Live Voice is admitted exactly on the six Talk owners, and only then can an update require it.
+    // Live Voice is admitted on the six Talk owners or, on 12.7 and 12.10, on the stock session route, and only then
+    // can an update require it.
     const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
-    const talk = owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => crypto.createHash('sha256').update(await fs.readFile(path.join(candidate, 'dist', name))).digest('hex') === hash))).every(Boolean);
+    const core = owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => crypto.createHash('sha256').update(await fs.readFile(path.join(candidate, 'dist', name))).digest('hex') === hash))).every(Boolean);
+    const stock = !core && await detectTalkConsultStockRoute(path.join(candidate, 'dist'), version);
+    const talk = core || stock, admittedAs = core ? 'core-session-route' : 'stock-session-route';
     // A release without a Talk route profile would be refused before the core route is read.
     const blocked = Object.hasOwn(TALK_CONSULT_RUNTIME_PROFILES, version) ? 'core-route-unverified' : 'no-talk-profile';
     assert.deepEqual((await checkUpdateCompatibility(config, version, { packageRoot: candidate })).liveVoice,
-      talk ? { admitted: true, reason: 'core-session-route' } : { admitted: false, reason: blocked });
-    assert.match(stdout, talk ? /Live Voice admitted: core-session-route/u : new RegExp(`Live Voice blocked: ${blocked}`, 'u'));
+      talk ? { admitted: true, reason: admittedAs } : { admitted: false, reason: blocked });
+    assert.match(stdout, talk ? new RegExp(`Live Voice admitted: ${admittedAs}`, 'u') : new RegExp(`Live Voice blocked: ${blocked}`, 'u'));
     const required = execFileAsync(process.execPath, [cli, configPath, '--tag', version, '--package', candidate, '--require-live-voice']);
-    if (talk) assert.match((await required).stdout, /Live Voice admitted/u);
+    if (talk) assert.match((await required).stdout, new RegExp(`Live Voice admitted: ${admittedAs}`, 'u'));
     else await assert.rejects(required, error => error.code === 1 && new RegExp(`does not admit Live Voice: ${blocked}`, 'u').test(error.stderr));
   }
   // Copy the pinned boundary only, then change one byte of the moved CLI history index.
@@ -522,13 +525,15 @@ test('on a real candidate only a configuration that loads the plugin is checked 
   const selected = path.join(root, 'current');
   await buildSqlitePlugin(selected);
   const cli = path.join(import.meta.dirname, 'check-update-compatibility.mjs');
-  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, loadTalkConsultRuntime } = await import('./talk-consult-runtime.mjs');
+  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute, loadTalkConsultRuntime } = await import('./talk-consult-runtime.mjs');
   const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
   for (const { root: candidate, version } of releaseRoots) {
     const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
     // The plugin's own Talk loader decides whether the closure is accepted. Its exports are stubbed, so nothing is imported.
     const loads = await loadTalkConsultRuntime(candidate, { requireFrom: () => new Proxy({}, { get: () => () => undefined }) }).then(() => true, () => false);
     const core = loads && owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => sha(await fs.readFile(path.join(candidate, 'dist', name)).catch(() => '')) === hash))).every(Boolean);
+    // 12.7 and 12.10 keep the stock session route in stock and composed trees.
+    const stock = loads && !core && await detectTalkConsultStockRoute(path.join(candidate, 'dist'), version);
     const run = async (config, ...flags) => {
       config = { plugins: config.plugins ?? {} };
       const configPath = path.join(root, 'openclaw.json');
@@ -561,15 +566,16 @@ test('on a real candidate only a configuration that loads the plugin is checked 
     const hook = loads && version === '2026.11.7' && !core;
     // A release without a Talk route profile is refused before its closure is read.
     const profiled = Object.hasOwn(TALK_CONSULT_RUNTIME_PROFILES, version);
-    const reason = !profiled ? 'no-talk-profile' : !loads ? 'talk-closure-unaccepted' : core ? 'core-session-route' : hook ? 'hook-grant-missing' : 'core-route-unverified';
-    assert.match(stdout, new RegExp(`Live Voice ${core ? 'admitted' : 'blocked'}: ${reason}\\)`, 'u'));
+    const reason = !profiled ? 'no-talk-profile' : !loads ? 'talk-closure-unaccepted' : core ? 'core-session-route' : stock ? 'stock-session-route'
+      : hook ? 'hook-grant-missing' : 'core-route-unverified';
+    assert.match(stdout, new RegExp(`Live Voice ${core || stock ? 'admitted' : 'blocked'}: ${reason}\\)`, 'u'));
     const granted = withPlugins(LOADING.plugins, { ...enabledEntry(root), hooks: { allowConversationAccess: true } });
     const { liveVoice } = await checkUpdateCompatibility({ plugins: { ...granted.plugins, load: { paths: [selected] } } }, version, { packageRoot: candidate });
-    assert.deepEqual({ ...liveVoice, detail: undefined }, { admitted: core || hook, reason: hook ? 'plugin-hook-route' : reason, detail: undefined });
+    assert.deepEqual({ ...liveVoice, detail: undefined }, { admitted: core || stock || hook, reason: hook ? 'plugin-hook-route' : reason, detail: undefined });
     if (!loads && profiled) assert.match(liveVoice.detail, /integrity mismatch/u);
-    t.diagnostic(`${version} ${path.basename(candidate)}: Talk loader ${loads ? 'accepts' : 'refuses'} the tree, core owners ${core ? 'match' : 'do not match'}, Live Voice ${reason}`);
+    t.diagnostic(`${version} ${path.basename(candidate)}: Talk loader ${loads ? 'accepts' : 'refuses'} the tree, core owners ${core ? 'match' : 'do not match'}, stock route ${stock ? 'kept' : 'absent'}, Live Voice ${reason}`);
     const required = run(LOADING, '--require-live-voice');
-    if (core) assert.match((await required).stdout, /Live Voice admitted: core-session-route/u);
+    if (core || stock) assert.match((await required).stdout, new RegExp(`Live Voice admitted: ${reason}`, 'u'));
     else await assert.rejects(required, error => error.code === 1 && /does not admit Live Voice/u.test(error.stderr));
   }
 });

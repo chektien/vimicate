@@ -4,12 +4,15 @@ const TALK = 'vimicate.talk.route.read';
 
 /**
  * What `vimicate.talk.route.read` reports for an embedded fixture thread. `loads` is whether the
- * plugin's own Talk loader accepts the tree, `admitted` whether every core-route owner matches,
- * `coreRouteRequired` the release's policy and `grant` the conversation-access hook grant.
+ * plugin's own Talk loader accepts the tree, `admitted` whether every core-route owner matches, `stock`
+ * whether the release's route owner keeps the stock session-route shape, `coreRouteRequired` the
+ * release's policy and `grant` the conversation-access hook grant.
  */
-export function expectedTalkRoute({ loads, admitted, coreRouteRequired, grant }) {
+export function expectedTalkRoute({ loads, admitted, stock, coreRouteRequired, grant }) {
   if (loads && admitted) return { label: 'exact Talk owners admit the native route without the conversation hook grant',
     route: true, delegation: { available: true }, enforcement: { active: true, reason: 'core-session-route' } };
+  if (loads && stock) return { label: 'the stock Talk session route admits the embedded thread without the conversation hook grant',
+    route: true, delegation: { available: true }, enforcement: { active: true, reason: 'stock-session-route' } };
   if (loads && coreRouteRequired) return { label: 'without the exact Talk owners the route is refused as core-route-unverified',
     route: true, delegation: { available: false, reason: 'core-route-unverified' }, enforcement: { active: false, reason: 'runtime-unavailable' } };
   // The plugin's own hook guard (2026.11.7). A Talk runtime that does not load resolves no route.
@@ -39,6 +42,22 @@ export async function checkTalkAdmission({ owner, other, sessionKey, expected })
   assert.equal(JSON.stringify(hidden).includes(native.sessionId), false);
   const absent = 'agent:main:talk-absent';
   assert.deepEqual(await read(other, absent), { sessionKey: absent, found: false });
+}
+
+/**
+ * On a stock session route an ACP-bound thread refuses the whole call. The seed binds `acpTalk` to an external ACP agent
+ * before the Gateway starts, and the plugin must report `acp-session` with enforcement inactive for it. The Gateway reads
+ * the binding itself, and the same thread's ordinary route (provider, model) is still reported.
+ */
+export async function checkAcpTalkRefusal({ owner, acpTalk }) {
+  const { sessionKey, sessionId } = acpTalk;
+  const native = (await owner.call('sessions.describe', { key: sessionKey })).session;
+  // The stock Gateway itself reads the binding and projects the thread onto the ACP runtime.
+  assert.deepEqual([native.sessionId, native.agentRuntime?.id], [sessionId, 'acpx']);
+  const read = await owner.call(TALK, { sessionKey });
+  assert.deepEqual([read.contract, read.found, read.sessionId], ['talk-consult-route-v2', true, sessionId]);
+  assert.deepEqual([read.delegation, read.enforcement], [{ available: false, reason: 'acp-session' }, { active: false, reason: 'acp-session' }]);
+  return { nativeRuntime: native.agentRuntime?.id ?? null, runtime: read.runtime ?? null, delegation: read.delegation, enforcement: read.enforcement };
 }
 
 export async function checkReadDrift({ admin, expected, until, output }) {

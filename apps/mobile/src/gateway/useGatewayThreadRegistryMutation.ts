@@ -1,15 +1,12 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
-import { saveValue } from '../storage/workspaceStore';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
 import { applyStarOverrides, type StarOverrides } from '../workspace/workspacePresentation';
 import { WorkspaceActivityLedger } from '../workspace/workspaceActivityLedger';
 import { WorkspaceAttentionLedger } from '../workspace/workspaceAttention';
 import { projectsWithRunPhases } from '../workspace/runProjectPresentation';
 import { SessionRunRegistry } from './sessionRunRegistry';
-import { SELECTED_SESSION_KEY } from './gatewayWorkspaceStorageKeys';
 import { immediateThreadRegistryMutationProjection } from './threadRegistryMutationProjection';
-import { serializedPersistedWorkspaceSelection } from './persistedWorkspaceSelection';
+import { persistWorkspaceSelection } from './workspaceSelectionPersistence';
 
 type Options = {
   projectsRef: MutableRefObject<WorkspaceProject[]>;
@@ -25,12 +22,13 @@ type Options = {
   setSelectedKey: Dispatch<SetStateAction<string>>;
   resetHistory: (project: WorkspaceProject | undefined, registry: Record<string, unknown> | null) => unknown;
   publishSelectedRun: (sessionKey?: string) => void;
+  nativeArchive: { archivedKeys(): ReadonlySet<string> };
 };
 
 export function useGatewayThreadRegistryMutation(options: Options) {
-  const { projectsRef, registrySnapshot, selectedRef, selectedProjectIDRef, activityLedger, attentionLedger, starOverrides, runRegistry, setProjects, setProjectsReady, setSelectedKey, resetHistory, publishSelectedRun } = options;
+  const { projectsRef, registrySnapshot, selectedRef, selectedProjectIDRef, activityLedger, attentionLedger, starOverrides, runRegistry, setProjects, setProjectsReady, setSelectedKey, resetHistory, publishSelectedRun, nativeArchive } = options;
   return useCallback((payload: Record<string, unknown>, preferredKey: string) => {
-    const accepted = immediateThreadRegistryMutationProjection(projectsRef.current, registrySnapshot.current, payload, selectedRef.current, preferredKey);
+    const accepted = immediateThreadRegistryMutationProjection(projectsRef.current, registrySnapshot.current, payload, selectedRef.current, preferredKey, nativeArchive.archivedKeys());
     registrySnapshot.current = accepted.registrySnapshot;
     const withAttention = accepted.projects.map((project) => attentionLedger.current.isUnread(project.sessionKey) ? { ...project, unread: true } : project);
     const next = projectsWithRunPhases(activityLedger.current.reconcile(applyStarOverrides(withAttention, starOverrides.current), 'presentation'), runRegistry.current);
@@ -38,9 +36,6 @@ export function useGatewayThreadRegistryMutation(options: Options) {
     projectsRef.current = next; setProjects(next); setProjectsReady(true);
     resetHistory(selectedProject, accepted.registrySnapshot);
     selectedRef.current = accepted.selectedKey; selectedProjectIDRef.current = selectedProject?.id ?? ''; setSelectedKey(accepted.selectedKey); publishSelectedRun(accepted.selectedKey);
-    launchGuardedBackgroundTask(() => saveValue(
-      SELECTED_SESSION_KEY,
-      serializedPersistedWorkspaceSelection(accepted.selectedKey, selectedProjectIDRef.current),
-    ));
-  }, [activityLedger, attentionLedger, projectsRef, publishSelectedRun, registrySnapshot, resetHistory, runRegistry, selectedProjectIDRef, selectedRef, setProjects, setProjectsReady, setSelectedKey, starOverrides]);
+    persistWorkspaceSelection(accepted.selectedKey, selectedProjectIDRef.current);
+  }, [activityLedger, attentionLedger, nativeArchive, projectsRef, publishSelectedRun, registrySnapshot, resetHistory, runRegistry, selectedProjectIDRef, selectedRef, setProjects, setProjectsReady, setSelectedKey, starOverrides]);
 }

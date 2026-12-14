@@ -156,7 +156,8 @@ describe('workspace fire-and-forget ownership architecture', () => {
     expect(persistedStartup).toContain('parsedPersistedWorkspaceSelection(restoredSelection)');
     expect(persistedStartup).toContain('selectedProjectIDRef.current = selection.projectID');
     expect(source('src/gateway/useGatewaySessionRefresh.ts')).toContain('persistWorkspaceSelection(key, selectedProjectIDRef.current)');
-    expect(workspace).toContain('serializedPersistedWorkspaceSelection(sessionKey, projectID)');
+    expect(workspace).toContain("import { persistWorkspaceSelection } from './workspaceSelectionPersistence';");
+    expect(source('src/gateway/workspaceSelectionPersistence.ts')).toContain('serializedPersistedWorkspaceSelection(sessionKey, projectID)');
   });
 
   it('does not retire the saved Gateway when the client-scoped lifecycle subscription cleans up', () => {

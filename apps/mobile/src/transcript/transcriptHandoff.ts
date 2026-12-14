@@ -16,7 +16,7 @@ export function composeTranscriptHandoff(message: WorkspaceMessage, lineInMessag
   }
   const { body, caretInBody } = placeEdit(lines, safeLine, column, variant);
   const shape = classifyShape(message.text);
-  const preamble = preambleFor(shape, message.role);
+  const preamble = preambleFor(shape, message);
   const prefix = `${preamble}\n\n`;
   return { text: prefix + body, caretOffset: prefix.length + caretInBody, shape };
 }
@@ -101,11 +101,12 @@ function classifyShape(text: string) {
   return 'generic';
 }
 
-function preambleFor(shape: string, role: WorkspaceMessage['role']) {
+function preambleFor(shape: string, { role, toolGroup }: Pick<WorkspaceMessage, 'role' | 'toolGroup'>) {
   if (shape === 'code') return 'Below is the code with my edits applied. Apply this change.';
   if (shape === 'email') return 'Below is the email draft with my edits applied. Update it and return the revised draft.';
   if (shape === 'checklist') return 'Below is the checklist with my edits applied. Update it accordingly.';
   if (shape === 'document') return 'Below is the document with my edits applied. Update it and return the revised version.';
   if (shape === 'status') return 'Below is the status update with my edits applied. Apply these changes and regenerate it.';
-  return role === 'tool' ? 'I have edited the tool output below. Process this change accordingly.' : 'I have edited the response below. Process this change accordingly.';
+  const subject = toolGroup?.kind === 'voice' ? 'voice transcript' : role === 'tool' ? 'tool output' : 'response';
+  return `I have edited the ${subject} below. Process this change accordingly.`;
 }

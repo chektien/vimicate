@@ -48,7 +48,8 @@ the source checkout.
 | `session-billing.mjs` | Reads session billing state and optional Antigravity CLI (`agy`) quota |
 | `history-proof.mjs` | Answers a per-session history completeness proof, so the app can skip a read whose result cannot have changed |
 | `acp-file-link-proxy.mjs` | Optional ACP stdio proxy that rewrites `file:` Markdown citations to local paths |
-| `talk-consult-route.mjs` | Keeps Live Voice consult work on the thread's own model, or refuses it, and stands down on a core that owns the route |
+| `talk-consult-route.mjs` | Keeps Live Voice consult work on the thread's own model, or refuses it, and stands down on a core or stock session route |
+| `test-support/stock-talk-route-probe` | Runs one OpenClaw package's own Talk consult code in a sandbox, to check where a spoken request would run before a release is listed for the stock session route |
 
 OpenClaw owns session generations, SQLite transcripts, resets and the run
 lifecycle. The plugin does not keep a second transcript or use a JSONL fallback.
@@ -186,11 +187,12 @@ candidate's boundary was not checked and never reports a boundary pass, and
 `--require-live-voice` and `--require-history` fail.
 
 With `--package`, the checker also reports whether the selected build will admit
-Live Voice on that candidate (`Live Voice admitted: core-session-route` or
-`Live Voice blocked: <reason>`). Add `--require-live-voice` when the
-installation is meant to carry Live Voice. The check then fails unless the
-candidate's Talk route closure is accepted and, on 2026.11.11 and every later
-supported release, every core-route owner matches. 2026.11.7 has no mandatory
+Live Voice on that candidate (`Live Voice admitted: core-session-route`,
+`Live Voice admitted: stock-session-route` or `Live Voice blocked: <reason>`).
+Add `--require-live-voice` when the installation is meant to carry Live Voice.
+The check then fails unless the candidate's Talk route closure is accepted and,
+on 2026.11.11 and every later supported release, every core-route owner matches
+or the release keeps the [stock session route](#stock-session-route). 2026.11.7 has no mandatory
 core route. Its legacy closure is checked with the plugin's own static-import scan, still
 without importing anything. Exact core owners report `core-session-route`.
 Other accepted bytes report `plugin-hook-route` only with the hook grant below
@@ -199,10 +201,10 @@ and `hook-grant-missing` without it. The stock npm 2026.11.7 tree reports
 entry hashes match, but its digest differs from the pin, which was taken from an
 installed 2026.11.7.
 
-On 2026.11.11 and later, every stock package reports
-`Live Voice blocked: core-route-unverified`, including the setup guide's
-2026.12.10 and 2026.12.7. Only a Gateway with changes to OpenClaw's Talk route,
-which this repository does not include, has matching core-route owners. See
+Stock 2026.11.11 to 2026.12.6 report `Live Voice blocked: core-route-unverified`.
+Stock 2026.12.7 and 2026.12.10, the setup guide's releases, report
+`Live Voice admitted: stock-session-route`. See
+[stock session route](#stock-session-route) and
 [core-route compositions](#core-route-compositions).
 
 When Vimicate documents support for another release, evaluate it in a new host
@@ -247,6 +249,66 @@ runtime loaded, and the thread's model selection not locked (OpenClaw skips
 model hooks for locked threads). The guard reads OpenClaw's own session
 runtime projection, pinned by version, entry hashes and import-closure digest
 in `talk-consult-runtime.mjs`.
+
+### Stock session route
+
+Since openclaw/openclaw#199379, whose merge is an ancestor of the v2026.12.7
+tag, stock OpenClaw runs a Talk consult as a typed turn of the bound session.
+The Gateway calls its agent command inside that session's turn with
+`allowModelOverride: false`, so the consult uses the thread's provider, model,
+runtime, pinned auth profile and fallback chain. On 13 December 2026 the
+shipped consult code of the registry-verified stock npm 2026.12.7 and
+2026.12.10 packages was run in a sandbox against stand-in providers, through
+both the session runtime and the host consult runner. The default, pinned
+embedded, auth-pinned, Claude CLI and Codex-runtime threads each ran on their
+own route, and nothing fell back to the agent default. The Codex case checked
+runtime selection only, with no Codex app-server loaded. The probe does not
+cover ACP-bound threads, because the plugin refuses Live Voice on them.
+
+`TALK_CONSULT_STOCK_ROUTE_PROFILES` lists the releases checked that way with
+their Talk route owner. The plugin recognises a stock session route only on a
+listed release, and only while that owner keeps the audited shape
+(`talkConsultStockRouteShape`), never by version alone. The shape needs one
+session runtime that reads the agent, session key and session id from its
+prepared target and never rebinds them. It makes one `withSessionTurn` call for
+those three, and inside that call's callback, and nowhere else, it calls the
+agent command once with the same three, `allowModelOverride: false` and no
+provider, model, runtime or auth profile of its own. The call's options must
+be plain unique keys, with no spread and no quoted or computed key. The agent
+command must come from the `agent-command` chunk and the turn from the
+session-controller admission chunk. One host consult runner must hand that
+runtime to the consult and run nothing else itself. It is a structural check,
+not a digest, so the maintainer's Talk changes to the same owner keep it too.
+Exact core-route owners still take precedence.
+
+The shape check is a tripwire for a regressed or reshaped owner, not a proof.
+It reads only the owner file, so it says nothing about the `agent-command` chunk
+that honours `allowModelOverride` or the realtime harness that calls the
+runtime, and it is not designed to resist a deliberate edit of the owner. On
+an unmodified npm tree those files are the bytes the behavioural probe ran.
+
+The check is bounded in time. It takes about 2 ms on a real owner. A runtime or
+runner region over 32 KB is refused before any pattern scans it, a destructuring
+binding list over 1 KB is refused rather than read, and every remaining scan
+is linear. So a large crafted owner, up to the 8 MiB file limit, is refused or
+read within about 20 ms and cannot stall the plugin's load.
+
+On a stock session route the hook returns no override for consult runs, and
+`route.read` reports `enforcement: { active: true, reason: "stock-session-route" }`
+for embedded, CLI and harness threads, including those with a pinned auth
+profile. For the remaining threads the read reports enforcement inactive and
+the delegation reason, and the app refuses the whole call. An ACP-bound thread reports `acp-session`, a locked one
+`model-selection-locked` and an unresolved one `unresolved`.
+
+The isolated Gateway's `stock-talk` control seeds a thread bound to an ACP
+agent, stored as OpenClaw stores the binding, and checks that the stock
+Gateway itself projects it onto the ACP runtime and that `route.read` reports
+`acp-session` with enforcement inactive. The refusal is a check the app makes
+once, before a call starts. To list another
+release, run the behavioural probe in `test-support/stock-talk-route-probe` on
+its stock package (see the README there), add the release and its route owner
+to the profile, and run the route, update and isolated Gateway tests on its
+stock tree.
 
 ### Core-route compositions
 
@@ -342,8 +404,8 @@ each with and without the Talk changes. The 12.7 Talk route profile (1,977
 paths) keeps the four entries equal to 12.6 apart from chunk names and accepts
 stock, core and core plus Talk. As on 12.6, only core plus Talk carries all six
 core-route owners. Stock and core only report
-`Live Voice blocked: core-route-unverified`, and `--require-live-voice` fails
-on them. Plugin schema 22 adds the 12.7 files.
+`Live Voice admitted: stock-session-route` (before the stock session route was
+recognised they reported `core-route-unverified`). Plugin schema 22 adds the 12.7 files.
 Plugin schema 23 adds `acp-identity.mjs`, the read-only `vimicate.acp.identity`
 method that names a spawned ACP child's harness model from its ACP metadata and
 the acpx run record bound to its current backend session. It is a stopgap for
@@ -360,9 +422,13 @@ stream and kept only in memory for runs in progress.
 2026.12.10 (4,283 paths, Talk 2,011) maps the 12.7 roots the same way, with its
 review in `runtime-closure-december10.mjs`. The host read closure and the Talk
 route profile each accept stock, core and core plus Talk. Live Voice again needs
-all six core-route owners, which only core plus Talk carries. A fresh stock
-`openclaw@2026.12.10` install passes `--require-history` and reports
-`Live Voice blocked: core-route-unverified`. Plugin schema 25 adds it.
+all six core-route owners for `core-session-route`, which only core plus Talk
+carries. A fresh stock `openclaw@2026.12.10` install passes `--require-history`
+and `--require-live-voice` and reports `Live Voice admitted: stock-session-route`.
+Core only keeps the stock Talk owner, so it reports the same. On 13 December
+2026 the behavioural probe ran on the 12.10 core-only tree with the same
+result as stock, so the plugin's stock policy is the right one there. The same
+conclusion for 12.7 core only rests on reading its code. Plugin schema 25 adds it.
 
 `run-composed-check.mjs` is the final composed step of a release. It clones the
 stock, core and core plus Talk trees into an empty scratch directory, runs
@@ -377,9 +443,11 @@ the maintainer's patched builds and are not included here. Run it in a clean
 environment under a memory and time watchdog, and allow about 90 minutes.
 
 ```sh
-env -i HOME=<scratch>/home TMPDIR=<scratch>/tmp PATH=/opt/homebrew/bin:/usr/bin:/bin \
-  <watchdog> -- node host/openclaw/run-composed-check.mjs --apply --stock <stock> --core <core> \
-  --core-talk <core-talk> --core-audit <audit.json> --talk-patch <talk.json> --scratch <empty dir>
+env -i HOME=/absolute/path/to/scratch/home TMPDIR=/absolute/path/to/scratch/tmp PATH=/opt/homebrew/bin:/usr/bin:/bin \
+  /absolute/path/to/watchdog -- node host/openclaw/run-composed-check.mjs --apply \
+  --stock /absolute/path/to/stock --core /absolute/path/to/core \
+  --core-talk /absolute/path/to/core-talk --core-audit /absolute/path/to/audit.json \
+  --talk-patch /absolute/path/to/talk.json --scratch /absolute/path/to/empty-directory
 ```
 
 ### Hook grant
@@ -396,8 +464,8 @@ its fragment. For an existing host, merge it into the plugin's entry yourself.
 Without it on 2026.11.7 the hook does not run, consult work keeps OpenClaw's
 default route, and the route read reports `hook-grant-missing`. The app then
 refuses to start a call. From 2026.11.11 onwards the route guard ignores the
-grant, and Live Voice depends on the core route instead. Leave the grant from
-the setup fragment in place.
+grant, and Live Voice depends on the core route or the stock session route
+instead. Leave the grant from the setup fragment in place.
 
 ## Remote project folders
 
@@ -419,6 +487,10 @@ SSH aliases with batch authentication and verified host keys. Clients cannot
 supply arbitrary hosts or filesystem roots. Each project accepts one to sixteen
 uniquely named roots. The first root is primary for repository-relative links.
 Qualified links use paths such as `repo@work-mac/docs/guide.md`.
+
+When every `repo` root of a project is on a host other than `gateway`, the app
+names that machine in each prompt's project context and in a new thread's first
+message, so an agent does not treat the missing local path as absence.
 
 Files initially lists host-labelled folders without contacting their hosts.
 Opening one sends the packaged read-only helper over SSH stdin. No remote agent,

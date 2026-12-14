@@ -19,12 +19,14 @@ or a supported production deployment.
   need your own Apple development signing and a reachable, authenticated host.
 - Contributor builds have OTA updates disabled. Native changes require a new
   app build even when using your own OTA configuration.
-- Live Voice is included in the source but does not start on stock OpenClaw.
-  The plugin cannot confirm that voice work stays on the thread's model, so the
-  app refuses to start a call. The compatibility checker reports
-  `Live Voice blocked: core-route-unverified` on stock 2026.12.10 and 2026.12.7.
-  A call needs changes to OpenClaw's Talk route that are not part of this
-  repository. The app is built for a GPT-Live realtime voice model on the Gateway. The
+- Live Voice can start on stock OpenClaw 2026.12.10 and 2026.12.7. Spoken
+  requests run on the thread's own model. The app refuses a call in a thread
+  bound to an external ACP agent, in a thread whose model selection is locked
+  and in a thread whose model the plugin cannot confirm. That check runs once,
+  when a call starts. The routing was checked by running
+  OpenClaw's own Talk code against stand-in providers. A complete call against
+  a stock Gateway has not yet been checked on a device.
+  The app is built for a GPT-Live realtime voice model on the Gateway. The
   maintainer's model, `gpt-live-1.1-codex`, needs a ChatGPT sign-in in OpenClaw.
   iOS may still ask for microphone access when you first try a call, but the
   microphone opens only after the Gateway starts one. See
@@ -39,8 +41,17 @@ OpenClaw only.
 
 Some behavior seen on the maintainer's devices depends on those patches.
 
-- **Live Voice admission.** Calls start only on the patched Talk route. Stock
-  OpenClaw refuses them as described above.
+- **Live Voice in ACP threads.** The patched Gateway refuses a spoken request
+  in a thread bound to an ACP agent by itself, so a call there can still be
+  used for conversation. With stock OpenClaw the app refuses the whole call in
+  such a thread.
+- **Starter files from a spoken request.** With stock OpenClaw, the first
+  spoken request in an agent workspace that OpenClaw has not set up yet creates
+  OpenClaw's starter files there (`AGENTS.md`, `BOOTSTRAP.md`, `SOUL.md`,
+  `IDENTITY.md` and `USER.md`), as its normal workspace setup does. The patched
+  Gateway leaves that to the next typed message. Setting OpenClaw's
+  `agents.defaults.skipBootstrap` to `true` stops it creating those files, for
+  typed messages as well.
 - **Long Antigravity turns.** A long silent ACP turn, such as a command the
   agent leaves running in the background for several minutes, can be stopped
   by OpenClaw's reply watchdog on stock. The patched Gateway keeps those turns

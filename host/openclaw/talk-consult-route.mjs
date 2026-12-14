@@ -64,10 +64,18 @@ import { visibleSession } from './session-billing.mjs';
  * `core-session-route`. A load failure still blocks: the core is then unknown.
  *
  * A release whose profile sets `coreRouteRequired` (2026.11.11) admits Live Voice
- * only on its exact core-route owners. On stock or mixed owners every consult gets
- * the reserved route, the read reports delegation `core-route-unverified` and
- * enforcement `runtime-unavailable`, and `hooks.allowConversationAccess` is neither
- * needed nor honoured: the hook path above was audited on 11.7 only.
+ * only on its exact core-route owners or, from 2026.12.7, on a stock session route.
+ * Otherwise every consult gets the reserved route, the read reports delegation
+ * `core-route-unverified` and enforcement `runtime-unavailable`, and
+ * `hooks.allowConversationAccess` is neither needed nor honoured. The hook path above
+ * was audited on 11.7 only.
+ *
+ * A stock session route (`TALK_CONSULT_STOCK_ROUTE_PROFILES`, a listed version whose
+ * route owner keeps the shape of openclaw#199379) already runs the consult as the
+ * thread's own turn, with its auth profile and fallbacks, so the guard never overrides
+ * there either. For an ACP-bound, model-selection-locked or unresolved thread on a
+ * stock route, the read reports enforcement inactive with the delegation reason, and
+ * the app refuses the whole call. An ACP-bound thread reports `acp-session`.
  */
 export const TALK_ROUTE_METHOD = 'vimicate.talk.route.read';
 export const TALK_ROUTE_CONTRACT = 'talk-consult-route-v2';
@@ -111,9 +119,17 @@ export function talkConsultCoreRoute(selection, entry) {
   }
   const route = { provider: selection.provider, model: selection.model, runtime: selection.runtime };
   if (entry?.modelSelectionLocked === true) return { ...route, delegation: { available: false, reason: 'model-selection-locked' } };
-  // The core refuses ACP threads: an ACP turn cannot carry the Talk caller's tool ceiling.
+  // The core does not run a Talk consult on an ACP-bound thread.
   if (selection.acp === true) return { ...route, delegation: { available: false, reason: 'runtime-unsupported' } };
   return { ...route, delegation: { available: true } };
+}
+
+/** Route policy of a stock session route (see `talkConsultRoute` and the header). */
+export function talkConsultStockRoute(selection, entry) {
+  const route = talkConsultCoreRoute(selection, entry);
+  // On a stock session route the plugin reports an ACP-bound thread as `acp-session`, and the app refuses the call.
+  return selection?.acp === true && route.delegation.reason === 'runtime-unsupported'
+    ? { ...route, delegation: { available: false, reason: 'acp-session' } } : route;
 }
 
 /** The reserved route every non-admitted consult resolves to. */
@@ -142,10 +158,12 @@ export function registerTalkConsultRoute(api, { packageRoot, loadRuntime = () =>
   let runtime;
   let runtimeFailure;
   let coreSessionRoute = false;
+  let stockSessionRoute = false;
   let coreRouteRequired = false;
   const runtimeReady = () => (runtime ??= loadRuntime().then(loaded => {
     runtimeFailure = undefined;
     coreSessionRoute = loaded?.coreSessionRoute === true;
+    stockSessionRoute = loaded?.stockSessionRoute === true;
     coreRouteRequired = loaded?.coreRouteRequired === true;
     return loaded;
   }, error => {
@@ -168,6 +186,9 @@ export function registerTalkConsultRoute(api, { packageRoot, loadRuntime = () =>
       const cfg = api.runtime.config.current();
       // A child inheriting its parent's model reads the parent entry, as sessions.describe does.
       const readEntry = key => api.runtime.agent.session.getSessionEntryAsync({ agentId: ROUTE.exec(key)?.[1] ?? agentId, sessionKey: key });
+      if (loaded.coreSessionRoute !== true && loaded.stockSessionRoute === true) {
+        return { ...talkConsultStockRoute(await loaded.resolveSessionRoute({ cfg, agentId, sessionKey, entry, readEntry }), entry), entry };
+      }
       if (loaded.coreRouteRequired === true && loaded.coreSessionRoute !== true) {
         const selection = await loaded.resolveSessionRoute({ cfg, agentId, sessionKey, entry, readEntry });
         const route = talkConsultRoute(selection, entry);
@@ -184,9 +205,9 @@ export function registerTalkConsultRoute(api, { packageRoot, loadRuntime = () =>
   async function onModelResolve(_event, ctx) {
     try {
       if (!isTalkConsultRun(ctx?.runId)) return undefined;
-      // A core that owns the route runs the thread's own turn; overriding would drop its fallbacks.
+      // A core or stock session route runs the thread's own turn; overriding would drop its fallbacks.
       const loaded = await runtimeReady();
-      if (loaded?.coreSessionRoute === true) return undefined;
+      if (loaded?.coreSessionRoute === true || loaded?.stockSessionRoute === true) return undefined;
       // This release's hook path is unaudited: refuse before reading the thread.
       if (loaded?.coreRouteRequired === true) return blockedTalkConsultOverride('core-route-unverified');
       return talkConsultModelOverride(await resolveRoute(ctx));
@@ -206,8 +227,14 @@ export function registerTalkConsultRoute(api, { packageRoot, loadRuntime = () =>
   // Load the pinned runtime before the first consult needs it.
   api.registerService?.({ id: 'vimicate-talk-consult-route', start: () => runtimeReady().catch(warn), stop() {} });
 
-  function enforcement(entry) {
+  function enforcement(route) {
+    const entry = route?.entry;
     if (runtimeFailure === undefined && coreSessionRoute) return { active: true, reason: 'core-session-route' };
+    // On a stock route the app refuses the whole call for a non-admitted thread, not just its consults.
+    if (runtimeFailure === undefined && stockSessionRoute) {
+      return route?.delegation?.available === true ? { active: true, reason: 'stock-session-route' }
+        : { active: false, reason: route?.delegation?.reason ?? 'unresolved' };
+    }
     // Stock or mixed owners on a release that needs its core route: the plugin cannot verify it.
     if (runtimeFailure === undefined && coreRouteRequired) return { active: false, reason: 'runtime-unavailable' };
     if (!hookRegistered) return { active: false, reason: 'hook-not-registered' };
@@ -235,7 +262,7 @@ export function registerTalkConsultRoute(api, { packageRoot, loadRuntime = () =>
       const route = await resolveRoute({ agentId: ROUTE.exec(sessionKey)[1], sessionKey, sessionId: session.sessionId });
       respond(true, { sessionKey, found: true, sessionId: session.sessionId, contract: TALK_ROUTE_CONTRACT,
         ...(route.provider ? { provider: route.provider, model: route.model, runtime: route.runtime } : {}),
-        delegation: route.delegation, enforcement: enforcement(route.entry) }, undefined);
+        delegation: route.delegation, enforcement: enforcement(route) }, undefined);
     } catch (error) {
       respond(false, undefined, { code: 'UNAVAILABLE', message: error instanceof Error ? error.message : 'Talk route unavailable.' });
     }

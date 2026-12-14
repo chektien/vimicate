@@ -37,7 +37,7 @@ test('a started, isolated, composed Gateway serves every Vimicate read through i
   try { report = await runIsolatedGateway({ stock, composed, audit, plugin, variant, log: line => t.diagnostic(line) }); }
   catch (error) { if (error.report) await write(error.report); throw error; }
   await write(report);
-  assert.equal(Object.keys(report.checks).length, variant === 'restart' ? 4 : variant !== 'full' ? 3 : { '2026.12.10': 24, '2026.12.7': 25, '2026.12.6': 24, '2026.12.5': 25, '2026.12.4': 24, '2026.12.3': 24, '2026.11.11': 23, '2026.11.7': 22 }[report.version] ?? 20);
+  assert.equal(Object.keys(report.checks).length, variant === 'restart' ? 4 : variant !== 'full' ? (variant.endsWith('-talk') && report.notes.talk?.stock && report.notes.talk?.loads ? 4 : 3) : { '2026.12.10': 24, '2026.12.7': 25, '2026.12.6': 24, '2026.12.5': 25, '2026.12.4': 24, '2026.12.3': 24, '2026.11.11': 23, '2026.11.7': 22 }[report.version] ?? 20);
   assert.deepEqual([report.stopped.exit, report.stopped.processesLeft, report.stopped.listenerLeft, report.stopped.brokerFoldersLeft, report.stateDeleted], [0, 0, false, 0, true]);
   console.log(JSON.stringify({ version: report.version, buildId, notes: report.notes, stopped: report.stopped, stateDeleted: report.stateDeleted }));
 });

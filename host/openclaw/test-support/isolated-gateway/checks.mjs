@@ -6,7 +6,7 @@ import { identity } from './client.mjs';
 import { checkFreshBackfill } from './fresh-backfill.mjs';
 import { measureReach } from './reach.mjs';
 import { foldReach } from './fold.mjs';
-import { checkReadDrift, checkTalkAdmission, expectedTalkRoute } from './admission.mjs';
+import { checkAcpTalkRefusal, checkReadDrift, checkTalkAdmission, expectedTalkRoute } from './admission.mjs';
 import { checkPluginSurface, textOf } from './plugin-surface.mjs';
 import { checkHistoryProof } from './history-proof-check.mjs';
 
@@ -52,8 +52,14 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
   }
   if (variant === 'stock-talk' || variant === 'mixed-talk') {
     assert.equal(talk.admitted, false, 'a stock or mixed control must not carry every Talk owner');
-    await checkTalkAdmission({ owner: alice, other: bob, sessionKey: await create('unverified Talk route'), expected: expectedTalkRoute(talk) });
-    pass('stock or mixed Talk owners refuse admission even with the hook grant');
+    const expectedControl = expectedTalkRoute(talk);
+    await checkTalkAdmission({ owner: alice, other: bob, sessionKey: await create('stock or mixed Talk route'), expected: expectedControl });
+    // Without every core owner, only a stock session-route shape admits (12.7, 12.10). Nothing else does, whatever the grant.
+    pass(talk.stock ? 'stock or mixed Talk owners admit the stock session route, not the core route' : 'stock or mixed Talk owners refuse admission even with the hook grant');
+    if (talk.stock && talk.loads) {
+      report.notes.acpTalk = await checkAcpTalkRefusal({ owner: admin, acpTalk: expected.acpTalk });
+      pass('on the stock session route a thread bound to an ACP agent is refused as acp-session');
+    }
     return;
   }
 

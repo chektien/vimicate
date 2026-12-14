@@ -18,6 +18,14 @@ describe('typed thread lifecycle wire policy', () => {
     expect(threadBootstrapMessage('review', root)).toContain('AGENTS.md');
   });
 
+  it('names the machine in the bootstrap message only when the root is on another machine', () => {
+    expect(threadBootstrapMessage('review', root)).toBe(['Open a Vimicate project thread named "review" for project "notes".', 'Use ~/projects/example-notes as the working project.',
+      'Before project work, read and follow the nearest AGENTS.md under ~/projects/example-notes.', 'Keep this thread scoped to that project and confirm readiness with exactly: thread ready'].join('\n'));
+    expect(threadBootstrapMessage('review', { ...root, workspaceHost: 'work-mac' })).toBe(['Open a Vimicate project thread named "review" for project "notes".', 'Use ~/projects/example-notes on work-mac as the working project.',
+      'Machine: this workspace is on work-mac, not the Gateway machine. A missing local path does not mean it is absent. Work with it there (for example over SSH), including the AGENTS.md read below.',
+      'Before project work, read and follow the nearest AGENTS.md under ~/projects/example-notes.', 'Keep this thread scoped to that project and confirm readiness with exactly: thread ready'].join('\n'));
+  });
+
   it('creates a current binding after the existing maximum registry order', () => {
     const entry = activeThreadEntry({ sessionKey: 'new-child', sessionId: 'sid', runStarted: false }, root, 'review', registry, 123);
     expect(entry).toMatchObject({ threadID: 'new-child', parentProjectID: 'notes', label: 'review', order: 8, state: 'active', currentBinding: { stableSessionKey: 'new-child', sessionID: 'sid', parentSessionKey: root.sessionKey } });
@@ -53,6 +61,36 @@ describe('typed thread lifecycle wire policy', () => {
       expect(result[0]?.bindings).toEqual(bindings.length ? bindings : [existing.currentBinding]);
     },
   );
+
+  it('closes the row that currently owns the session, past removed rows and history that list it', () => {
+    const owner = { threadID: child.sessionKey, parentProjectID: 'notes', label: child.name, order: 7, state: 'active',
+      currentBinding: { backend: 'openclaw', stableSessionKey: child.sessionKey, state: 'current' }, bindings: [] };
+    const history = { threadID: 'old-thread', parentProjectID: 'notes', label: 'earlier', order: 1, state: 'removed', removedAtSeconds: 10,
+      currentBinding: { backend: 'openclaw', stableSessionKey: 'old-key', state: 'current' },
+      bindings: [{ backend: 'openclaw', stableSessionKey: child.sessionKey, state: 'superseded' }] };
+    const removedOwner = { ...owner, label: 'earlier owner', order: 2, state: 'removed', removedAtSeconds: 20 };
+    const lister = { ...history, threadID: 'listing-thread', state: 'active', removedAtSeconds: undefined };
+    for (const rows of [[history, owner], [removedOwner, owner], [lister, removedOwner, owner]]) {
+      const payload = { threads: { json: JSON.stringify({ threads: rows }) } };
+      const [removed] = removedThreadEntries(payload, [root, child], child.sessionKey, 456);
+      expect(removed).toMatchObject({ threadID: child.sessionKey, label: child.name, order: 7, state: 'removed', removedAtSeconds: 456 });
+    }
+    // With no active owner, a removed owner comes before a row that only lists the session.
+    const fallback = removedThreadEntries({ threads: { json: JSON.stringify({ threads: [lister, removedOwner] }) } }, [root, child], child.sessionKey, 456);
+    expect(fallback[0]).toMatchObject({ threadID: child.sessionKey, label: 'earlier owner' });
+  });
+
+  it('closes every active row that owns the session, the row on screen first, so none is left active and hidden', () => {
+    const binding = { backend: 'openclaw', stableSessionKey: child.sessionKey, state: 'current' };
+    const copy = { threadID: 'durable-copy', parentProjectID: 'notes', label: 'copy', order: 3, state: 'active', explicitlyCreatedAtSeconds: 900, currentBinding: binding, bindings: [] };
+    const older = { threadID: child.sessionKey, parentProjectID: 'notes', label: 'older', order: 4, state: 'active', explicitlyCreatedAtSeconds: 200, currentBinding: binding, bindings: [] };
+    const newer = { ...older, label: 'newer', order: 5, explicitlyCreatedAtSeconds: 300 };
+    const elsewhere = { ...older, threadID: 'other-thread', label: 'unrelated', order: 6, currentBinding: { ...binding, stableSessionKey: 'other-key' } };
+    const removed = removedThreadEntries({ threads: { json: JSON.stringify({ threads: [copy, older, newer, elsewhere] }) } }, [root, child], child.sessionKey, 456);
+    // The projection shows the row named after its session with the newest explicit creation.
+    expect(removed.map((entry) => entry.label)).toEqual(['newer', 'older', 'copy']);
+    expect(removed.every((entry) => entry.state === 'removed' && entry.removedAtSeconds === 456 && entry.currentBinding?.stableSessionKey === child.sessionKey)).toBe(true);
+  });
 
   it('accepts only the complete host-current atomic response contract', () => {
     const json = '{"threads":[]}';

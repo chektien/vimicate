@@ -54,7 +54,7 @@ function TranscriptGutterNumber({ current, focused, fontScale, gutterWidth }: { 
 
 function TranscriptRowAccessibility({ row, text, selected, onPress }: { row: TranscriptRenderRow; text: string; selected: boolean; onPress: () => void }) {
   const gutterLabel = useContext(GutterLabelContext); const { message } = row;
-  const rowAccessibilityLabel = `${message.role}, line ${row.sourceRow + 1}, gutter ${gutterLabel}, ${text}`;
+  const rowAccessibilityLabel = `${message.toolGroup?.kind === 'voice' ? 'Live Voice' : message.role}, line ${row.sourceRow + 1}, gutter ${gutterLabel}, ${text}`;
   return <View
     accessible
     accessibilityRole="button"
@@ -98,7 +98,7 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
   const gutterRail = transcriptGutterRailKind({ focused, current, authoredPrompt: authoredPrompt.band, grouped });
   const focusMetrics = transcriptFocusMetrics(fontScale, focused);
   const voice = row.firstInMessage && message.voiceSpoken === true;
-  const spokenText = `${voice ? message.role === 'user' ? 'You said in Live Voice, ' : 'Live Voice said, ' : ''}${attachmentLabel ?? (row.compiled.source || 'blank')}${readSkills?.length ? `, skill read, ${readSkills.join(', ')}` : ''}${row.fold ? `, ${row.fold.expanded ? 'collapse' : 'expand'} details` : ''}`;
+  const spokenText = `${voice ? message.role === 'user' ? 'You said in Live Voice, ' : 'Live Voice said, ' : ''}${attachmentLabel ?? (row.compiled.source || 'blank')}${readSkills?.length ? `, skill read, ${readSkills.join(', ')}` : ''}${row.fold ? `, ${row.fold.expanded ? 'collapse' : 'expand'} ${message.toolGroup?.kind === 'voice' ? 'voice transcript' : 'details'}` : ''}`;
   return (
     <View>
       <Pressable accessible={false} onPress={onPress} style={[styles.root, { paddingTop: firstGap }, { paddingBottom: lastGap }, grouped && message.role !== 'tool' && styles.grouped, authoredPrompt.band && styles.authoredPrompt, focused && current && styles.current, focused && authoredPrompt.active && styles.authoredPromptActive]}>
@@ -114,7 +114,7 @@ function TranscriptSourceRowContent({ row, followingDateLabel, navigation, focus
           {attachmentLabel ? <Text style={[styles.attachmentLabel, workspaceFontMetrics(13, fontScale, 20)]}>{attachmentLabel}</Text> : <TranscriptMarkdownLine line={row.compiled} row={row.sourceRow} navigation={navigation} searchEnabled={transcriptRoleIsSearchable(message.role)} cursorVisible={focused} machine={machine} fontScale={fontScale} />}
           {row.fold && (row.firstInMessage || row.foldKey) ? <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${row.fold.expanded ? 'Collapse' : 'Expand'} ${message.toolGroup ? 'tool calls' : `${message.role} details`}`}
+            accessibilityLabel={`${row.fold.expanded ? 'Collapse' : 'Expand'} ${message.toolGroup ? message.toolGroup.kind === 'voice' ? 'voice transcript' : 'tool calls' : `${message.role} details`}`}
             accessibilityState={{ expanded: row.fold.expanded }}
             hitSlop={8}
             onPress={(event) => { event.stopPropagation(); onToggleFold(); }}

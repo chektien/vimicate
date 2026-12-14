@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
 import { saveValue } from '../storage/workspaceStore';
-import { reconcileRegistryPayload } from '../workspace/registryProjection';
+import { reconcileRegistryPayload, registryThreadSessionKeys } from '../workspace/registryProjection';
 import { applyStarOverrides, type StarOverrides } from '../workspace/workspacePresentation';
 import { projectsFromPayload, sessionEntriesFromPayload, type WorkspaceProject } from '../workspace/workspaceTypes';
 import { retainEqualProjects } from '../workspace/projectPublicationEquality';
@@ -17,6 +17,7 @@ import { sessionFailureNotices } from './sessionFailureNotice';
 import { shouldHydrateSelectedHistory } from './historyRefreshPolicy';
 import { sessionSelectionAfterRefresh } from './sessionRefreshSelection';
 import { SessionRefreshOwner } from './sessionRefreshOwner';
+import { NativeSessionArchive } from './nativeSessionArchive';
 import { gatewaySessionGeneration } from './registrySessionIdentity';
 import { WORKSPACE_ATTENTION_KEY } from './gatewayWorkspaceStorageKeys';
 import type { OpenClawClient } from './OpenClawClient';
@@ -53,8 +54,9 @@ type Options = Pick<History, 'configureArchive' | 'resetHistory' | 'ownsSession'
 export function useGatewaySessionRefresh(options: Options) {
   const { client, scenePublicationAuthority, runRegistry, attentionLedger, activityLedger, starOverrides, registrySnapshot, registryRetryOwner, appActive, suspendedByBackground, selectedRef, selectedProjectIDRef, projectsRef, setProjects, setProjectsReady, setSelectedKey, setDetail, recordLocalInteraction, persistRuns, persistWorkspaceSelection, publishSelectedRun, refreshRunTruth, configureArchive, resetHistory, ownsSession, loadHistory, visibleSessionMessages, updateSessionMessages } = options;
   const owner = useRef(new SessionRefreshOwner());
+  const nativeArchive = useRef(new NativeSessionArchive());
   const loadSessionsRef = useRef<(refreshRegistry?: boolean, preferredKey?: string, requireRegistry?: boolean) => Promise<void>>(async () => undefined);
-  useEffect(() => () => owner.current.clear(), []);
+  useEffect(() => () => { owner.current.clear(); nativeArchive.current.clear(); }, []);
   const loadSessions = useCallback(async (refreshRegistry = false, preferredKey = '', requireRegistry = false, requireSelectedHistoryHydration: boolean | string = false) => {
     if (client.status !== 'connected' || !scenePublicationAuthority.current.isActive) return;
     const activityRevision = scenePublicationAuthority.current.capture();
@@ -107,7 +109,15 @@ export function useGatewaySessionRefresh(options: Options) {
         }
         if (registryRetryOwner.current.acceptAuthority()) setDetail('projects ready');
         const sessionProjection = projectsFromPayload(payload);
-        const registryProjection = reconcileRegistryPayload(sessionProjection, registryAuthority.snapshot, sessionEntriesFromPayload(payload));
+        const liveSessions = sessionEntriesFromPayload(payload);
+        // Archive checks never delay this publication. Their answers republish.
+        const archiveChecks = nativeArchive.current.observe(new Set(liveSessions.map(session => session.sessionKey)), registryThreadSessionKeys(registryAuthority.snapshot), requireRegistry ? 'explicit' : refreshRegistry ? 'catalog' : 'routine');
+        const registryProjection = reconcileRegistryPayload(sessionProjection, registryAuthority.snapshot, liveSessions, nativeArchive.current.archivedKeys());
+        if (archiveChecks.length) launchGuardedBackgroundTask(async () => {
+          // Queued checks stop with the connection and scene that started them.
+          const owns = () => client.status === 'connected' && client.connectionRevision === connectionRevision && scenePublicationAuthority.current.owns(activityRevision);
+          if (await nativeArchive.current.check(archiveChecks, key => client.describeSession(key), owns)) await loadSessionsRef.current();
+        });
         const withAttention = registryProjection.map((project) => attentionLedger.current.isUnread(project.sessionKey) ? { ...project, unread: true } : project);
         const next = projectsWithRunPhases(activityLedger.current.reconcile(applyStarOverrides(withAttention, starOverrides.current), 'presentation'), runRegistry.current); setProjectsReady(true);
         if (next.length) {
@@ -153,6 +163,6 @@ export function useGatewaySessionRefresh(options: Options) {
     });
   }, [client, configureArchive, loadHistory, ownsSession, persistRuns, publishSelectedRun, refreshRunTruth, recordLocalInteraction, resetHistory, updateSessionMessages, visibleSessionMessages]);
   loadSessionsRef.current = loadSessions;
-  const retireSessionRefresh = useCallback(() => owner.current.clear(), []);
-  return { loadSessions, retireSessionRefresh };
+  const retireSessionRefresh = useCallback(() => { owner.current.clear(); nativeArchive.current.clear(); }, []);
+  return { loadSessions, retireSessionRefresh, nativeArchive: nativeArchive.current };
 }

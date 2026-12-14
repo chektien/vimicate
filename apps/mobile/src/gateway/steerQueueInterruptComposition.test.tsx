@@ -49,7 +49,7 @@ it.each(['ordinary', 'scheduled', 'announcement', 'ordinary pending-status', 'or
     submit = useGatewaySubmission({ client: client as never, status: 'connected', commands: [],
       projects: [{ id: 'notes', sessionKey: 'notes', sessionId: generation, name: 'Notes', path: '', branch: '', starred: false, threadCount: 0, state: 'idle' }],
       messages: rows, selectedRef: { current: 'notes' }, registrySnapshot: { current: null }, runRegistry: registry,
-      scenePublicationAuthority: authority, queuedPrompts, setDetail, models: { catalog: { fetch: async () => ({}) } },
+      scenePublicationAuthority: authority, queuedPrompts, setDetail, models: { catalog: { fetch: async () => ({}) } }, nativeArchive: { isArchived: () => false },
       updateSessionMessages: (_key, action) => { rows.splice(0, rows.length, ...(typeof action === 'function' ? action(rows.slice()) : action)); },
       preparePromptSubmission: vi.fn(), publishSelectedRun: vi.fn(), persistRuns: vi.fn(), loadHistory: vi.fn(async () => []),
       loadPendingApprovals: vi.fn(async () => {}), decideApproval: vi.fn(async () => false), loadSessions: vi.fn(async () => {}),

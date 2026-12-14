@@ -189,7 +189,7 @@ function OwnershipProbe() {
     persistRuns: () => undefined, loadHistory: async () => [], loadPendingApprovals: async () => undefined,
     decideApproval: async () => false, loadSessions: async () => undefined, acceptThreadRegistryMutation: () => undefined,
     startRunMonitor: () => undefined, reconnect: async () => undefined, repair: async () => undefined,
-    recordLocalInteraction: () => undefined, scenePublicationAuthority: draftScene, models: { catalog: { fetch: async () => ({}) } },
+    recordLocalInteraction: () => undefined, scenePublicationAuthority: draftScene, models: { catalog: { fetch: async () => ({}) } }, nativeArchive: { isArchived: () => false },
   });
   const beginRejectedSend = () => {
     const origin = draftSession;
@@ -225,7 +225,7 @@ function OwnershipProbe() {
   useState(() => { attentionLedger.current.markUnread(SIBLING); return true; });
   const acceptThreadMutation = useGatewayThreadRegistryMutation({
     projectsRef, registrySnapshot, selectedRef: selectedThreadRef, selectedProjectIDRef,
-    activityLedger, attentionLedger, starOverrides, runRegistry: threadRunRegistry, setProjects,
+    activityLedger, attentionLedger, starOverrides, runRegistry: threadRunRegistry, setProjects, nativeArchive: { archivedKeys: () => new Set<string>() },
     setProjectsReady: () => undefined,
     setSelectedKey: (action) => {
       const next = typeof action === 'function' ? action(selectedThreadRef.current) : action;

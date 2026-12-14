@@ -1,4 +1,6 @@
+import { outranksSessionOwner } from '../workspace/registryProjection';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
+import { remoteWorkspaceNotice } from './projectPromptContext';
 
 export type CreatedGatewaySession = {
   sessionKey: string;
@@ -60,9 +62,11 @@ export function projectRegistryID(project: WorkspaceProject) {
 
 export function threadBootstrapMessage(label: string, project: WorkspaceProject) {
   const root = project.path.trim();
+  const host = root ? project.workspaceHost : undefined;
   return [
     `Open a Vimicate project thread named "${label}" for project "${project.name}".`,
-    root ? `Use ${root} as the working project.` : '',
+    root ? `Use ${root}${host ? ` on ${host}` : ''} as the working project.` : '',
+    host ? remoteWorkspaceNotice(host) : '',
     root ? `Before project work, read and follow the nearest AGENTS.md under ${root}.` : 'Before project work, resolve the project folder and follow its nearest AGENTS.md.',
     'Keep this thread scoped to that project and confirm readiness with exactly: thread ready',
   ].filter(Boolean).join('\n');
@@ -100,22 +104,43 @@ export function removedThreadEntries(registryPayload: Record<string, unknown>, p
   if (!selected || selected.kind !== 'thread') return [];
   const descendants = descendantSessionKeys(projects, selectedKey);
   const stored = parsedThreadEntries(registryPayload);
-  return [...descendants].map((sessionKey, index) => {
-    const existing = stored.find((entry) => entry.threadID === sessionKey || entry.currentBinding?.stableSessionKey === sessionKey || entry.bindings.some((binding) => binding.stableSessionKey === sessionKey));
+  return [...descendants].flatMap((sessionKey, index) => {
     const live = projects.find((project) => project.sessionKey === sessionKey);
-    const binding: ThreadRegistryWireBinding = existing?.currentBinding ?? {
+    const fresh: ThreadRegistryWireBinding = {
       backend: 'openclaw', stableSessionKey: sessionKey,
       ...(live?.sessionId ? { sessionID: live.sessionId } : {}),
       ...(live?.parentSessionKey ? { parentSessionKey: live.parentSessionKey } : {}),
       state: 'current', firstSeenAtSeconds: nowSeconds, lastSeenAtSeconds: nowSeconds,
     };
-    return {
-      ...(existing ?? { threadID: sessionKey, order: nextThreadOrder(registryPayload) + index, state: 'active' as const, bindings: [binding] }),
-      state: 'removed', removedAtSeconds: nowSeconds,
-      currentBinding: binding,
-      bindings: existing?.bindings.length ? existing.bindings : [binding],
-    };
+    const existing = storedEntriesForSession(stored, sessionKey);
+    return (existing.length ? existing : [undefined]).map((entry) => {
+      const binding = entry?.currentBinding ?? fresh;
+      return {
+        ...(entry ?? { threadID: sessionKey, order: nextThreadOrder(registryPayload) + index, state: 'active' as const, bindings: [binding] }),
+        state: 'removed' as const, removedAtSeconds: nowSeconds,
+        currentBinding: binding,
+        bindings: entry?.bindings.length ? entry.bindings : [binding],
+      };
+    });
   });
+}
+
+// Every active row currently bound to the session is closed together, the row the
+// sidebar shows first. Leaving one would keep it active on the host and hidden here
+// behind the new removal. With no such row this mirrors the host's row lookup: a row
+// whose thread ID or current binding is the session comes before one that only lists
+// it in its history, and an active row before a removed one.
+function storedEntriesForSession(stored: ThreadRegistryWireEntry[], sessionKey: string) {
+  const owns = (entry: ThreadRegistryWireEntry) => entry.threadID === sessionKey || entry.currentBinding?.stableSessionKey === sessionKey;
+  const lists = (entry: ThreadRegistryWireEntry) => entry.bindings.some((binding) => binding.stableSessionKey === sessionKey);
+  const active = (entry: ThreadRegistryWireEntry) => entry.state === 'active';
+  const rank = (entry: ThreadRegistryWireEntry) => ({ threadID: entry.threadID, stableSessionKey: sessionKey, explicitlyCreatedAtSeconds: entry.explicitlyCreatedAtSeconds ?? 0 });
+  const bound = stored.filter((entry) => active(entry) && entry.currentBinding?.stableSessionKey === sessionKey)
+    .sort((left, right) => outranksSessionOwner(rank(left), rank(right)) ? -1 : outranksSessionOwner(rank(right), rank(left)) ? 1 : 0);
+  if (bound.length) return bound;
+  const fallback = stored.find((entry) => owns(entry) && active(entry)) ?? stored.find(owns)
+    ?? stored.find((entry) => lists(entry) && active(entry)) ?? stored.find(lists);
+  return fallback ? [fallback] : [];
 }
 
 export function assertThreadRegistryUpdate(payload: unknown) {

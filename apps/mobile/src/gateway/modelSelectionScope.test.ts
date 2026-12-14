@@ -74,7 +74,7 @@ function submission(models = [
       repair: vi.fn(async () => {}),
       recordLocalInteraction,
       scenePublicationAuthority: { current: new HistoryPublicationAuthority() },
-      models: { catalog: { fetch: () => client.listModels() } },
+      models: { catalog: { fetch: () => client.listModels() } }, nativeArchive: { isArchived: () => false },
   });
   return { submit, client, loadSessions, recordLocalInteraction, setDetail, updateSessionMessages, route, selectedRef };
 }
@@ -102,6 +102,27 @@ describe('per-thread Claude billing', () => {
     expect(JSON.stringify(updateSessionMessages.mock.calls[0]?.[1]([]))).toContain('fixture-work pinned');
     expect(client.send).not.toHaveBeenCalled();
     expect(client.listModels).not.toHaveBeenCalled();
+  });
+
+  it.each(['omitted', 'null'])('pins a thread whose lifecycle revision is %s and asserts it is still absent', async shape => {
+    const { submit, client, route } = submission(undefined, billingKey);
+    if (shape === 'omitted') delete (route as { lifecycleRevision?: string }).lifecycleRevision;
+    else Object.assign(route, { lifecycleRevision: null });
+    await expect(submit(':model-billing fixture-work')).resolves.toBe(true);
+    expect(client.request).toHaveBeenCalledWith('sessions.patch', {
+      key: billingKey, model: `anthropic/${model}@anthropic:fixture-work`,
+      expectedSessionId: 'generation-one', expectedLifecycleRevision: null,
+    }, 20000);
+  });
+
+  it.each<[string, string | null | undefined, string | null | undefined]>([['absent then present', null, 'lifecycle-two'], ['present then absent', 'lifecycle-one', undefined]])('refuses when the lifecycle revision goes from %s', async (_name, first, second) => {
+    const { submit, client, route, setDetail } = submission(undefined, billingKey);
+    client.describeSession.mockResolvedValueOnce({ session: { ...route, lifecycleRevision: first } as never })
+      .mockResolvedValueOnce({ session: { ...route, lifecycleRevision: second } as never });
+    await expect(submit(':model-billing fixture-work')).resolves.toBe(false);
+    expect(client.describeSession).toHaveBeenCalledTimes(2);
+    expect(setDetail).toHaveBeenCalledWith(expect.stringContaining('This thread changed'));
+    expect(client.request.mock.calls.some(([method]) => method === 'sessions.patch')).toBe(false);
   });
 
   it('does not claim success or retry if the Gateway accepts the patch without applying the pin', async () => {

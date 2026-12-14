@@ -67,6 +67,21 @@ describe('route read and start decision', () => {
     expect(voiceStartDecision(read({ enforcement: {} }))).toMatchObject({ allowed: false });
   });
 
+  it('refuses the call with the thread reason a stock OpenClaw route reports as inactive enforcement', () => {
+    expect(voiceStartDecision(read({ enforcement: { active: true, reason: 'stock-session-route' } }), 's1')).toMatchObject({ allowed: true, delegates: true });
+    const acp = read({ provider: 'anthropic', model: 'claude-opus-5-5', runtime: 'claude-cli',
+      delegation: { available: false, reason: 'acp-session' }, enforcement: { active: false, reason: 'acp-session' } });
+    expect(acp.kind === 'found' && [acp.delegation, acp.enforcement]).toEqual([{ available: false, reason: 'acp-session' }, { active: false, reason: 'acp-session' }]);
+    expect(voiceStartDecision(acp, 's1')).toEqual({ allowed: false,
+      message: "Live Voice can't start in this thread because it runs on an external ACP agent, which Live Voice does not hand work to. Type requests in the thread instead." });
+    expect(voiceStartDecision(read({ delegation: { available: false, reason: 'unresolved' }, enforcement: { active: false, reason: 'unresolved' } }))).toEqual({ allowed: false,
+      message: "This Gateway can't keep voice work on the thread's model yet: the Vimicate plugin couldn't confirm this thread's model." });
+    expect(voiceStartDecision(read({ enforcement: { active: false, reason: 'model-selection-locked' } }))).toMatchObject({ allowed: false, message: expect.stringMatching(/model selection is locked/u) });
+    // A core route that refuses the ACP consult itself keeps a talk-only call.
+    expect(voiceStartDecision(read({ delegation: { available: false, reason: 'acp-session' } }))).toEqual({ allowed: true, delegates: false,
+      workLine: "Requests won't run: this thread runs on an external ACP agent. Talk only." });
+  });
+
   it('treats malformed, foreign or pre-v2 reads as unsupported, never as permission', () => {
     for (const payload of [null, { sessionKey: 'agent:main:other', found: true }, { sessionKey: KEY, found: true, sessionId: 's1', contract: 'talk-consult-route-v1', enforcement: { active: true } },
       { sessionKey: KEY, found: true, contract: 'talk-consult-route-v2', enforcement: { active: true } }]) {

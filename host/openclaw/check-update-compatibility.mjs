@@ -8,7 +8,7 @@ import { verifyArtifactIntegrity } from './plugin-artifact-integrity.mjs';
 import { PROFILES } from './sqlite-history-profiles.mjs';
 import { DISPATCH_PROFILES } from './session-run-truth-dispatch.mjs';
 import { verifyPinnedClosure } from './runtime-closure-november11.mjs';
-import { TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultCoreRoute, talkConsultImportClosure } from './talk-consult-runtime.mjs';
+import { TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultCoreRoute, detectTalkConsultStockRoute, talkConsultImportClosure } from './talk-consult-runtime.mjs';
 import { ACTIVATION_AUDITED_RUNTIMES, VIMICATE_PLUGIN_ID, configuredLoadPaths, resolveVimicateActivation } from './openclaw-plugin-activation.mjs';
 import { REGISTRATION_SOURCES, VIMICATE_PLUGIN_INDEX, loaderPathRefusal, vimicateConfigRefusal } from './openclaw-plugin-admission.mjs';
 
@@ -91,11 +91,13 @@ async function verifyCandidatePackage(root, auditedRuntime, build, grant) {
 }
 
 /**
- * How the selected build will treat Live Voice on this candidate, by hashing only. `admitted` needs
+ * How the selected build will treat Live Voice on this candidate, by reading files only. `admitted` needs
  * the audited Talk route closure. A release that requires its core route then needs every core-route
- * owner. Otherwise (2026.11.7) the exact core owners still give the native route, and stock bytes
- * leave the plugin's own hook guard, which OpenClaw runs only with the conversation-access grant.
- * Without admission the plugin blocks every consult fail-closed and the rest of it is unaffected.
+ * owner, or a listed release whose route owner keeps the stock session-route shape (2026.12.7 and
+ * 2026.12.10), where ACP-bound threads are still refused per thread. Otherwise (2026.11.7) the exact
+ * core owners still give the native route, and stock bytes leave the plugin's own hook guard, which
+ * OpenClaw runs only with the conversation-access grant. Without admission the plugin blocks every
+ * consult fail-closed and the rest of it is unaffected.
  */
 async function liveVoiceRoute(dist, version, grant) {
   const profile = Object.hasOwn(TALK_CONSULT_RUNTIME_PROFILES, version) ? TALK_CONSULT_RUNTIME_PROFILES[version] : undefined;
@@ -115,6 +117,7 @@ async function liveVoiceRoute(dist, version, grant) {
     }
   } catch (error) { return { admitted: false, reason: 'talk-closure-unaccepted', detail: error.message }; }
   if (await detectTalkConsultCoreRoute(dist, version)) return { admitted: true, reason: 'core-session-route' };
+  if (await detectTalkConsultStockRoute(dist, version)) return { admitted: true, reason: 'stock-session-route' };
   if (profile.coreRouteRequired === true) return { admitted: false, reason: 'core-route-unverified' };
   return grant ? { admitted: true, reason: 'plugin-hook-route' } : { admitted: false, reason: 'hook-grant-missing' };
 }

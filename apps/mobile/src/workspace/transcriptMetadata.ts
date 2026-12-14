@@ -59,11 +59,23 @@ export type TranscriptMessageMetadata = AsyncQuestionMetadata & {
   runStillActive?: true;
   /** Speech the Gateway's Live Voice relay recorded in this thread (native provenance), not prose. */
   voiceSpoken?: true;
+  /** The voice model's own speech in a provider-owned call (native presentation marker). The backing
+   * agent's answer is a separate reply, so this is shown in a collapsed Voice transcript. */
+  voiceTranscript?: true;
   /** Read-only pending custody. Restored snapshots must be rechecked. */
   inputQueueState?: 'queued' | 'unknown';
   /** Exact server pending record retained on its accepted local alias. Display only. */
   inputPendingId?: string;
 };
+
+/** Live Voice attribution as a cache may restore it. Only user and assistant rows are speech,
+ * and only assistant speech is provider-owned. */
+export function transcriptVoiceAttribution(value: { role?: unknown; voiceSpoken?: unknown; voiceTranscript?: unknown }) {
+  return {
+    ...(value.voiceSpoken === true && (value.role === 'user' || value.role === 'assistant') ? { voiceSpoken: true as const } : {}),
+    ...(value.voiceTranscript === true && value.role === 'assistant' ? { voiceTranscript: true as const } : {}),
+  };
+}
 
 export function transcriptInputAcceptedAt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -213,6 +225,8 @@ export function nativeTranscriptMetadata(raw: Record<string, unknown>) {
       : raw.role === 'user' && boundedText(metadata.steerTargetRunId, 256) ? metadata.steerTargetRunId : '',
     ...(displayPosition ? { displayPosition } : {}),
     ...(record(raw.provenance).kind === 'realtime_voice' && record(raw.provenance).sourceChannel === 'talk' ? { voiceSpoken: true as const } : {}),
+    // OpenClaw's own rule for its Voice transcript disclosure. Speech without the marker keeps its inline row.
+    ...(raw.role === 'assistant' && metadata.voiceTranscript === 'provider-owned' ? { voiceTranscript: true as const } : {}),
     ...(cliProvenance ? { cliProvenance } : {}),
     ...(deliveryProvenance ? { deliveryProvenance } : {}),
     ...(cliProvenance?.kind === 'claude-native' && raw.role === 'assistant'

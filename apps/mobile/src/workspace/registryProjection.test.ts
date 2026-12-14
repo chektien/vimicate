@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseProjectRegistry, reconcileRegistryPayload } from './registryProjection';
+import { parseProjectRegistry, reconcileRegistryPayload, registryThreadSessionKeys } from './registryProjection';
 import type { WorkspaceProject } from './workspaceTypes';
 
 const root = (key: string, name: string): WorkspaceProject => ({ id: key, sessionKey: key, name, path: '~/wrong', branch: 'main', starred: false, threadCount: 2, state: 'idle', kind: 'project', rootSessionKey: key });
@@ -23,9 +23,15 @@ describe('registry projection', () => {
 
   it('parses human-curated order, labels, groups and display paths', () => {
     expect(parseProjectRegistry(markdown)).toEqual([
-      { id: 'notes', name: 'notes', group: 'home', path: '~/projects/example-notes', backend: 'openclaw', sessionKey: 'agent:main:direct:vimicate-ios:project:notes' },
-      { id: 'work-app', name: 'Work App', group: 'work', path: '~/repos/work-app', backend: 'openclaw', sessionKey: '' },
+      { id: 'notes', name: 'notes', group: 'home', path: '~/projects/example-notes', backend: 'openclaw', sessionKey: 'agent:main:direct:vimicate-ios:project:notes', repoHosts: [] },
+      { id: 'work-app', name: 'Work App', group: 'work', path: '~/repos/work-app', backend: 'openclaw', sessionKey: '', repoHosts: [] },
     ]);
+  });
+
+  it('reads repo file-root hosts without treating other roots or nested fields as the repo', () => {
+    const hosted = ['## Bench', '- id: bench', '- repo: ~/repos/bench/', '- file-roots:', '  - repo@work-mac: ~/repos/bench/', '  - implementation@work-mac: ~/repos/bench/packages/core/',
+      '  - repo@gateway: ~/repos/bench/', '- backend: openclaw', '- default-executor: studiomac', '- aliases:', '  - repo@elsewhere: not-a-root', ''].join('\n');
+    expect(parseProjectRegistry(hosted)).toEqual([{ id: 'bench', name: 'Bench', group: '', path: '~/repos/bench', backend: 'openclaw', sessionKey: '', repoHosts: ['work-mac', 'gateway'] }]);
   });
 
   it('reconciles durable project/thread identity with live activity and suppresses removed bindings', () => {
@@ -150,5 +156,58 @@ describe('registry projection', () => {
     const notesKey = 'agent:main:direct:vimicate-ios:project:notes'; const staleKey = 'agent:main:dashboard:stale';
     const payload = { projects: { markdown }, threads: { json: JSON.stringify({ threads: [{ threadID: 'stale', label: 'stale', parentProjectID: 'notes', state: 'removed', removedAtSeconds: 10, currentBinding: { stableSessionKey: staleKey }, bindings: [] }] }) } };
     expect(reconcileRegistryPayload([root(notesKey, 'notes'), thread(staleKey, notesKey, 'stale')], payload).some((item) => item.sessionKey === staleKey)).toBe(false);
+  });
+
+  it('shows one row when two active registry rows are bound to one session', () => {
+    const notesKey = 'agent:main:direct:vimicate-ios:project:notes'; const sharedKey = 'agent:main:dashboard:shared';
+    const binding = { stableSessionKey: sharedKey, state: 'current' };
+    const revived = { threadID: sharedKey, label: 'marketing', parentProjectID: 'notes', state: 'active', order: 4, explicitlyCreatedAtSeconds: 200, removedAtSeconds: 100, currentBinding: binding, bindings: [{ stableSessionKey: 'old-route', state: 'superseded' }, binding] };
+    const renamedFrom = { threadID: sharedKey, label: 'notes marketing', parentProjectID: 'notes', state: 'active', order: 4, explicitlyCreatedAtSeconds: 200, currentBinding: binding, bindings: [binding] };
+    const project = (rows: unknown[]) => reconcileRegistryPayload([root(notesKey, 'notes'), thread(sharedKey, notesKey, 'derived')], { projects: { markdown }, threads: { json: JSON.stringify({ threads: rows }) } });
+    const shown = (rows: unknown[]) => project(rows).filter((item) => item.sessionKey === sharedKey);
+
+    // Equal rows fall back to registry order, which is also the row the host writes to.
+    expect(shown([revived, renamedFrom]).map((item) => item.name)).toEqual(['marketing']);
+    expect(shown([renamedFrom, revived]).map((item) => item.name)).toEqual(['notes marketing']);
+    expect(project([revived, renamedFrom])[0]).toMatchObject({ kind: 'project', threadCount: 2 });
+    expect(new Set(project([revived, renamedFrom]).map((item) => item.id)).size).toBe(project([revived, renamedFrom]).length);
+
+    // A row named after its session outranks a row with another ID, then the newest explicit creation wins.
+    const foreignID = { ...revived, threadID: 'durable-copy', label: 'copy', explicitlyCreatedAtSeconds: 900 };
+    expect(shown([foreignID, renamedFrom]).map((item) => item.id)).toEqual([sharedKey]);
+    const newer = { ...renamedFrom, label: 'newer', explicitlyCreatedAtSeconds: 300 };
+    expect(shown([revived, newer]).map((item) => item.name)).toEqual(['newer']);
+
+    // A session belongs to one project, so a second project's row for it is not shown either.
+    const elsewhere = { ...renamedFrom, parentProjectID: 'work-app', label: 'elsewhere' };
+    expect(shown([revived, elsewhere]).map((item) => [item.name, item.projectName])).toEqual([['marketing', 'notes']]);
+
+    // A hidden row never displaces a visible one.
+    const hiddenNewer = { ...newer, label: 'gone', explicitlyCreatedAtSeconds: 300 };
+    const tombstone = { threadID: 'gone-row', label: 'Gone', parentProjectID: 'notes', state: 'removed', removedAtSeconds: 400, currentBinding: { stableSessionKey: 'gone-route' }, bindings: [] };
+    expect(shown([tombstone, hiddenNewer, revived]).map((item) => item.name)).toEqual(['marketing']);
+  });
+
+  describe('natively archived sessions', () => {
+    const notesKey = 'agent:main:direct:vimicate-ios:project:notes';
+    const archivedKey = 'agent:main:dashboard:archived-fixture'; const pendingKey = 'agent:main:dashboard:pending-fixture'; const liveKey = 'agent:main:dashboard:live-fixture';
+    const row = (threadID: string, label: string, order: number, key: string) => ({ threadID, label, parentProjectID: 'notes', state: 'active', order, currentBinding: { stableSessionKey: key } });
+    const payload = { projects: { markdown }, threads: { json: JSON.stringify({ threads: [row('archived', 'Archived fixture', 1, archivedKey), row('pending', 'Not yet listed', 2, pendingKey), row('live', 'Live fixture', 3, liveKey)] }) } };
+    const live = [root(notesKey, 'notes'), thread(liveKey, notesKey, 'Live fixture')];
+
+    it('hides a registry thread whose unlisted session OpenClaw reports archived, without touching listed threads or roots', () => {
+      const before = reconcileRegistryPayload(live, payload);
+      expect(before.map((item) => item.name)).toEqual(['notes', 'Archived fixture', 'Not yet listed', 'Live fixture', 'Work App']);
+      const after = reconcileRegistryPayload(live, payload, live, new Set([archivedKey, liveKey, notesKey]));
+      expect(after.map((item) => item.name)).toEqual(['notes', 'Not yet listed', 'Live fixture', 'Work App']);
+      expect(after[0]).toMatchObject({ sessionKey: notesKey, kind: 'project', threadCount: 3 });
+    });
+
+    it('names exactly the active registry thread keys a census must account for', () => {
+      const tombstoned = { threads: { json: JSON.stringify({ threads: [row('pending', 'Not yet listed', 1, pendingKey), { ...row('gone', 'Gone', 2, 'agent:main:dashboard:gone'), state: 'removed' }] }) } };
+      expect(registryThreadSessionKeys(payload)).toEqual([archivedKey, pendingKey, liveKey]);
+      expect(registryThreadSessionKeys({ projects: { markdown }, ...tombstoned })).toEqual([pendingKey]);
+      expect(registryThreadSessionKeys({ threads: tombstoned.threads })).toEqual([]);
+    });
   });
 });

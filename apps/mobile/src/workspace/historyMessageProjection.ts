@@ -19,7 +19,7 @@ import { conversationalToolProtocol } from '../tooling/embeddedToolProtocol';
 import { historyDisplayOrder } from './historyDisplayOrder';
 import { claudeOversizedRecordContent } from './claudeOversizedRecord';
 import { semanticWorkspaceRole, workspaceRole } from './workspaceRole';
-import { internalSystemRole, internalSystemText, isClaudeCliCommentary, nativeTranscriptMetadata, nativeTranscriptMedia, transcriptSessionIdentity } from './transcriptMetadata';
+import { internalSystemRole, internalSystemText, isClaudeCliCommentary, nativeTranscriptMetadata, nativeTranscriptMedia, transcriptSessionIdentity, transcriptVoiceAttribution } from './transcriptMetadata';
 import type { WorkspaceAttachment, WorkspaceMessage } from './workspaceTypes';
 import { arrayAt, stringAt, numberAt, isRecord } from './workspacePayloadFields';
 import { withoutRedundantStagedImagePlaceholders, withoutClaudeStagedImageReferences } from './claudeStagedImageReferences';
@@ -100,8 +100,9 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
     // keys, and every further row derives a deterministic, stable identity.
     const pendingAcceptedAtMs = pendingAcceptance.get(raw as typeof pendingRows[number]);
     const inputAcceptedAtMs = pendingAcceptedAtMs ?? native.inputAcceptedAtMs;
-    // All rows of one wire message share its native evidence.
-    const { id: _id, idempotencyKey: _key, runId: _run, inputAcceptedAtMs: _a, inputRecordedAtMs: recorded, deliveryProvenance: _d, ...nativeShared } = native;
+    // All rows of one wire message share its native evidence, except its voice facts,
+    // which belong only to the row that is the speech.
+    const { id: _id, idempotencyKey: _key, runId: _run, inputAcceptedAtMs: _a, inputRecordedAtMs: recorded, deliveryProvenance: _d, voiceSpoken, voiceTranscript, ...nativeShared } = native;
     const shared = { source: 'history' as const, ...(sessionKey ? { sessionKey } : {}), ...(transcriptSessionId ? { transcriptSessionId } : {}), ...nativeShared, ...(timestamp ? { timestamp } : {}), ...(runId ? { runId } : {}) };
     const published: Array<Pick<WorkspaceMessage, 'role' | 'text' | 'state' | 'tool'>> = [
       ...(conversational ? [{ role, text: projectedText, ...(runFailure ? { state: 'error' as const } : {}) }] : []),
@@ -132,7 +133,9 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
       ...(index === 0 && omitted.length ? { omittedAttachments: omitted } : {}),
       ...(index === 0 && placeholder ? { stagedImagePlaceholder: true as const } : {}),
       ...(index === 0 && recovery ? { recovery } : {}),
-    })).map((row, index) => index === 0 ? projectSessionNotice(projectExecutionNotice(row, raw), raw) : row);
+    })).map((row, index) => index === 0 ? projectSessionNotice(projectExecutionNotice(row, raw), raw) : row)
+      // Applied to the final role, so a fresh read and a cache restore agree.
+      .map((row) => ({ ...row, ...transcriptVoiceAttribution({ role: row.role, voiceSpoken, voiceTranscript }) }));
     const joined = role === 'user' ? joinedUserPromptEnvelopes(extractedText) : null;
     if (joined && projectedRows[0]) joinedPrompts.set(projectedRows[0], joined.map(displayedCommandTextFromWire));
     return projectedRows;

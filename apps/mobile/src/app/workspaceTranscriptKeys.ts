@@ -74,10 +74,20 @@ export function routeWorkspaceTranscriptKey(event: HardwareKeyEvent, context: Wo
   if (result.effect.type === 'toggle-fold') {
     const line = transcriptLineAt(buffer, result.state.cursor.row);
     const target = transcript.current?.foldAtSourceRow(result.state.cursor.row);
-    if (line?.messageId === result.effect.messageId) {
-      setTranscriptNavigation(focusTranscriptMessage(buffer, result.state, line.messageIndex, transcriptFoldLineInMessage(buffer, line.messageIndex, target?.sourceRow ?? result.state.cursor.row)));
+    // A line with no fold of its own closes the open group around it, and the cursor moves to that header.
+    const group = target ? null : transcript.current?.enclosingFoldAtSourceRow(result.state.cursor.row);
+    if (group) {
+      setTranscriptNavigation(focusTranscriptMessage(buffer, result.state, group.messageIndex, 0));
+      transcript.current?.setFoldExpanded(group.messageId, false, group.sourceRow);
+      // The cursor's old row folds away, so the header is what stays in view, and review keeps it there.
+      transcript.current?.reveal(group.sourceRow, false, 'review', previousNavigation.cursor.row);
+      return;
+    } else {
+      if (line?.messageId === result.effect.messageId) {
+        setTranscriptNavigation(focusTranscriptMessage(buffer, result.state, line.messageIndex, transcriptFoldLineInMessage(buffer, line.messageIndex, target?.sourceRow ?? result.state.cursor.row)));
+      }
+      transcript.current?.toggleFold(target?.messageId ?? result.effect.messageId, result.state.cursor.row);
     }
-    transcript.current?.toggleFold(target?.messageId ?? result.effect.messageId, result.state.cursor.row);
   }
   if (result.effect.type === 'handoff') handoffResponse(result.effect.variant, context);
   if (result.handled && !result.state.pending && !result.state.count) transcript.current?.reveal(result.state.cursor.row, false, result.state.followTail ? 'tail' : 'review', previousNavigation.cursor.row);

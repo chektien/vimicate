@@ -44,3 +44,9 @@ it('never retains a project whose id was reused by another session', () => {
   const replacement = { ...project, sessionKey: 'two' };
   expect(retainEqualProjects([project], [replacement])[0]).toBe(replacement);
 });
+it('compares the registry workspace host, so a changed machine publishes and an equal one is retained', () => {
+  const hosted = { ...project, workspaceHost: 'work-mac' };
+  expect(sameProjectPublication([hosted], [{ ...hosted }])).toBe(true);
+  expect(sameProjectPublication([hosted], [{ ...hosted, workspaceHost: 'studiomac' }])).toBe(false);
+  expect(sameProjectPublication([hosted], [project])).toBe(false);
+});

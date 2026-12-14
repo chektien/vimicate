@@ -321,3 +321,71 @@ test('the hidden-label refusal covers boundaries, revival and unchanged rows', t
   assert.equal(rows.filter(row => row.state === 'active').length, 1);
   assert.deepEqual(rows[1], newer);
 });
+// A removed row can still list a session in its history, or name it outright when a
+// registry was edited by hand. The row that currently owns the session must be the one written.
+const historical = { ...tombstone, bindings: [{ backend: 'openclaw', stableSessionKey: key, state: 'superseded', sessionID: 'earlier' }, ...tombstone.bindings] };
+const exactTombstone = { ...tombstone, threadID: key, label: 'earlier name',
+  currentBinding: { ...tombstone.currentBinding, stableSessionKey: key }, bindings: [{ ...tombstone.bindings[0], stableSessionKey: key }] };
+test('an upsert reaches the active owner past an earlier removed row holding the same session', t => {
+  for (const earlier of [historical, exactTombstone]) {
+    const live = { ...entry, label: 'notes marketing', order: 2, explicitlyCreatedAtSeconds: 200 };
+    const f = fixture(t, [earlier, live]);
+    assert.equal(f.update('upsert', [{ ...live, label: 'renamed' }]).outcome, 'updated');
+    const rows = JSON.parse(f.bytes()).threads;
+    assert.deepEqual(rows[0], earlier);
+    assert.equal(rows[1].label, 'renamed');
+    assert.equal(rows[1].state, 'active');
+    assert.equal(rows.filter(row => row.state === 'active').length, 1);
+  }
+});
+test('a removal reaches the active owner past an earlier removed row holding the same session', t => {
+  for (const earlier of [historical, exactTombstone]) {
+    const live = { ...entry, label: 'notes marketing', order: 2, explicitlyCreatedAtSeconds: 200 };
+    const f = fixture(t, [earlier, live]);
+    f.update('remove', [{ ...live, removedAtSeconds: 300 }]);
+    const rows = JSON.parse(f.bytes()).threads;
+    assert.deepEqual(rows[0], earlier);
+    assert.equal(rows[1].state, 'removed');
+    assert.equal(rows[1].removedAtSeconds, 300);
+    assert.equal(rows[1].label, 'notes marketing');
+  }
+});
+test('the thread ID names the row whatever the row order, so a borrowed ID still cannot split a session', t => {
+  const live = { ...entry, label: 'notes marketing', order: 2, explicitlyCreatedAtSeconds: 200 };
+  for (const rows of [[tombstone, live], [live, tombstone]]) {
+    const f = fixture(t, rows), before = f.bytes();
+    assert.throws(() => f.update('upsert', [{ ...live, threadID: oldKey, label: 'marketing' }]), /already owns this OpenClaw session/);
+    assert.equal(f.bytes(), before);
+  }
+});
+test('a registry that already holds two active owners of one session refuses further writes to it', t => {
+  const first = { ...entry, label: 'marketing', order: 1 }, second = { ...entry, label: 'notes marketing', order: 2 };
+  const f = fixture(t, [first, second]), before = f.bytes();
+  assert.throws(() => f.update('upsert', [{ ...second, label: 'renamed' }]), /already owns this OpenClaw session/);
+  assert.equal(f.bytes(), before);
+  f.update('remove', [{ ...second, removedAtSeconds: 300 }]);
+  assert.deepEqual(JSON.parse(f.bytes()).threads.map(row => row.state), ['removed', 'active']);
+});
+test('a removed row that owns the session outranks an active row that only lists it in its history', t => {
+  const other = 'agent:main:dashboard:other';
+  const lister = { ...entry, threadID: other, label: 'other', order: 1,
+    currentBinding: { ...entry.currentBinding, stableSessionKey: other },
+    bindings: [{ ...entry.currentBinding, state: 'superseded' }, { ...entry.currentBinding, stableSessionKey: other }] };
+  const owner = { ...exactTombstone, threadID: 'durable-owner', order: 2 };
+  const f = fixture(t, [lister, owner]);
+  f.update('upsert', [{ ...entry, label: 'back again', explicitlyCreatedAtSeconds: 200 }]);
+  const rows = JSON.parse(f.bytes()).threads;
+  assert.deepEqual(rows[0], lister);
+  assert.equal(rows[1].state, 'active');
+  assert.equal(rows[1].label, 'back again');
+  assert.equal(rows[1].currentBinding.stableSessionKey, key);
+});
+test('one removal naming every active owner of a session closes them all', t => {
+  const first = { ...entry, label: 'marketing', order: 1 }, second = { ...entry, label: 'notes marketing', order: 2 };
+  const copy = { ...entry, threadID: 'durable-copy', label: 'copy', order: 3 };
+  const f = fixture(t, [first, second, copy]);
+  f.update('remove', [second, first, copy].map(row => ({ ...row, removedAtSeconds: 300 })));
+  const rows = JSON.parse(f.bytes()).threads;
+  assert.deepEqual(rows.map(row => [row.label, row.state, row.removedAtSeconds]),
+    [['notes marketing', 'removed', 300], ['marketing', 'removed', 300], ['copy', 'removed', 300]]);
+});

@@ -12,7 +12,7 @@ import type { GatewayPromptAttachment, PromptAttachment } from '../prompt/prompt
 import type { WorkspaceMessage, WorkspaceProject } from '../workspace/workspaceTypes';
 import { commandCatalog, commandForInput, outboundCommandText, type GatewayCommand } from './gatewayCommands';
 import type { OpenClawClient, GatewayStatus } from './OpenClawClient';
-import { submissionCommandInput, noThreadNotice } from './submissionCommandInput';
+import { archivedTargetNotice, submissionCommandInput, noThreadNotice } from './submissionCommandInput';
 import { promptWithProjectContext } from './projectPromptContext';
 import { isRecoverableRunInterruption } from './runLifecycle';
 import { commandListText, healthcheckText, sessionStatusText, workspaceContextText } from './sessionCommandProjection';
@@ -66,6 +66,7 @@ type Options = {
   queuedPrompts?: QueuedPromptTracking;
   rejectPromptSubmission?: (sessionKey: string, optimisticID: string) => void;
   models: ModelCommandOwners;
+  nativeArchive: { isArchived(sessionKey: string): boolean };
 };
 
 export function useGatewaySubmission(options: Options) {
@@ -78,6 +79,7 @@ export function useGatewaySubmission(options: Options) {
     const prepared = report && await report; if (prepared === false || prepared?.holds() === false) return false; if (prepared) body = prepared.body;
     const { commandText, commandToken, typedCommand, interrupt, commandArguments, modelIntent, locallyHandled } = submissionCommandInput(body, Boolean(delivery));
     const sessionKey = targetSessionKey.trim();
+    const targetProject = projects.find((project) => project.sessionKey === sessionKey);
     const railCommand = typedCommand === ':close-thread' || typedCommand === ':remove-project';
     const setOwnedDetail = (detail: string, owner = sessionKey) => {
       if (ownsScene() && sessionOwnsDetailPublication(owner, selectedRef.current)) setDetail(detail);
@@ -85,13 +87,14 @@ export function useGatewaySubmission(options: Options) {
     const localAttachments = optimisticAttachments.length ? optimisticAttachments : Array.isArray(attachmentInput) ? attachmentInput : [];
     const hasAttachments = localAttachments.length > 0;
     if ((!body.trim() && !hasAttachments) || !sessionKey) return false;
+    const archived = archivedTargetNotice(body, Boolean(delivery), sessionKey, options.nativeArchive); if (archived) { setOwnedDetail(archived); return false; }
     // Recovery and retained diagnostics work offline. Other commands need live hello-ok.
     if (status !== 'connected' && !gatewayCommandRunsDisconnected(typedCommand)) { setOwnedDetail(disconnectedSendNotice); return false; }
     const activeRunAtInvocation = runRegistry.current.runFor(sessionKey);
     const ownsActiveTarget = () => ownsScene() && selectedRef.current === sessionKey && runRegistry.current.runFor(sessionKey) === activeRunAtInvocation;
     if (!delivery && body.trim() === 'interrupt') {
       try {
-        const result = await awaitOwned(submitQueuedInterrupt({ scope: { sessionKey, sessionId: projects.find(value => value.sessionKey === sessionKey)?.sessionId ?? '', predecessorRunId: activeRunAtInvocation },
+        const result = await awaitOwned(submitQueuedInterrupt({ scope: { sessionKey, sessionId: targetProject?.sessionId ?? '', predecessorRunId: activeRunAtInvocation },
           tracking: options.queuedPrompts, attachments: typeof attachmentInput === 'function' ? attachmentInput() : attachmentInput, hasPreviewAttachments: hasAttachments,
           owns: ownsActiveTarget }));
         setOwnedDetail(result.detail); return result.accepted;
@@ -125,7 +128,7 @@ export function useGatewaySubmission(options: Options) {
       const submittedAttachments = localAttachments.filter((preview) => attachments.some((attachment) => attachment.id === preview.id));
       if (optimisticID && selectedRef.current === sessionKey) {
         // Steering a running Claude CLI turn seals its live text above the prompt.
-        const sealRun = disposition === 'active-run-input' && projects.find(project => project.sessionKey === sessionKey)?.agentRuntime === 'claude-cli' ? activeRunAtInvocation ?? '' : '';
+        const sealRun = disposition === 'active-run-input' && targetProject?.agentRuntime === 'claude-cli' ? activeRunAtInvocation ?? '' : '';
         updateSessionMessages(sessionKey, (current) => current.some(row => row.idempotencyKey === submissionID) ? current : sealLiveChatForSteer(current, { ...localPromptMessage(optimisticID, submissionID, sessionKey, delivery ? privateQuestionText(body) : body, submittedAttachments, activeRunAtInvocation), ...(delivery ? { asyncQuestionAnswerText: body, ...(delivery.replyToId ? { asyncQuestionReplyToId: delivery.replyToId } : {}) } : {}) }, sealRun), 'optimistic-prompt');
         promptRowStands = true;
       }
@@ -152,13 +155,11 @@ export function useGatewaySubmission(options: Options) {
       } else if (typedCommand === ':diagnostics') {
         appendIfSelected(await diagnosticsCommandOutput(commandArguments, messages, sessionKey));
       } else if (modelIntent) {
-        const sessionId = projects.find((project) => project.sessionKey === sessionKey)?.sessionId;
-        appendIfSelected(await runModelCommand(client, modelIntent, { sessionKey, sessionId, owns: ownsActiveTarget }, awaitOwned, options.models));
+        appendIfSelected(await runModelCommand(client, modelIntent, { sessionKey, sessionId: targetProject?.sessionId, owns: ownsActiveTarget }, awaitOwned, options.models));
         if (modelIntent.type === 'switch') await awaitOwned(loadSessions(false, sessionKey, false));
       } else if (typedCommand === ':context') {
-        const project = projects.find((candidate) => candidate.sessionKey === sessionKey);
-        if (!project) throw new Error(':context could not find the selected workspace.');
-        appendIfSelected(workspaceContextText(project, status, Boolean(activeRunAtInvocation), commandCatalog(commands).length));
+        if (!targetProject) throw new Error(':context could not find the selected workspace.');
+        appendIfSelected(workspaceContextText(targetProject, status, Boolean(activeRunAtInvocation), commandCatalog(commands).length));
       } else if (typedCommand === ':healthcheck') {
         appendIfSelected(healthcheckText(await awaitOwned(client.health())));
       } else if (typedCommand === ':approvals') {
@@ -179,25 +180,24 @@ export function useGatewaySubmission(options: Options) {
         runSessionKey = result.selectedKey; acceptedRunId = result.runId ?? '';
         acceptThreadRegistryMutation(result.registryPayload, result.selectedKey);
         if (acceptedRunId) { runRegistry.current.registerRun(runSessionKey, acceptedRunId); persistRuns(); preserveRun = true; startRunMonitor(acceptedRunId, runSessionKey); }
-        launchGuardedBackgroundTask(() => loadSessions(false, result.selectedKey, false), (error) => setOwnedDetail(error instanceof Error ? error.message : 'thread refresh failed', result.selectedKey)); appendIfSelected(result.message);
+        refreshAfterMutation(result.selectedKey); appendIfSelected(result.message);
       } else if (railCommand) { // :close-thread or :remove-project
         const result = await awaitOwned((typedCommand === ':close-thread' ? closeWorkspaceThread : removeWorkspaceProject)(client, projects, sessionKey, registrySnapshot.current ?? {}, runRegistry.current.hasObservedWork(sessionKey), commandArguments));
         runSessionKey = result.selectedKey || sessionKey;
         acceptThreadRegistryMutation(result.registryPayload, result.selectedKey);
-        launchGuardedBackgroundTask(() => loadSessions(false, result.selectedKey, false), (error) => setOwnedDetail(error instanceof Error ? error.message : 'thread refresh failed', result.selectedKey)); appendIfSelected(result.message);
+        refreshAfterMutation(result.selectedKey); appendIfSelected(result.message);
         setDetail(result.message);
       } else {
-        const selectedProject = projects.find((project) => project.sessionKey === sessionKey);
-        const outbound = delivery ? body : interrupt ? promptWithProjectContext(commandArguments, selectedProject) : commandText
+        const outbound = delivery ? body : interrupt ? promptWithProjectContext(commandArguments, targetProject) : commandText
           ? outboundCommandText(resolvedCommand, commandToken, commandArguments)
-          : promptWithProjectContext(body, selectedProject);
+          : promptWithProjectContext(body, targetProject);
         prepared?.assertHolds();
         delivery?.onState?.('sending');
         if (interrupt) setOwnedDetail('interrupt requested; waiting for the active run to stop');
         const sendArgs = interrupt || (disposition === 'active-run-input' && !delivery) ? [activeRunSendControl(activeRunAtInvocation, interrupt)] : disposition === 'active-run-input' ? ['steer' as const] : [];
         const result = await awaitOwned(delivery
           ? client.send(sessionKey, outbound, attachments, submissionID || undefined, sendArgs[0], delivery.replyToId).then(payload => ({ payload, followupRunId: '' }))
-          : sendWithQueuedFallback({ client, sessionKey, ...(selectedProject?.sessionId ? { sessionId: selectedProject.sessionId } : {}), text: body, outbound, attachments,
+          : sendWithQueuedFallback({ client, sessionKey, ...(targetProject?.sessionId ? { sessionId: targetProject.sessionId } : {}), text: body, outbound, attachments,
             submissionId: submissionID, control: typeof sendArgs[0] === 'object' ? sendArgs[0] : undefined,
             tracking: !commandText ? options.queuedPrompts : undefined,
             ownsFallback: () => ownsActiveTarget() && prepared?.holds() !== false,
@@ -269,8 +269,11 @@ export function useGatewaySubmission(options: Options) {
       }
     }
 
+    function refreshAfterMutation(key: string) {
+      launchGuardedBackgroundTask(() => loadSessions(false, key, false), (error) => setOwnedDetail(error instanceof Error ? error.message : 'thread refresh failed', key));
+    }
     function appendIfSelected(message: string, role: WorkspaceMessage['role'] = 'command') {
       updateSessionMessages(runSessionKey, (current) => [...current, commandMessage(runSessionKey, message, role)]);
     }
-  }, [acceptThreadRegistryMutation, client, commands, decideApproval, loadHistory, loadPendingApprovals, loadSessions, messages, options.models, options.queuedPrompts, options.rejectPromptSubmission, persistRuns, preparePromptSubmission, projects, publishSelectedRun, reconnect, recordLocalInteraction, registrySnapshot, repair, runRegistry, scenePublicationAuthority, selectedRef, setDetail, startRunMonitor, status, updateSessionMessages]);
+  }, [acceptThreadRegistryMutation, client, commands, decideApproval, loadHistory, loadPendingApprovals, loadSessions, messages, options.models, options.nativeArchive, options.queuedPrompts, options.rejectPromptSubmission, persistRuns, preparePromptSubmission, projects, publishSelectedRun, reconnect, recordLocalInteraction, registrySnapshot, repair, runRegistry, scenePublicationAuthority, selectedRef, setDetail, startRunMonitor, status, updateSessionMessages]);
 }

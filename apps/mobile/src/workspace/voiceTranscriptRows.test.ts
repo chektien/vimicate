@@ -19,8 +19,44 @@ describe('Live Voice transcript rows', () => {
     expect(byText('typed prompt')?.voiceSpoken).toBeUndefined();
   });
 
+  // OpenClaw 2026.12.10 marks the voice model's own speech in a native
+  // provider-owned call (`buildPersistedVoiceMessage`, `providerOwned`). The
+  // backing agent's answer is a separate, unmarked reply.
+  it('reads the provider-owned presentation marker on assistant speech only', () => {
+    const marked = { ...assistant, __openclaw: { ...assistant.__openclaw, voiceTranscript: 'provider-owned' } };
+    const answer = { role: 'assistant', content: [{ type: 'text', text: 'The backing answer.' }], api: 'cli', provider: 'claude-cli', stopReason: 'stop',
+      timestamp: 1_795_000_001_500, __openclaw: { id: 'answer-1', seq: 14, runId: 'talk-realtime-relay-consult-1' } };
+    const rows = messagesFromPayload({ messages: [user, marked, answer] });
+    const byText = (text: string) => rows.find(row => row.text === text);
+    expect(byText('Let me check that in the thread.')).toMatchObject({ role: 'assistant', voiceSpoken: true, voiceTranscript: true });
+    expect(byText('What is the date today?')?.voiceTranscript).toBeUndefined();
+    expect(byText('The backing answer.')).toMatchObject({ role: 'assistant' });
+    expect(byText('The backing answer.')?.voiceTranscript).toBeUndefined();
+    expect(byText('The backing answer.')?.voiceSpoken).toBeUndefined();
+  });
+
+  it('keeps older and chat-backed speech unmarked, and refuses the marker on other roles or values', () => {
+    const spokenUser = { ...user, __openclaw: { ...user.__openclaw, voiceTranscript: 'provider-owned' } };
+    const other = { ...assistant, __openclaw: { ...assistant.__openclaw, voiceTranscript: 'chat-backed' } };
+    const rows = messagesFromPayload({ messages: [spokenUser, assistant, other] });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every(row => row.voiceTranscript === undefined)).toBe(true);
+  });
+
   it('never infers voice from other provenance', () => {
     const rows = messagesFromPayload({ messages: [{ ...user, provenance: { kind: 'realtime_voice', sourceChannel: 'chat' } }, { ...assistant, provenance: { kind: 'inter_session' } }] });
     expect(rows.every(row => row.voiceSpoken === undefined)).toBe(true);
+  });
+
+  // One wire message can publish several rows, and a row can be reclassified. Only the
+  // row that is the speech itself carries the voice facts, as the cache restores them.
+  it('keeps voice attribution off tool rows derived from a spoken message', () => {
+    const marked = { ...assistant, content: [...assistant.content, { type: 'toolCall', id: 'call-1', name: 'read', arguments: { path: 'notes.md' } }],
+      __openclaw: { ...assistant.__openclaw, voiceTranscript: 'provider-owned' } };
+    const rows = messagesFromPayload({ messages: [marked] });
+    expect(rows.map(row => row.role)).toEqual(['assistant', 'tool']);
+    expect(rows[0]).toMatchObject({ voiceSpoken: true, voiceTranscript: true });
+    expect(rows[1]!.voiceSpoken).toBeUndefined();
+    expect(rows[1]!.voiceTranscript).toBeUndefined();
   });
 });

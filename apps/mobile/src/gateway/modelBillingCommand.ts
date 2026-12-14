@@ -26,7 +26,11 @@ export async function runModelBillingCommand(client: Client, argument: string, t
     if (session.modelProvider !== 'anthropic' || record(session.agentRuntime)?.id !== 'claude-cli' || typeof session.model !== 'string' || !SAFE_NAME.test(session.model)) {
       throw new Error(':model-billing is available in Claude CLI threads with a resolved Claude model.');
     }
-    return { model: session.model, lifecycleRevision: session.lifecycleRevision, active: session.hasActiveRun !== false, locked: session.runtimeSelectionLocked === true };
+    // OpenClaw omits the lifecycle revision until a session's first reset. The patch
+    // sends null then, which OpenClaw checks atomically, so a racing /clear or reset
+    // that keeps the session ID but mints a revision is still refused.
+    const revision = typeof session.lifecycleRevision === 'string' && session.lifecycleRevision ? session.lifecycleRevision : null;
+    return { model: session.model, lifecycleRevision: revision, active: session.hasActiveRun !== false, locked: session.runtimeSelectionLocked === true };
   };
   const readPin = async () => {
     checkOwner();
@@ -58,7 +62,7 @@ export async function runModelBillingCommand(client: Client, argument: string, t
   // Refuse if another client changed the model or started a run while we read accounts.
   const latest = await describe();
   if (latest.model !== before.model || latest.lifecycleRevision !== before.lifecycleRevision) throw new Error('This thread changed. Run :model-billing again.');
-  if (latest.locked || latest.active || typeof latest.lifecycleRevision !== 'string' || !latest.lifecycleRevision) {
+  if (latest.locked || latest.active) {
     throw new Error('Billing can change only in an idle Claude CLI thread with an unlocked model.');
   }
   checkOwner();

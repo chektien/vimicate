@@ -93,7 +93,8 @@ describe('deterministic project registry refresh architecture', () => {
     expect(reloadBranch).toContain("awaitOwned(loadSessions(true, '', true))");
     expect(reloadBranch).not.toContain('loadSessions(true, sessionKey, true)');
     expect(submission).toContain('acceptThreadRegistryMutation(result.registryPayload, result.selectedKey)');
-    expect(submission).toContain('loadSessions(false, result.selectedKey, false)');
+    expect(submission).toContain('launchGuardedBackgroundTask(() => loadSessions(false, key, false)');
+    expect(submission.match(/refreshAfterMutation\(result\.selectedKey\)/g)).toHaveLength(2);
     expect(submission).not.toContain('await awaitOwned(loadSessions(true, result.selectedKey, true))');
     const latestHistory = history.slice(history.indexOf('async function loadLatestHistory('), history.indexOf('async function restoreLatestHistory('));
     expect(latestHistory).toContain('selectedRef.current !== sessionKey');

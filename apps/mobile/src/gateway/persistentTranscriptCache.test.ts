@@ -12,6 +12,16 @@ describe('persistent transcript cache', () => {
     expect(parsedTranscriptCache(JSON.stringify([{ ...withoutProvenance, cliEndTurn: true }]))[0]?.cliEndTurn).toBeUndefined();
   });
 
+  it('restores Live Voice attribution so a relaunch cannot turn collapsed speech back into a second reply', () => {
+    const question: WorkspaceMessage = { id: 'question', role: 'user', text: 'What is the plan?', source: 'history', voiceSpoken: true };
+    const speech: WorkspaceMessage = { id: 'speech', role: 'assistant', text: 'The plan has three steps.', source: 'history', voiceSpoken: true, voiceTranscript: true };
+    const answer: WorkspaceMessage = { id: 'answer', role: 'assistant', text: 'The plan has three steps.', source: 'history' };
+    expect(parsedTranscriptCache(serializedTranscriptCache([question, speech, answer]))).toEqual([question, speech, answer]);
+    // The marker belongs to user and assistant speech only, and is never trusted on another role.
+    const forged = JSON.stringify({ version: 1, messages: [{ id: 'tool', role: 'tool', text: 'x', voiceSpoken: true, voiceTranscript: true }, { ...question, voiceTranscript: true }] });
+    expect(parsedTranscriptCache(forged).map(row => [row.voiceSpoken, row.voiceTranscript])).toEqual([[undefined, undefined], [true, undefined]]);
+  });
+
   it('does not persist a process-owned full-message loading lock and repairs legacy cached locks', () => {
     const row: WorkspaceMessage = { id: 'row', role: 'assistant', text: 'partial...(truncated)...', source: 'history', sessionKey: 'one', recovery: { sourceMessageId: 'source', state: 'loading', detail: 'loading full response…' } };
     const payload = serializedTranscriptCache([row]);

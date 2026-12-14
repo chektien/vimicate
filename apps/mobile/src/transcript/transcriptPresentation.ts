@@ -38,7 +38,8 @@ export function transcriptRolePresentation(role: WorkspaceMessageRole): Transcri
  * their own glyph rather than as typed turns: green for what you said, blue for
  * what the voice said back. They carry no authored-prompt band.
  */
-export function transcriptMessagePresentation(message: Pick<WorkspaceMessage, 'role' | 'voiceSpoken'>): TranscriptRolePresentation {
+export function transcriptMessagePresentation(message: Pick<WorkspaceMessage, 'role' | 'voiceSpoken' | 'toolGroup'>): TranscriptRolePresentation {
+  if (message.toolGroup?.kind === 'voice') return fixed('≋', colors.blue, 'activity');
   if (message.voiceSpoken === true && (message.role === 'user' || message.role === 'assistant')) return fixed('≋', message.role === 'user' ? colors.activeAccent : colors.blue, 'conversation');
   return transcriptRolePresentation(message.role);
 }
@@ -46,7 +47,7 @@ export function transcriptMessagePresentation(message: Pick<WorkspaceMessage, 'r
 // Claude Code's fixed opening for an automatic context-compaction summary.
 const CONTEXT_SUMMARY = /^This session is being continued from a previous conversation\b/;
 
-export function transcriptMessageMarker(message: Pick<WorkspaceMessage, 'role' | 'text' | 'voiceSpoken'>) {
+export function transcriptMessageMarker(message: Pick<WorkspaceMessage, 'role' | 'text' | 'voiceSpoken' | 'toolGroup'>) {
   if (message.role === 'boundary' && message.text === '--- compaction ---') return '';
   if (message.role === 'system' && CONTEXT_SUMMARY.test(message.text)) return '§';
   return transcriptMessagePresentation(message).marker;

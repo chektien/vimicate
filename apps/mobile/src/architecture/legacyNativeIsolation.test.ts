@@ -165,7 +165,8 @@ describe('RN architecture isolation invariants', () => {
     const row = source('src/transcript/TranscriptSourceRow.tsx');
     expect(pane).toContain('<Pressable accessible={false} onPress={onFocus}');
     expect(row).toContain('accessibilityRole="button"');
-    expect(row).toContain('const rowAccessibilityLabel = `${message.role}, line ${row.sourceRow + 1}');
+    // A Voice transcript header is a display row, so it is announced as Live Voice rather than by its role.
+    expect(row).toContain("const rowAccessibilityLabel = `${message.toolGroup?.kind === 'voice' ? 'Live Voice' : message.role}, line ${row.sourceRow + 1}");
     expect(row).toContain('accessibilityLabel={rowAccessibilityLabel}');
     expect(row).toContain('<Pressable accessible={false} onPress={onPress}');
   });

@@ -18,15 +18,36 @@ function registryEntryKeys(entry) {
 	for (const binding of Array.isArray(entry?.bindings) ? entry.bindings : []) add(binding?.stableSessionKey);
 	return keys;
 }
+function registryCurrentKeys(entry) {
+	return registryEntryKeys({ threadID: entry?.threadID, currentBinding: entry?.currentBinding });
+}
+function registryKeysOverlap(left, right) {
+	for (const key of left) if (right.has(key)) return true;
+	return false;
+}
 // An exact thread or session key anywhere in the registry outranks a project
 // and label match, so renaming onto a reused label updates the renamed entry
 // instead of reviving an earlier removed entry that shares the new label.
+// Several rows can hold one key, because a removed row keeps its history and a
+// registry can be edited by hand. The row with the incoming thread ID comes
+// first, then a row whose thread ID or current session is the incoming one,
+// then a row that only lists the key in its history. Within each step an
+// active row comes before a removed one, and registry order settles the rest.
+// Keys compare exactly, as the session store reads them.
 function registryFindThreadIndex(threads, incoming, mode) {
+	const incomingID = typeof incoming?.threadID === "string" ? incoming.threadID.trim() : "";
+	const incomingCurrent = registryCurrentKeys(incoming);
 	const incomingKeys = registryEntryKeys(incoming);
-	const keyed = threads.findIndex((candidate) => {
-		const candidateKeys = registryEntryKeys(candidate);
-		for (const key of incomingKeys) if (candidateKeys.has(key)) return true;
-		return false;
+	let keyed = -1;
+	let keyedRank = Infinity;
+	threads.forEach((candidate, index) => {
+		const sameID = incomingID && typeof candidate?.threadID === "string" && candidate.threadID.trim() === incomingID;
+		const step = sameID ? 0
+			: registryKeysOverlap(incomingCurrent, registryCurrentKeys(candidate)) ? 1
+			: registryKeysOverlap(incomingKeys, registryEntryKeys(candidate)) ? 2 : -1;
+		if (step < 0) return;
+		const rank = step * 2 + (candidate?.state === "removed" ? 1 : 0);
+		if (rank < keyedRank) { keyed = index; keyedRank = rank; }
 	});
 	if (keyed >= 0) return keyed;
 	const incomingIdentity = registryEntryIdentity(incoming);

@@ -121,7 +121,8 @@ const snippets = {
   [release.closureFile]: [`    // The ${version} core publisher on stock.`, `    ${pin(core.host.files, core.host.digest)}`,
     `    // Core plus the ${version} Talk publisher.`, `    ${pin(coreTalk.host.files, coreTalk.host.digest)}`],
   'talk-consult-runtime-profiles.mjs': talkPins,
-  'talk-consult-runtime-core-profiles.mjs': [`  // The ${changed.length} owners of the ${version} Talk publisher (\`after\`)${release.coreOwners ? ` and the core-owned ${release.coreOwners.join(', ')}` : ''}. All must match. Stock, core only or any mix refuses.`,
+  'talk-consult-runtime-core-profiles.mjs': [`  // The ${changed.length} owners of the ${version} Talk publisher (\`after\`)${release.coreOwners ? ` and the core-owned ${release.coreOwners.join(', ')}` : ''}. All must match for the core route.`,
+    `  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists ${version}.`,
     `  '${version}': Object.freeze({`, ...ownerLines, '  }),'],
   [release.test]: [`const PUBLISHED = Object.freeze(${JSON.stringify(published, null, 2).replace(/"/gu, '\'')});`],
 };

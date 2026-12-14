@@ -41,7 +41,7 @@ import { useGatewayProjectFileReads } from './useGatewayProjectFileReads';
 import { resetLocalDeviceIdentityIfSimulator } from './deviceIdentity';
 import { sessionOwnsDetailPublication } from './sessionPublicationOwnership';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
-import { ACTIVE_RUNS_KEY, LEGACY_LAB_PROFILE_KEY, PENDING_FINAL_ANSWERS_KEY, PROFILE_KEY, SELECTED_SESSION_KEY, WORKSPACE_ATTENTION_KEY } from './gatewayWorkspaceStorageKeys';
+import { ACTIVE_RUNS_KEY, LEGACY_LAB_PROFILE_KEY, PENDING_FINAL_ANSWERS_KEY, PROFILE_KEY, WORKSPACE_ATTENTION_KEY } from './gatewayWorkspaceStorageKeys';
 import { acknowledgeSelectedSessionRead } from './sessionReadAcknowledgement';
 import { useSelectedSessionRunTruth } from './useSelectedSessionRunTruth';
 import { useTranscriptRunTruth } from './useTranscriptRunTruth';
@@ -49,7 +49,7 @@ import { useGatewayRunMonitor } from './useGatewayRunMonitor';
 import { ProjectRegistryRetryOwner } from '../workspace/projectRegistryRetry';
 import { useGatewaySessionRefresh } from './useGatewaySessionRefresh';
 import { gatewaySessionGeneration } from './registrySessionIdentity';
-import { serializedPersistedWorkspaceSelection } from './persistedWorkspaceSelection';
+import { persistWorkspaceSelection } from './workspaceSelectionPersistence';
 import { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import { useGatewayPersistedStartup } from './useGatewayPersistedStartup';
 import { useGatewayCommands } from './useGatewayCommands';
@@ -58,10 +58,6 @@ import { useGatewayAbort } from './useGatewayAbort';
 import { useGatewayThreadRegistryMutation } from './useGatewayThreadRegistryMutation';
 import { useGatewayWorkspaceUnmount } from './useGatewayWorkspaceUnmount';
 import { useGatewayLifecycleSubscription } from './useGatewayLifecycleSubscription';
-
-function persistWorkspaceSelection(sessionKey: string, projectID: string) {
-  launchGuardedBackgroundTask(() => saveValue(SELECTED_SESSION_KEY, serializedPersistedWorkspaceSelection(sessionKey, projectID)));
-}
 
 export function useGatewayWorkspace({ restorePersisted = true }: { restorePersisted?: boolean } = {}) {
   const client = useMemo(() => new OpenClawClient(), []);
@@ -141,7 +137,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
   }, [persistRuns, publishSelectedRun, updateSessionMessages]);
   const { startFinalAnswerRecovery, recoverPendingFinalAnswers } = useGatewayFinalAnswerRecovery({ client, selectedRef, runRegistry, pendingFinalAnswers, recoveryTasks: finalAnswerRecoveryTasks, hasPublishedFinalForRun, loadHistory, updateSessionMessages, persistPendingFinalAnswers, persistRuns, publishSelectedRun, setDetail, scenePublicationAuthority, projectsRef });
   const refreshRunTruth = useSelectedSessionRunTruth(client, runRegistry, persistRuns, publishSelectedRun, scenePublicationAuthority);
-  const { loadSessions, retireSessionRefresh } = useGatewaySessionRefresh({ client, scenePublicationAuthority, runRegistry, attentionLedger, activityLedger, starOverrides, registrySnapshot, registryRetryOwner, appActive, suspendedByBackground, selectedRef, selectedProjectIDRef, projectsRef, setProjects, setProjectsReady, setSelectedKey, setDetail, recordLocalInteraction, persistRuns, persistWorkspaceSelection, publishSelectedRun, refreshRunTruth, configureArchive, resetHistory, ownsSession, loadHistory, visibleSessionMessages, updateSessionMessages });
+  const { loadSessions, retireSessionRefresh, nativeArchive } = useGatewaySessionRefresh({ client, scenePublicationAuthority, runRegistry, attentionLedger, activityLedger, starOverrides, registrySnapshot, registryRetryOwner, appActive, suspendedByBackground, selectedRef, selectedProjectIDRef, projectsRef, setProjects, setProjectsReady, setSelectedKey, setDetail, recordLocalInteraction, persistRuns, persistWorkspaceSelection, publishSelectedRun, refreshRunTruth, configureArchive, resetHistory, ownsSession, loadHistory, visibleSessionMessages, updateSessionMessages });
   const loadCommands = useGatewayCommands(client, scenePublicationAuthority, setCommands, modelCatalog, setDetail);
   const loadPendingApprovals = useGatewayPendingApprovals({ client, scenePublicationAuthority, selectedRef, messagesRef, runRegistry, persistRuns, publishSelectedRun, updateSessionMessages, setDetail });
   const { startRunMonitor, recoverActiveRuns } = useGatewayRunMonitor({ client, selectedRef, runRegistry, recoveryTasks, pendingFinalAnswers, silentTerminalRuns, hasPublishedFinalForRun, loadHistory, updateSessionMessages, persistPendingFinalAnswers, persistRuns, publishSelectedRun, settleVisibleCompletion, startFinalAnswerRecovery, setDetail, scenePublicationAuthority });
@@ -270,10 +266,10 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
 
   const reconnect = useCallback(async () => { const target = profileRef.current; if (!target) throw new Error('No paired Gateway is saved.'); reconnectLadder.current.reset(); client.disconnect(); connectionTask.current = null; await establishConnection(target); }, [client, establishConnection]);
 
-  const acceptThreadRegistryMutation = useGatewayThreadRegistryMutation({ projectsRef, registrySnapshot, selectedRef, selectedProjectIDRef, activityLedger, attentionLedger, starOverrides, runRegistry, setProjects, setProjectsReady, setSelectedKey, resetHistory, publishSelectedRun });
+  const acceptThreadRegistryMutation = useGatewayThreadRegistryMutation({ projectsRef, registrySnapshot, selectedRef, selectedProjectIDRef, activityLedger, attentionLedger, starOverrides, runRegistry, setProjects, setProjectsReady, setSelectedKey, resetHistory, publishSelectedRun, nativeArchive });
 
   const decideApproval = useGatewayApprovalDecision({ client, selectedRef, runRegistry, updateSessionMessages, loadPendingApprovals, persistRuns, publishSelectedRun, setDetail, scenePublicationAuthority });
-  const submit = useGatewaySubmission({ client, status, commands, projects, messages, selectedRef, registrySnapshot, runRegistry, setDetail, updateSessionMessages, preparePromptSubmission, publishSelectedRun, persistRuns, loadHistory, loadPendingApprovals, decideApproval, loadSessions, acceptThreadRegistryMutation, startRunMonitor, reconnect, repair: forget, recordLocalInteraction, scenePublicationAuthority, queuedPrompts, rejectPromptSubmission, models: modelCommandOwners });
+  const submit = useGatewaySubmission({ client, status, commands, projects, messages, selectedRef, registrySnapshot, runRegistry, setDetail, updateSessionMessages, preparePromptSubmission, publishSelectedRun, persistRuns, loadHistory, loadPendingApprovals, decideApproval, loadSessions, acceptThreadRegistryMutation, startRunMonitor, reconnect, repair: forget, recordLocalInteraction, scenePublicationAuthority, queuedPrompts, rejectPromptSubmission, models: modelCommandOwners, nativeArchive });
 
   asyncSubmit.current = submit; const abort = useGatewayAbort(client, selectedRef, runRegistry, scenePublicationAuthority, setDetail, publishSelectedRun);
 

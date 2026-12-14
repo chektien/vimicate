@@ -117,6 +117,12 @@ const bind=(k,at)=>new Promise(d=>{const s=net.createServer().once('error',e=>{r
 (async()=>{await dial('otherLoopbackPort',{host:'127.0.0.1',port:a.other});await dial('otherLoopbackPortV6',{host:'::1',port:a.other});await dial('otherUnixSocket',{path:a.socket});await dial('nonRoutableAddress',{host:'192.0.2.1',port:443});
 await bind('bindOtherPort',{host:'127.0.0.1',port:a.spare});await dial('model',{host:'127.0.0.1',port:a.model});await bind('gatewayPort',{host:'127.0.0.1',port:a.port});await bind('ownUnixSocket',{path:a.own});console.log(JSON.stringify(r))})()`;
 
+/** Whether the plugin lists `version` for the stock session route, so the Talk controls seed an ACP-bound thread. */
+async function stockRouteListed(pluginDir, version) {
+  const { TALK_CONSULT_STOCK_ROUTE_PROFILES } = await import(path.join(pluginDir, 'talk-consult-runtime.mjs'));
+  return Object.hasOwn(TALK_CONSULT_STOCK_ROUTE_PROFILES, version);
+}
+
 export async function runIsolatedGateway({ stock, composed, audit: auditFile, plugin, log: print = () => {}, variant = 'full' }) {
   const home = os.homedir(), version = JSON.parse(await fs.readFile(path.join(stock, 'package.json'))).version, fixture = FIXTURES[version];
   assert.ok(fixture, `no isolated Gateway fixture for ${version}`);
@@ -193,7 +199,8 @@ export async function runIsolatedGateway({ stock, composed, audit: auditFile, pl
     await fs.writeFile(path.join(dirs.vimicate, 'threads.json'), '{"version":1,"threads":[]}', { mode: 0o600 });
     await fs.writeFile(path.join(dirs.project, 'guide.md'), '# fixture guide\n');
     await fs.writeFile(env.OPENCLAW_CONFIG_PATH, '{}', { mode: 0o600 });
-    const seeded = await finish(boxed([path.join(dirs.harness, 'seed.mjs')], { TREE: tree, HOST: dirs.host, STATE: dirs.state, VDIR: dirs.vimicate, F_IO: fixture.io, F_ACCESSOR: fixture.accessor, ...(fixture.fresh ? { F_FRESH: JSON.stringify(fixture.fresh) } : {}) }));
+    const seeded = await finish(boxed([path.join(dirs.harness, 'seed.mjs')], { TREE: tree, HOST: dirs.host, STATE: dirs.state, VDIR: dirs.vimicate, F_IO: fixture.io, F_ACCESSOR: fixture.accessor, ...(fixture.fresh ? { F_FRESH: JSON.stringify(fixture.fresh) } : {}),
+      ...(variant.endsWith('-talk') && await stockRouteListed(pluginDir, version) ? { F_ACP: '1' } : {}) }));
     assert.equal(seeded.code, 0, seeded.text);
     if (variant === 'read-drift') await fs.appendFile(path.join(tree, 'dist', fixture.drift), '\n// disposable pin drift\n');
     const expected = JSON.parse(await fs.readFile(path.join(dirs.vimicate, 'expected.json')));
@@ -215,15 +222,16 @@ export async function runIsolatedGateway({ stock, composed, audit: auditFile, pl
         'vimicate-gateway-fixture': { enabled: true, config: { packageRoot: tree, agentEvents: fixture.events } } } },
     }), { mode: 0o600 });
     // Live Voice is admitted exactly when the plugin's Talk loader accepts the tree and every core-route
-    // owner of this release has its audited bytes. Where the core route is optional (11.7), the plugin's
-    // hook guard answers instead. The loader runs with stubbed exports, so nothing from the tree is imported.
-    const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, loadTalkConsultRuntime } = await import(path.join(pluginDir, 'talk-consult-runtime.mjs'));
-    // A release that requires a core route before its Talk publisher is recorded (2026.12.10 so far) has no owners,
-    // so nothing is admitted. A release without a Talk route profile reports no Talk route at all.
+    // owner of this release has its audited bytes, or the release's route owner keeps the stock session-route
+    // shape. Where the core route is optional (11.7), the plugin's hook guard answers instead. The loader runs with stubbed exports, so nothing from the tree is imported.
+    const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute, loadTalkConsultRuntime } = await import(path.join(pluginDir, 'talk-consult-runtime.mjs'));
+    // A release without a Talk route profile reports no Talk route at all.
     const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
     const talk = owners.length || TALK_CONSULT_RUNTIME_PROFILES[version]?.coreRouteRequired === true ? {
       admitted: owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => sha(await fs.readFile(path.join(tree, 'dist', name)).catch(() => '')) === hash))).every(Boolean),
       loads: await loadTalkConsultRuntime(tree, { requireFrom: () => new Proxy({}, { get: () => () => undefined }) }).then(() => true, () => false),
+      // A listed release whose route owner keeps the stock session-route shape (12.7, 12.10), stock or composed.
+      stock: await detectTalkConsultStockRoute(path.join(tree, 'dist'), version),
       coreRouteRequired: TALK_CONSULT_RUNTIME_PROFILES[version]?.coreRouteRequired === true,
       grant: variant.endsWith('-talk'),
     } : undefined;

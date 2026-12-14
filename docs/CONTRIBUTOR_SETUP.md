@@ -300,13 +300,25 @@ voice model on the Gateway talks with you and hands spoken requests to the
 thread's own model as ordinary work. The call can continue in the background
 and with the screen locked.
 
-**Live Voice does not start on stock OpenClaw.** On stock 2026.12.10 and
-2026.12.7 the included plugin cannot confirm that voice work will stay on the
-thread's model, so the app refuses to start a call. The compatibility checker reports
-`Live Voice blocked: core-route-unverified`, and the app shows "This Gateway
-can't keep voice work on the thread's model yet". Admitting a call needs changes
-to OpenClaw's Talk route on the Gateway. Those changes are not part of this
-repository or of any stock OpenClaw package the plugin supports.
+**Live Voice can start on stock OpenClaw 2026.12.10 and 2026.12.7.** On these
+releases OpenClaw runs a spoken request as an ordinary turn of the thread. It
+uses the thread's own provider, model, runtime and pinned auth profile, as a
+typed message would. The included plugin recognises this route, and the
+compatibility checker reports `Live Voice admitted: stock-session-route`. A plugin
+built from an earlier revision of this source refuses the call instead. The
+routing was checked by running OpenClaw's own Talk code against stand-in
+providers. A complete call against a stock Gateway has not yet been checked on
+a device.
+
+The app refuses a call in a thread that Live Voice does not hand work to.
+That covers a thread bound to an external ACP agent, a thread whose model
+selection is locked, and a thread whose model the plugin cannot confirm.
+For an ACP-bound thread the app says Live Voice can't start in this thread.
+For the other two it says "This Gateway can't keep voice work on the thread's
+model yet" and names the reason. Type the request in the thread instead. The
+app checks this once, when a call starts. Other
+OpenClaw releases, older or newer, refuse Live Voice until the plugin lists
+them.
 
 The app code is built for OpenAI GPT-Live through OpenClaw's Gateway relay,
 selected with `talk.realtime.model`. The maintainer uses `gpt-live-1.1-codex`.
@@ -339,7 +351,7 @@ an automatic OpenClaw updater.
 | A setup code fails or has already been used | Generate a fresh code for the same Gateway and complete device approval. |
 | A new thread cannot be created | Send the first prompt in its parent project to initialize the Gateway session. |
 | The agent replies in text instead of showing a question card | Check that the provider and harness support structured questions. |
-| Live Voice says the Gateway can't keep voice work on the thread's model | This is expected on stock OpenClaw. See [Live Voice](#live-voice). |
+| Live Voice says the Gateway can't keep voice work on the thread's model | Read the reason it gives. A locked model selection, a model the plugin cannot confirm, an older plugin build or an OpenClaw release other than 2026.12.10 or 2026.12.7 refuses the call. An ACP-bound thread gets its own message. See [Live Voice](#live-voice). |
 | Shared iCloud Downloads is unavailable | This optional feature needs an iCloud directory on the host. Registered project files work without it. |
 
 For bug reports and source checks, see [Contributing](../CONTRIBUTING.md).

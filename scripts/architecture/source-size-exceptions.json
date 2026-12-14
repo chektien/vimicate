@@ -15,8 +15,8 @@
     "plan": "Follow docs/decisions/latest-history-loading.md; retain one history cache and request authority."
   },
   "apps/mobile/src/gateway/useGatewayWorkspace.ts": {
-    "lines": 273,
-    "bytes": 27654,
+    "lines": 270,
+    "bytes": 27455,
     "plan": "Extract cohesive workspace actions on next change without duplicating session state."
   },
   "apps/mobile/src/projectFiles/useProjectFilesController.ts": {
