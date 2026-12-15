@@ -5,7 +5,8 @@
  * the owners the 2026.11.7 `talk-consult-session-route` backport produces (hashes from
  * `openclaw-runtime-20261107-audit.json`). Every profile pins a nonempty set of owner
  * hashes; a version alone never qualifies, and any other bytes keep the fail-closed route
- * guard. On 11.11 the outer consult owner checks the target and spawned parent
+ * guard. An owner value is one exact hash, or a frozen list of distinct exact hashes where
+ * that owner has more than one audited output (`talkConsultCoreRouteHashes`). On 11.11 the outer consult owner checks the target and spawned parent
  * locks before dispatch, preserving the refusal even though the lower-level
  * controller no longer checks them.
  */
@@ -92,13 +93,32 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
   }),
   // The 5 owners of the 2026.12.10 Talk publisher (`after`) and the core-owned agent-command-0wI2Z9vE.mjs. All must match for the core route.
   // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists 2026.12.10.
+  // The two GPT-Live delegation controller copies each accept two audited outputs: the first Talk output, and the
+  // later one that sends no spoken launch acknowledgment. One plugin build therefore serves either Talk output and a
+  // rollback between them. Every other owner keeps one exact hash.
   '2026.12.10': Object.freeze({
     'agent-consult-tool-CCU5qa7O.mjs': 'f6252e8331fbc0071e371212ec8d9250b10ee12fa54568217152a83907559a98',
-    'extensions/openai/capability-catalog.js': 'd11c9f3ce7d1679857c165d3859378829d59c0da11020bba1fc3975db5ecb5d8',
+    'extensions/openai/capability-catalog.js': Object.freeze([
+      'd11c9f3ce7d1679857c165d3859378829d59c0da11020bba1fc3975db5ecb5d8',
+      'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+    ]),
     'handlers-DCAI00R7.mjs': '102d8acc81d031953a5f9084bd87562a40cccd6d5a7a0d9d5c8173ba0c5b20f1',
     'plugin-sdk/realtime-voice-provider.js': 'f7cabb4fd4e0e9b7c4af2c47d524524bed87c03563512403840a0b09e79688eb',
-    'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': 'ed471c68193eb38c7a61cfb64f05de1881b1c9fb6b34c395a70444794e40beca',
+    'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': Object.freeze([
+      'ed471c68193eb38c7a61cfb64f05de1881b1c9fb6b34c395a70444794e40beca',
+      '3303bcbfce72e15dafff612f1486f7b32b733559d7cf97273d9354408f057234',
+    ]),
     'agent-command-0wI2Z9vE.mjs': '8da6c2fa6bbb439f791668c18cea72607c902dd87b7aa8ed61ba6b7285fc8018',
+  }),
+  // The 5 owners of the 2026.12.11 Talk publisher (`after`) and the core-owned agent-command-pBLkHEgY.mjs. All must match for the core route.
+  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists 2026.12.11.
+  '2026.12.11': Object.freeze({
+    'agent-consult-tool-CCU5qa7O.mjs': 'f6252e8331fbc0071e371212ec8d9250b10ee12fa54568217152a83907559a98',
+    'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+    'handlers-DztDytir.mjs': 'cdc974eb34d4ede97b0b5cdf5bc5f7822a46a42fe5e1b6a18c7b18a02cd60763',
+    'plugin-sdk/realtime-voice-provider.js': 'f7cabb4fd4e0e9b7c4af2c47d524524bed87c03563512403840a0b09e79688eb',
+    'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': '3303bcbfce72e15dafff612f1486f7b32b733559d7cf97273d9354408f057234',
+    'agent-command-pBLkHEgY.mjs': 'b9a61cea2a20e52cfe5c5277edb90d63640ffb9d261edfb2a149ba3e0494b2d3',
   }),
 });
 
@@ -107,9 +127,9 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
  * (openclaw#199379, whose merge is an ancestor of the v2026.12.7 and later tags). The consult goes through
  * `agentCommandFromGatewayIngress` with `allowModelOverride: false` inside the session's own turn, so
  * it uses the thread's provider, model, runtime and pinned auth profile as a typed message would. A
- * behavioural probe of the stock npm packages on 13 December 2026 confirmed that for embedded, Claude
- * CLI, Codex-runtime and auth-pinned threads, through both the session runtime and the host consult
- * runner. The plugin reports an ACP-bound thread on these releases as `acp-session`, and the app
+ * behavioural probe of the stock npm packages on 13 December 2026 (2026.12.7 and 2026.12.10) and 14 December
+ * (2026.12.11) confirmed that for embedded, Claude CLI, Codex-runtime and auth-pinned threads, through both the
+ * session runtime and the host consult runner. The plugin reports an ACP-bound thread on these releases as `acp-session`, and the app
  * refuses Live Voice there.
  *
  * A version qualifies only when it is listed here with its route owner, and the owner must still have
@@ -120,4 +140,5 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
 export const TALK_CONSULT_STOCK_ROUTE_PROFILES = Object.freeze({
   '2026.12.7': Object.freeze({ owner: 'handlers-BxGKYs_M.mjs' }),
   '2026.12.10': Object.freeze({ owner: 'handlers-DCAI00R7.mjs' }),
+  '2026.12.11': Object.freeze({ owner: 'handlers-DztDytir.mjs' }),
 });

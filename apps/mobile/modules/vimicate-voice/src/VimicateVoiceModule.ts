@@ -20,6 +20,7 @@ export type VoiceAudioEvent =
 export type VoiceResumeResult = { resumed: true; route: string } | { resumed: false };
 
 export type VoiceInterruptionEvent = { type: 'interruption'; phase: 'began' | 'ended'; shouldResume?: boolean; id?: number };
+export type VoiceControlEvent = Exclude<VoiceAudioEvent, { type: 'frame' }>;
 
 /**
  * The Live Voice audio leaf the voice owner drives. Tests supply a fake. Each
@@ -45,6 +46,8 @@ export interface VoiceAudio {
   subscribe(listener: (event: VoiceAudioEvent) => void): () => void;
   /** Interruption notices alone, without the frame stream. */
   subscribeInterruptions?(listener: (event: VoiceInterruptionEvent) => void): () => void;
+  /** Every notice but frames (playback, rebuilds, interruptions, routes), so an engine owner hears them without a second frame stream. */
+  subscribeControl?(listener: (event: VoiceControlEvent) => void): () => void;
 }
 
 type Events = {
@@ -115,28 +118,37 @@ export const nativeVoiceAudio: VoiceAudio = {
   },
   subscribe(listener) {
     if (!nativeModule) return ignore;
-    const subscriptions = [
-      nativeModule.addListener('onAudioFrame', event => {
-        if (typeof event.audioBase64 === 'string' && Number.isSafeInteger(event.timestampMs) && typeof event.rms === 'number' && Number.isFinite(event.rms)) {
-          listener({ type: 'frame', audioBase64: event.audioBase64, timestampMs: event.timestampMs as number, rms: Math.min(1, Math.max(0, event.rms)) });
-        }
-      }),
-      nativeModule.addListener('onPlayback', event => {
-        if (Number.isSafeInteger(event.epoch) && Number.isSafeInteger(event.generation) && Number.isSafeInteger(event.sequence)) {
-          listener({ type: 'played', epoch: event.epoch as number, generation: event.generation as number, sequence: event.sequence as number });
-        }
-      }),
-      nativeModule.addListener('onPlaybackOverflow', event => {
-        if (Number.isSafeInteger(event.epoch) && Number.isSafeInteger(event.generation)) {
-          listener({ type: 'playback-overflow', epoch: event.epoch as number, generation: event.generation as number });
-        }
-      }),
-      nativeModule.addListener('onRouteChange', event => listener({ type: 'route', route: text(event.route, 'unknown'), reason: text(event.reason, 'other') })),
-      nativeModule.addListener('onInterruption', event => listener(interruption(event))),
-      nativeModule.addListener('onEngine', event => listener(event.type === 'restarted'
-        ? { type: 'engine', kind: 'restarted', ...(Number.isSafeInteger(event.restartId) ? { restartId: event.restartId as number } : {}) }
-        : { type: 'engine', kind: 'failed', message: text(event.message, 'Audio stopped.') })),
-    ];
-    return () => subscriptions.forEach(subscription => subscription.remove());
+    const frames = nativeModule.addListener('onAudioFrame', event => {
+      if (typeof event.audioBase64 === 'string' && Number.isSafeInteger(event.timestampMs) && typeof event.rms === 'number' && Number.isFinite(event.rms)) {
+        listener({ type: 'frame', audioBase64: event.audioBase64, timestampMs: event.timestampMs as number, rms: Math.min(1, Math.max(0, event.rms)) });
+      }
+    });
+    const control = controlSubscription(listener);
+    return () => { frames.remove(); control(); };
   },
+  subscribeControl(listener) { return controlSubscription(listener); },
 };
+
+/** Every notice but frames, each after its shape check. */
+function controlSubscription(listener: (event: VoiceControlEvent) => void) {
+  const module = nativeModule;
+  if (!module) return ignore;
+  const subscriptions = [
+    module.addListener('onPlayback', event => {
+      if (Number.isSafeInteger(event.epoch) && Number.isSafeInteger(event.generation) && Number.isSafeInteger(event.sequence)) {
+        listener({ type: 'played', epoch: event.epoch as number, generation: event.generation as number, sequence: event.sequence as number });
+      }
+    }),
+    module.addListener('onPlaybackOverflow', event => {
+      if (Number.isSafeInteger(event.epoch) && Number.isSafeInteger(event.generation)) {
+        listener({ type: 'playback-overflow', epoch: event.epoch as number, generation: event.generation as number });
+      }
+    }),
+    module.addListener('onRouteChange', event => listener({ type: 'route', route: text(event.route, 'unknown'), reason: text(event.reason, 'other') })),
+    module.addListener('onInterruption', event => listener(interruption(event))),
+    module.addListener('onEngine', event => listener(event.type === 'restarted'
+      ? { type: 'engine', kind: 'restarted', ...(Number.isSafeInteger(event.restartId) ? { restartId: event.restartId as number } : {}) }
+      : { type: 'engine', kind: 'failed', message: text(event.message, 'Audio stopped.') })),
+  ];
+  return () => subscriptions.forEach(subscription => subscription.remove());
+}

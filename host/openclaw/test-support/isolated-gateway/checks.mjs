@@ -230,8 +230,8 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
   // Attribution itself works only if the calls known to read through the transcript worker show it.
   for (const rpc of ['billing.read untouched', 'billing.read absent', 'runs.read absent', 'history.family page', 'registry.read']) assert.ok(report.reach[rpc].workers['config/sessions/session-transcript.worker.js']?.length > 20, `${rpc} worker attribution`);
   for (const rpc of ['billing.read untouched', 'runs.read untouched']) assert.ok(report.reach[rpc].workers['state/openclaw-state-read.worker.js']?.length > 10, `${rpc} state worker attribution`);
-  // 12.10 reads a cold row's facts without storing them, so its unindexed reads run in the state reader, as untouched ones do.
-  const rowWriter = report.version === '2026.12.10' ? ['state/openclaw-state-read.worker.js', 10] : ['infra/sqlite-store.worker.js', 40];
+  // 12.10 and 12.11 read a cold row's facts without storing them, so their unindexed reads run in the state reader, as untouched ones do.
+  const rowWriter = ['2026.12.10', '2026.12.11'].includes(report.version) ? ['state/openclaw-state-read.worker.js', 10] : ['infra/sqlite-store.worker.js', 40];
   for (const rpc of ['billing.read unindexed', 'runs.read unindexed']) assert.ok(report.reach[rpc].workers[rowWriter[0]]?.length > rowWriter[1], `${rpc} row backfill attribution`);
   if (report.version !== '2026.11.6') assert.deepEqual(unpinned, {}, 'every module an RPC repeatably executes is pinned by its own loader');
   pass(report.version === '2026.11.6' ? 'reach measured per RPC, 11.6 pins are not a measured boundary' : 'every module an RPC repeatably executes is pinned by the loader that serves it');

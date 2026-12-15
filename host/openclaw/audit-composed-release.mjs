@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { HOST_CLOSURE_DECEMBER_6 } from './runtime-closure-december6.mjs';
 import { HOST_CLOSURE_DECEMBER_7 } from './runtime-closure-december7.mjs';
 import { HOST_CLOSURE_DECEMBER_10 } from './runtime-closure-december10.mjs';
+import { HOST_CLOSURE_DECEMBER_11 } from './runtime-closure-december11.mjs';
 import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES } from './talk-consult-runtime.mjs';
 
 const HERE = import.meta.dirname;
@@ -30,6 +31,15 @@ const RELEASES = {
   // is confirmed by --apply, which refuses when the core route differs between the two trees.
   '2026.12.10': { flag: '--host-2026.12.10', host: HOST_CLOSURE_DECEMBER_10, closureFile: 'runtime-closure-december10.mjs',
     test: 'runtime-20261210-profile.test.mjs', owners: 5, coreOwners: ['agent-command-0wI2Z9vE.mjs'] },
+  // 12.11 keeps the 12.10 GPT-Live delegation controller and capability catalog byte for byte, so its Talk publisher
+  // carries the launch acknowledgment layer and must give exactly the outputs without the spoken launch note.
+  // Any other output of those two owners refuses. The core-route entry written here then has one hash per owner.
+  '2026.12.11': { flag: '--host-2026.12.11', host: HOST_CLOSURE_DECEMBER_11, closureFile: 'runtime-closure-december11.mjs',
+    test: 'runtime-20261211-profile.test.mjs', owners: 5, coreOwners: ['agent-command-pBLkHEgY.mjs'],
+    talkOutputs: {
+      'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': '3303bcbfce72e15dafff612f1486f7b32b733559d7cf97273d9354408f057234',
+      'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+    } },
 };
 const sorted = list => [...list].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
@@ -103,6 +113,9 @@ if (patchFile) {
   const after = Object.fromEntries(Object.entries(patch.owners ?? {}).map(([name, value]) => [name, value?.after]));
   if (!same(Object.keys(after), changed)) problems.push('Talk patch owners differ from the files core plus Talk changes');
   for (const [name, hash] of Object.entries(after)) if (owners[name] !== hash) problems.push(`Talk patch after hash differs for ${name}`);
+}
+for (const [name, hash] of Object.entries(release.talkOutputs ?? {})) {
+  if (owners[name] !== hash) problems.push(`Talk owner ${name} is not its audited ${version} output`);
 }
 if (core.host.digest === coreTalk.host.digest) problems.push('core and core plus Talk have the same host digest');
 if (release.host.accepted.some(entry => entry.digest === core.host.digest)) problems.push('the core tree has an already accepted host digest');

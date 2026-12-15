@@ -59,7 +59,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Vimicate to scan an OpenClaw setup code.",
+          "cameraPermission": "Allow Vimicate to scan an OpenClaw setup code and take photos you attach to a prompt.",
           "microphonePermission": "Vimicate uses the microphone only while a Live Voice call with your agent is on.",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true

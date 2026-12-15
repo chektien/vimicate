@@ -23,7 +23,7 @@ export default function PromptAttachmentSwipeProbe() {
       softwareKeyboardRequested={false} softwareKeyboardForced={false} historyBrowser={{ open: false, entries: [], selectedIndex: -1 }}
       onState={setState} onFocusPrompt={noop} onRequestPromptFocus={noop} onHardwareKeyboardChange={noop} onHardwareKey={noop}
       onCommandHistory={noop} onPastedAttachment={noop} onPastedCommandLineText={noop} onSubmit={() => Alert.alert('Send visible')} onAbort={noop}
-      onPickDocument={noop} onPickImage={noop} onOpenCommand={noop} onOpenNewThread={noop} onToggleHistory={noop} onCloseHistory={noop} onAcceptHistory={noop}
+      onPickAttachment={noop} onOpenCommand={noop} onOpenNewThread={noop} onToggleHistory={noop} onCloseHistory={noop} onAcceptHistory={noop}
       onPreviewAttachment={setPreview} onRemoveAttachment={id => setAttachments(items => items.filter(item => item.id !== id))} />
   </View>;
 }

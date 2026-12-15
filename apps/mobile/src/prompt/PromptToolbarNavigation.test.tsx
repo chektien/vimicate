@@ -31,7 +31,7 @@ const render = (commandLineActive: boolean, commandHistoryActive: boolean, overr
     softwareKeyboardRequested={false} softwareKeyboardForced={false} historyBrowser={{ open: false, entries: [], selectedIndex: -1 }}
     onState={vi.fn()} onFocusPrompt={vi.fn()} onRequestPromptFocus={requestPromptFocus} onHardwareKeyboardChange={vi.fn()}
     onHardwareKey={vi.fn()} onCommandHistory={commandHistory} onPastedAttachment={vi.fn()} onPastedCommandLineText={vi.fn()}
-    onSubmit={vi.fn()} onAbort={vi.fn()} onPickDocument={vi.fn()} onPickImage={vi.fn()} onPreviewAttachment={vi.fn()} onRemoveAttachment={vi.fn()}
+    onSubmit={vi.fn()} onAbort={vi.fn()} onPickAttachment={vi.fn()} onPreviewAttachment={vi.fn()} onRemoveAttachment={vi.fn()}
     onOpenCommand={vi.fn()} onOpenNewThread={vi.fn()} onToggleHistory={vi.fn()} onCloseHistory={vi.fn()} onAcceptHistory={vi.fn()} {...overrides} />));
 const button = (label: string) => container.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement | null;
 const expandNavigation = () => act(async () => button('Show navigation keys')!.click());
@@ -152,4 +152,17 @@ it.each([
   await render(false, false, { sessionKey: 'thread-a', state, onState, ...overrides });
   native.props.onSelectionChange!({ nativeEvent: { selectionStart: 0, selectionEnd: 0, userInitiated: true, scope: 'thread-a', editorRevision } });
   expect(onState.mock.calls.at(-1)![0](state)).toBe(state);
+});
+
+it('offers the camera beside the photo and file choosers, and disables all three together', async () => {
+  const pick = vi.fn();
+  await render(false, false, { onPickAttachment: pick });
+  const labels = [...container.querySelectorAll('button')].map((item) => item.getAttribute('aria-label'));
+  expect(labels.slice(0, 3)).toEqual(['Attach images', 'Attach files', 'Take photo']);
+  for (const label of labels.slice(0, 3)) await act(async () => button(label!)!.click());
+  expect(pick.mock.calls).toEqual([['image'], ['file'], ['camera']]);
+  for (const overrides of [{ importing: true }, { attachmentLimitReached: true }]) {
+    await render(false, false, { onPickAttachment: pick, ...overrides });
+    for (const label of labels.slice(0, 3)) expect(button(label!)!.disabled).toBe(true);
+  }
 });

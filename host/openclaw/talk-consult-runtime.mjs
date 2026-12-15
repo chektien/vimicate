@@ -13,17 +13,30 @@ import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_STOCK_ROUTE_PROFILES } f
  */
 export { TALK_CONSULT_RUNTIME_PROFILES, TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_STOCK_ROUTE_PROFILES };
 
+const SHA256_HEX = /^[0-9a-f]{64}$/u;
+
+/**
+ * The audited hashes a core-route profile accepts for one owner: one exact hash, or a short list of distinct
+ * exact hashes when an owner has more than one audited output. Anything else accepts nothing.
+ */
+export function talkConsultCoreRouteHashes(value) {
+  const hashes = typeof value === 'string' ? [value] : Array.isArray(value) ? [...value] : [];
+  const valid = hashes.length > 0 && hashes.every(hash => typeof hash === 'string' && SHA256_HEX.test(hash))
+    && new Set(hashes).size === hashes.length;
+  return valid ? hashes : [];
+}
+
 /** Whether `distRoot` holds a core that owns the Talk consult route itself. Never throws. */
 export async function detectTalkConsultCoreRoute(distRoot, version, profiles = TALK_CONSULT_CORE_ROUTE_PROFILES) {
   const profile = Object.hasOwn(profiles, version) ? profiles[version] : undefined;
-  const owners = profile && typeof profile === 'object' ? Object.entries(profile) : [];
-  if (owners.length === 0 || owners.some(([, hash]) => typeof hash !== 'string' || !/^[0-9a-f]{64}$/u.test(hash))) return false;
+  const owners = profile && typeof profile === 'object' ? Object.entries(profile).map(([name, value]) => [name, talkConsultCoreRouteHashes(value)]) : [];
+  if (owners.length === 0 || owners.some(([, hashes]) => hashes.length === 0)) return false;
   try {
-    for (const [name, hash] of owners) {
+    for (const [name, hashes] of owners) {
       check(!path.isAbsolute(name) && !name.split('/').includes('..'), `core owner escapes the package: ${name}`);
       const file = path.join(distRoot, name);
       const stat = await fs.lstat(file);
-      if (!stat.isFile() || sha256(await fs.readFile(file)) !== hash) return false;
+      if (!stat.isFile() || !hashes.includes(sha256(await fs.readFile(file)))) return false;
     }
     return true;
   } catch {

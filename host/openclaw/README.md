@@ -131,7 +131,7 @@ restart the Gateway or prove that the target package will work.
 
 The checker first decides whether OpenClaw would load the plugin at all, using
 the loader's own activation rules (read from `config-state` in 2026.11.7,
-2026.11.11, 2026.12.3 to 2026.12.7 and 2026.12.10, where they are the same). In
+2026.11.11, 2026.12.3 to 2026.12.7, 2026.12.10 and 2026.12.11, where they are the same). In
 order, `plugins.enabled: false`, the ID in `plugins.deny`, the entry's `enabled: false` and a nonempty
 `plugins.allow` without the ID each stop it from loading. Otherwise a build on
 `plugins.load.paths` loads, with or without an entry. IDs are compared trimmed
@@ -202,8 +202,8 @@ entry hashes match, but its digest differs from the pin, which was taken from an
 installed 2026.11.7.
 
 Stock 2026.11.11 to 2026.12.6 report `Live Voice blocked: core-route-unverified`.
-Stock 2026.12.7 and 2026.12.10, the setup guide's releases, report
-`Live Voice admitted: stock-session-route`. See
+Stock 2026.12.7 and 2026.12.10, the setup guide's releases, and stock
+2026.12.11 report `Live Voice admitted: stock-session-route`. See
 [stock session route](#stock-session-route) and
 [core-route compositions](#core-route-compositions).
 
@@ -258,7 +258,8 @@ The Gateway calls its agent command inside that session's turn with
 `allowModelOverride: false`, so the consult uses the thread's provider, model,
 runtime, pinned auth profile and fallback chain. On 13 December 2026 the
 shipped consult code of the registry-verified stock npm 2026.12.7 and
-2026.12.10 packages was run in a sandbox against stand-in providers, through
+2026.12.10 packages, and on 14 December of 2026.12.11, was run in a sandbox
+against stand-in providers, through
 both the session runtime and the host consult runner. The default, pinned
 embedded, auth-pinned, Claude CLI and Codex-runtime threads each ran on their
 own route, and nothing fell back to the agent default. The Codex case checked
@@ -429,6 +430,17 @@ Core only keeps the stock Talk owner, so it reports the same. On 13 December
 2026 the behavioural probe ran on the 12.10 core-only tree with the same
 result as stock, so the plugin's stock policy is the right one there. The same
 conclusion for 12.7 core only rests on reading its code. Plugin schema 25 adds it.
+
+2026.12.11 (4,282 paths, Talk 2,012) maps the 12.10 roots one to one, with its
+review in `runtime-closure-december11.mjs`. Stock, the 12.11 core publisher's
+tree and core plus its Talk publisher are accepted, and core plus Talk carries
+the 12.11 core route (`core-session-route`). A fresh stock
+`openclaw@2026.12.11` install passes `--require-history` and
+`--require-live-voice` and reports `Live Voice admitted: stock-session-route`.
+Stock 12.11 keeps the 12.10 GPT-Live delegation controller and capability
+catalog byte for byte, so its Talk publisher carries the launch acknowledgment
+layer. The 12.11 composed step accepts only those two outputs, the ones without
+the spoken launch note, one hash each. Plugin schema 26 adds it.
 
 `run-composed-check.mjs` is the final composed step of a release. It clones the
 stock, core and core plus Talk trees into an empty scratch directory, runs

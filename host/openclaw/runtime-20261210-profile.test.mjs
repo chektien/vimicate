@@ -16,7 +16,9 @@ import { HOST_CLOSURE_DECEMBER_7 } from './runtime-closure-december7.mjs';
 import { HOST_CLOSURE_DECEMBER_10, HOST_CLOSURE_DECEMBER_10_ROOTS, HOST_CLOSURE_DECEMBER_10_DYNAMIC,
   HOST_CLOSURE_DECEMBER_10_TABLES } from './runtime-closure-december10.mjs';
 import { loadSqliteHistoryRuntime, SQLITE_HISTORY_SUPPORTED_RUNTIMES } from './sqlite-history-runtime.mjs';
-import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultCoreRoute, loadTalkConsultRuntime } from './talk-consult-runtime.mjs';
+import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultCoreRoute, loadTalkConsultRuntime,
+  talkConsultCoreRouteHashes } from './talk-consult-runtime.mjs';
+import crypto from 'node:crypto';
 
 const version = '2026.12.10';
 const STOCK = 'b2ab535771b3268d2fc4977879f967b215dad8631da4045f4e76a9a740decc46';
@@ -42,6 +44,14 @@ const PUBLISHED = Object.freeze({
     'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': 'ed471c68193eb38c7a61cfb64f05de1881b1c9fb6b34c395a70444794e40beca',
     'agent-command-0wI2Z9vE.mjs': '8da6c2fa6bbb439f791668c18cea72607c902dd87b7aa8ed61ba6b7285fc8018'
   }
+});
+// The two GPT-Live delegation controller copies accept the published output and the later audited output without
+// the spoken launch note, so one plugin build serves both Talk generations and a rollback between them.
+const LAUNCH_NOTE_OWNERS = Object.freeze({
+  'extensions/openai/capability-catalog.js': ['d11c9f3ce7d1679857c165d3859378829d59c0da11020bba1fc3975db5ecb5d8',
+    'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13'],
+  'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': ['ed471c68193eb38c7a61cfb64f05de1881b1c9fb6b34c395a70444794e40beca',
+    '3303bcbfce72e15dafff612f1486f7b32b733559d7cf97273d9354408f057234'],
 });
 const GENERATIONS = PUBLISHED ? [PUBLISHED] : [];
 const HOST_ACCEPTED = [STOCK, ...GENERATIONS.flatMap(generation => [generation.core, generation.coreTalk])];
@@ -85,7 +95,7 @@ test('12.10 binds native history and authorized dispatch to the same complete pi
     assert.ok(SQLITE_HISTORY_SUPPORTED_RUNTIMES.includes(rollback), rollback);
   }
   assert.ok(SQLITE_HISTORY_SUPPORTED_RUNTIMES.includes(version));
-  for (const unaudited of ['2026.12.8', '2026.12.9', '2026.12.11', '2026.12.10-1', '2026.12.10-beta.1', '2026.12.12-beta.1']) {
+  for (const unaudited of ['2026.12.8', '2026.12.9', '2026.12.10-1', '2026.12.10-beta.1', '2026.12.12-beta.1']) {
     assert.equal(Object.hasOwn(PROFILES, unaudited) || Object.hasOwn(DISPATCH_PROFILES, unaudited), false, unaudited);
   }
   const paths = HOST_CLOSURE_DECEMBER_10.paths, names = new Set(paths);
@@ -114,7 +124,8 @@ test('12.10 Talk route profile accepts exactly the audited compositions and Live
   assert.equal(talk.coreRouteRequired, true);
   if (PUBLISHED) {
     // The Talk publisher's owners, all six, and its consult owner among them.
-    assert.deepEqual({ ...TALK_CONSULT_CORE_ROUTE_PROFILES[version] }, PUBLISHED.coreRoute);
+    // The published pins, except the two GPT-Live controller copies, which also accept the later audited output.
+    assert.deepEqual({ ...TALK_CONSULT_CORE_ROUTE_PROFILES[version] }, { ...PUBLISHED.coreRoute, ...LAUNCH_NOTE_OWNERS });
     assert.equal(Object.keys(PUBLISHED.coreRoute).length, 6);
     assert.ok(Object.hasOwn(PUBLISHED.coreRoute, TALK_OWNER));
   } else {
@@ -133,6 +144,25 @@ test('12.10 Talk route profile accepts exactly the audited compositions and Live
   assert.deepEqual(shape(talk), shape(TALK_CONSULT_RUNTIME_PROFILES['2026.12.7']));
   for (const older of ['2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
     assert.equal(TALK_CONSULT_RUNTIME_PROFILES[older].closure.accepted.some(pin => TALK_ACCEPTED.includes(pin.digest)), false, older);
+  }
+});
+
+test('12.10 core route accepts both audited controller outputs and keeps every other owner exact', () => {
+  const profile = TALK_CONSULT_CORE_ROUTE_PROFILES[version];
+  for (const [name, value] of Object.entries(profile)) {
+    if (Object.hasOwn(LAUNCH_NOTE_OWNERS, name)) {
+      assert.ok(Object.isFrozen(value), name);
+      assert.deepEqual([...value], LAUNCH_NOTE_OWNERS[name], name);
+      assert.equal(value[0], PUBLISHED.coreRoute[name], name);
+    } else {
+      assert.equal(value, PUBLISHED.coreRoute[name], name);
+    }
+    assert.deepEqual(talkConsultCoreRouteHashes(value), typeof value === 'string' ? [value] : [...value], name);
+  }
+  // Every other release keeps a single exact hash per owner.
+  for (const [release, owners] of Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES)) {
+    if (release === version) continue;
+    for (const [name, value] of Object.entries(owners)) assert.equal(typeof value, 'string', `${release} ${name}`);
   }
 });
 
@@ -254,5 +284,16 @@ test('12.10 accepts a published composition, admits the core route only on core 
     assert.equal(await detectTalkConsultCoreRoute(copy, version), true);
     await fs.appendFile(path.join(copy, name), '\n');
     assert.equal(await detectTalkConsultCoreRoute(copy, version), false);
+    // Each controller copy is one of its two audited outputs. Any third byte sequence refuses the core route.
+    await fs.copyFile(path.join(composedRoot, 'dist', name), path.join(copy, name));
+    for (const owner of Object.keys(LAUNCH_NOTE_OWNERS)) {
+      const hash = crypto.createHash('sha256').update(await fs.readFile(path.join(copy, owner))).digest('hex');
+      assert.ok(LAUNCH_NOTE_OWNERS[owner].includes(hash), `${owner} ${hash}`);
+      const bytes = await fs.readFile(path.join(copy, owner));
+      await fs.appendFile(path.join(copy, owner), '\n');
+      assert.equal(await detectTalkConsultCoreRoute(copy, version), false, owner);
+      await fs.writeFile(path.join(copy, owner), bytes);
+    }
+    assert.equal(await detectTalkConsultCoreRoute(copy, version), true);
   }
 });

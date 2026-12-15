@@ -27,7 +27,7 @@ function AttachmentControls(props: { attachments: PromptAttachment[]; compact: b
     softwareKeyboardRequested={false} softwareKeyboardForced={false} historyBrowser={{ open: false, entries: [], selectedIndex: -1 }}
     onState={unchangedDraft} onFocusPrompt={unchangedDraft} onRequestPromptFocus={unchangedDraft}
     onHardwareKeyboardChange={vi.fn()} onHardwareKey={vi.fn()} onCommandHistory={vi.fn()} onPastedAttachment={vi.fn()} onPastedCommandLineText={vi.fn()} onSubmit={unchangedDraft} onAbort={vi.fn()}
-    onPickDocument={vi.fn()} onPickImage={vi.fn()} onOpenCommand={vi.fn()} onOpenNewThread={vi.fn()} onToggleHistory={vi.fn()} onCloseHistory={vi.fn()} onAcceptHistory={vi.fn()} />;
+    onPickAttachment={vi.fn()} onOpenCommand={vi.fn()} onOpenNewThread={vi.fn()} onToggleHistory={vi.fn()} onCloseHistory={vi.fn()} onAcceptHistory={vi.fn()} />;
 }
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;

@@ -34,7 +34,17 @@ export type VoiceUplinkCounts = {
   holds: number; resumes: number;
   /** Reply audio cut short by a playback bound, cut-short replies after which the voice was heard again, and silence skipped to catch up. */
   replyOverflows: number; replyRecoveries: number; silenceSkippedMs: number;
+  /** Ready cues queued for this relay (a replay after a retired cue counts again), ones heard, and ones retired unplayed. */
+  cueQueued: number; cuePlayed: number; cueLost: number;
+  /** What the end cue did when the call ended on this relay: null when the end needs none (a move, rejoin or superseded start). */
+  endCue: VoiceEndCueResult | null;
 };
+
+/**
+ * `played` on its completion, `timeout` when the bounded wait ran out, `cut` when a new call stopped it first, `lost` when an
+ * interruption, rebuild or native stop dropped it, `skipped` with no engine to play it.
+ */
+export type VoiceEndCueResult = 'played' | 'timeout' | 'cut' | 'lost' | 'skipped';
 
 /**
  * One call's microphone uplink, in counts and timings only. Frame timestamps
@@ -58,7 +68,7 @@ export class VoiceUplinkCall {
 
   constructor(private readonly monotonic: () => number, wall: number) {
     this.startedMono = monotonic();
-    this.counts = { startedAt: wall, endedAt: null, elapsedMs: 0, frames: 0, sent: 0, dropped: 0, behind: 0, acked: 0, slowAcks: 0, maxAckMs: 0, maxInFlightMs: 0, arrivalGaps: 0, maxArrivalGapMs: 0, maxLagMs: 0, lateNowMs: 0, restarts: 0, firstFrameMs: null, sinceLastFrameMs: 0, consultStarts: 0, consultEnds: 0, consultRecovered: 0, listeningMs: 0, thinkingMs: 0, replyingMs: 0, playbackResets: 0, cueResets: 0, outcome: null, outcomePhase: null, outcomeAfterMs: null, rejoinAttempt: 0, rejoinGaveUp: false, holds: 0, resumes: 0, replyOverflows: 0, replyRecoveries: 0, silenceSkippedMs: 0 };
+    this.counts = { startedAt: wall, endedAt: null, elapsedMs: 0, frames: 0, sent: 0, dropped: 0, behind: 0, acked: 0, slowAcks: 0, maxAckMs: 0, maxInFlightMs: 0, arrivalGaps: 0, maxArrivalGapMs: 0, maxLagMs: 0, lateNowMs: 0, restarts: 0, firstFrameMs: null, sinceLastFrameMs: 0, consultStarts: 0, consultEnds: 0, consultRecovered: 0, listeningMs: 0, thinkingMs: 0, replyingMs: 0, playbackResets: 0, cueResets: 0, outcome: null, outcomePhase: null, outcomeAfterMs: null, rejoinAttempt: 0, rejoinGaveUp: false, holds: 0, resumes: 0, replyOverflows: 0, replyRecoveries: 0, silenceSkippedMs: 0, cueQueued: 0, cuePlayed: 0, cueLost: 0, endCue: null };
   }
 
   /**
@@ -111,6 +121,9 @@ export class VoiceUplinkCall {
   replyOverflow() { if (this.counts.endedAt === null) this.counts.replyOverflows += 1; }
   replyRecovered() { if (this.counts.endedAt === null) this.counts.replyRecoveries += 1; }
   silenceSkipped(ms: number) { if (this.counts.endedAt === null) this.counts.silenceSkippedMs += ms; }
+  /** Cue facts describe the relay's playback, so like continuity marks they count whenever they happen. */
+  readyCue(fact: 'queued' | 'played' | 'lost') { if (fact === 'queued') this.counts.cueQueued += 1; else if (fact === 'played') this.counts.cuePlayed += 1; else this.counts.cueLost += 1; }
+  endCue(result: VoiceEndCueResult) { if (this.counts.endCue === null) this.counts.endCue = result; }
 
   /** The call's phase now; time is credited to the phase it leaves. */
   showPhase(name: 'listening' | 'thinking' | 'replying') {
@@ -198,6 +211,12 @@ function replyAudioText(call: VoiceUplinkCounts) {
   return ` | overflows=${call.replyOverflows} recovered=${call.replyRecoveries} skipped=${(call.silenceSkippedMs / 1_000).toFixed(1)} s`;
 }
 
+/** Only a relay that queued a cue or ended a call gets this part. */
+function cueText(call: VoiceUplinkCounts) {
+  const parts = [call.cueQueued || call.cueLost ? `ready=${call.cuePlayed}/${call.cueQueued} lost=${call.cueLost}` : '', call.endCue ? `end=${call.endCue}` : ''].filter(Boolean);
+  return parts.length ? ` | cues ${parts.join(' ')}` : '';
+}
+
 /** Only a relay with continuity events gets this part, so ordinary rows read as before. */
 function continuityText(call: VoiceUplinkCounts) {
   const parts = [call.rejoinAttempt ? `rejoin=${call.rejoinAttempt}` : '', call.rejoinGaveUp ? 'gave-up' : '', call.holds || call.resumes ? `holds=${call.holds} resumed=${call.resumes}` : ''].filter(Boolean);
@@ -206,7 +225,7 @@ function continuityText(call: VoiceUplinkCounts) {
 
 export function voiceUplinkText(snapshot: { capturedAt: number; calls: VoiceUplinkCounts[] }) {
   const header = `Live Voice uplink, last ${CALL_LIMIT} relays of this launch, newest first`;
-  const scope = `Frames are ${VOICE_FRAME_MS} ms and their timestamps count delivered samples. lag is the most a frame reached JavaScript behind its audio time, above the best seen so far, and late is where the last frame stood against the best. No cause is inferred: a busy JavaScript thread or bridge and audio the engine never delivered both raise them. A gap is no frame for over ${ARRIVAL_GAP_MS} ms, first is capture start to the first frame (unknown if a frame came before the start was acknowledged), and idle is the time since the last frame (or since capture start). restarts counts engine rebuilds. consults are the start, end and recovered-end signals seen for the call's own thread, and the phase times are how long the call spent in each phase, whether or not the footer showed it. resets count reply audio the watchdog cleared after it went unconfirmed past its length plus 3 s (watchdog resets, not proof nothing played); cueResets the same for the ready cue alone. dropped frames hit the 3 s in-flight budget. ack is issue to answer as the app saw it, including JavaScript scheduling, and slow is over ${SLOW_ACK_MS / 1_000} s. end is how the call ended: a reason (user, switched, disconnected, thread-removed, interrupted, gateway-closed, or superseded for a start replaced before it was live) or failed with the step that failed, never its message; in is the phase it was in then and after the time from call start to that outcome, on the monotonic clock; the call's length is that same time once there is an outcome, else the time to now or to the uplink's end (the timestamp alone is wall time); unrecorded is an ended call with no recorded outcome. Each relay is a row: lost:<cause> (disconnected, gateway-closed, gateway-error, append-failed) is a live call's relay that went away while the call rejoins, rejoin=N marks the Nth rejoin attempt's relay, rejoin-failed ends a call that used up its attempts and gave-up marks the relay after which it did. holds counts holds for other audio (a phone call, Siri, an alarm) and resumed those the call came back from. overflows counts replies cut short because queued reply audio reached its bound, recovered those after which the voice was heard again (a pause, clear, response end or new turn, then audible audio), and skipped the silence dropped while playback was behind the live stream. No audio, text or id is recorded.`;
+  const scope = `Frames are ${VOICE_FRAME_MS} ms and their timestamps count delivered samples. lag is the most a frame reached JavaScript behind its audio time, above the best seen so far, and late is where the last frame stood against the best. No cause is inferred: a busy JavaScript thread or bridge and audio the engine never delivered both raise them. A gap is no frame for over ${ARRIVAL_GAP_MS} ms, first is capture start to the first frame (unknown if a frame came before the start was acknowledged), and idle is the time since the last frame (or since capture start). restarts counts engine rebuilds. consults are the start, end and recovered-end signals seen for the call's own thread, and the phase times are how long the call spent in each phase, whether or not the footer showed it. resets count reply audio the watchdog cleared after it went unconfirmed past its length plus 3 s (watchdog resets, not proof nothing played); cueResets the same for the ready cue alone. dropped frames hit the 3 s in-flight budget. ack is issue to answer as the app saw it, including JavaScript scheduling, and slow is over ${SLOW_ACK_MS / 1_000} s. end is how the call ended: a reason (user, switched, disconnected, thread-removed, interrupted, gateway-closed, or superseded for a start replaced before it was live) or failed with the step that failed, never its message; in is the phase it was in then and after the time from call start to that outcome, on the monotonic clock; the call's length is that same time once there is an outcome, else the time to now or to the uplink's end (the timestamp alone is wall time); unrecorded is an ended call with no recorded outcome. Each relay is a row: lost:<cause> (disconnected, gateway-closed, gateway-error, append-failed) is a live call's relay that went away while the call rejoins, rejoin=N marks the Nth rejoin attempt's relay, rejoin-failed ends a call that used up its attempts and gave-up marks the relay after which it did. holds counts holds for other audio (a phone call, Siri, an alarm) and resumed those the call came back from. overflows counts replies cut short because queued reply audio reached its bound, recovered those after which the voice was heard again (a pause, clear, response end or new turn, then audible audio), and skipped the silence dropped while playback was behind the live stream. cues ready=P/Q counts ready cues heard of those queued (one per readiness, replayed when a clear, overflow, turn change or rebuild retired it unplayed) and lost those retired unplayed; end= is the end cue on the relay that ended the call: played, timeout (not confirmed within its bound, the microphone released anyway), cut (a new call started first), lost (an interruption, rebuild or native stop dropped it) or skipped (no engine to play it). No audio, text or id is recorded.`;
   const ms = (value: number) => `${Math.round(value)} ms`;
   const secs = (value: number) => `${(value / 1_000).toFixed(1)} s`;
   const rows = snapshot.calls.map(call => {
@@ -217,7 +236,8 @@ export function voiceUplinkText(snapshot: { capturedAt: number; calls: VoiceUpli
       + ` | consults start=${call.consultStarts} end=${call.consultEnds} recovered=${call.consultRecovered} | listening=${secs(call.listeningMs)} thinking=${secs(call.thinkingMs)} replying=${secs(call.replyingMs)} | resets=${call.playbackResets} cueResets=${call.cueResets}`
       + ` | acks=${call.acked} slow=${call.slowAcks} maxAck=${ms(call.maxAckMs)} maxInFlight=${ms(call.maxInFlightMs)}`
       + replyAudioText(call)
-      + continuityText(call);
+      + continuityText(call)
+      + cueText(call);
   });
   return [header, scope, ...(rows.length ? rows : ['(no Live Voice call in this launch)'])].join('\n');
 }

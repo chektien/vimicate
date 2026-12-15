@@ -149,3 +149,20 @@ it('counts reply overflows, replies heard again and skipped silence only while t
   expect(rows[3]).toContain(' | overflows=0 recovered=0 skipped=1.3 s');
   expect(rows[4]).not.toContain('overflows=');
 });
+
+it('counts ready cues and records the end cue after the uplink ended, shown only on relays that have them', () => {
+  const time = clock(); const ledger = new VoiceUplinkLedger(time.now, () => start + time.now());
+  const plain = ledger.begin();
+  const cued = ledger.begin();
+  cued.call.readyCue('queued'); cued.call.readyCue('lost'); cued.call.readyCue('queued'); cued.call.readyCue('played');
+  cued.end(); plain.end();
+  // The end cue plays after the relay's uplink stopped; only its first result counts.
+  cued.call.endCue('played'); cued.call.endCue('timeout');
+  const [last, first] = ledger.snapshot().calls;
+  expect(last).toMatchObject({ cueQueued: 2, cuePlayed: 1, cueLost: 1, endCue: 'played' });
+  expect(first).toMatchObject({ cueQueued: 0, cuePlayed: 0, cueLost: 0, endCue: null });
+  const rows = voiceUplinkText(ledger.snapshot()).split('\n');
+  expect(rows[1]).toContain('cues ready=P/Q counts ready cues heard');
+  expect(rows[2]).toMatch(/ \| cues ready=1\/2 lost=1 end=played$/u);
+  expect(rows[3]).not.toContain('cues ');
+});

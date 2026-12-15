@@ -53,3 +53,15 @@ test('a failed run with no error summary gives no proof', async () => {
   const summarised = harness({ entry: { lastRunId: 'run-2', status: 'failed', lastRunError: 'boom' }, session: { status: 'failed', lastRunError: 'boom' } });
   assert.match((await summarised.prove()).proof, /^[a-f0-9]{64}$/u);
 });
+
+// A timed out run also records a failure notice that stock withholds while its presentation is pending. With no
+// error text its summary is empty, so the entry and the row agree on a missing `lastRunError`, as for a failed run.
+test('a timed out run with no error summary gives no proof', async () => {
+  const entryTimedOut = harness({ entry: { lastRunId: 'run-3', status: 'timeout' }, session: { status: 'timeout' } });
+  assert.equal(await entryTimedOut.prove(), undefined);
+  const rowTimedOut = harness({ entry: { lastRunId: 'run-3' }, session: { status: 'timeout' } });
+  assert.equal(await rowTimedOut.prove(), undefined);
+  const summarised = harness({ entry: { lastRunId: 'run-3', status: 'timeout', lastRunError: 'Run timed out' },
+    session: { status: 'timeout', lastRunError: 'Run timed out' } });
+  assert.match((await summarised.prove()).proof, /^[a-f0-9]{64}$/u);
+});

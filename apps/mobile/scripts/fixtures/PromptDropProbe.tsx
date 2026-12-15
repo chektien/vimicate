@@ -22,7 +22,7 @@ function PromptDropProbe() {
       compact={width < 700} softwareKeyboardRequested={false} softwareKeyboardForced={false} historyBrowser={{ open: false, entries: [], selectedIndex: -1 }}
       onState={setState} onFocusPrompt={noop} onRequestPromptFocus={noop} onHardwareKeyboardChange={noop} onHardwareKey={noop} onCommandHistory={noop}
       onPastedAttachment={media.stagePastedAttachment} onPastedCommandLineText={noop} onSubmit={() => setStatus('QA fixture never sends')}
-      onAbort={noop} onPickDocument={() => { void media.pickDocument(); }} onPickImage={() => { void media.pickImage(); }}
+      onAbort={noop} onPickAttachment={(source) => { void media.pick(source); }}
       onPreviewAttachment={noop} onRemoveAttachment={media.remove} onOpenCommand={noop} onOpenNewThread={noop} onToggleHistory={noop} onCloseHistory={noop} onAcceptHistory={noop} />
     <Text style={{ color: colors.ink, fontFamily: type.mono }}>{status}</Text>
   </View>;

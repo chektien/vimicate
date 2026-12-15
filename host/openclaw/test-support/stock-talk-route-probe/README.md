@@ -70,4 +70,6 @@ Gateway's `stock-talk` control checks that refusal.
 On 13 December 2026 stock 2026.12.7 and 2026.12.10 and the maintainer's 12.10
 core-only build each reported `stockSessionRoute: true`. On 14 December a fresh
 stock 2026.12.10 tree, prepared exactly as above with npm 12.2.1 and Node
-26.12.1, gave the same result.
+26.12.1, gave the same result. Stock 2026.12.11, prepared the same way, reported
+`stockSessionRoute: true` with no deviations on 14 December 2026, its route
+owner `handlers-DztDytir.mjs`.

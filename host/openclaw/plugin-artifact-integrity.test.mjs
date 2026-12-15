@@ -24,6 +24,7 @@ const listDigest = list => `${list.length}:${sha256(JSON.stringify(list))}`;
 // 151 files before any schema 23 build was recorded, so the staged 150-file ACP candidate 441e7bd5 is not accepted.
 // Schema 24 is the 152-file list that adds history-proof.mjs, the read-only history completeness proof.
 // Schema 25 is the 168-file list that adds the 2026.12.10 host closure, history profile and stock Talk closure.
+// Schema 26 is the 184-file list that adds the 2026.12.11 host closure, history profile and stock Talk closure.
 const PINNED = {
   1: ['23:cb17aa69a200ac6501db58f69b1acb123ee840fb0ed53ffed2b26abf1bb3ce65'],
   2: ['25:8a9451a201b3208fe516cd69396b8a294a136cfb7967404166b45a32b788d57a'],
@@ -51,6 +52,7 @@ const PINNED = {
   23: ['151:07206f3890762be86b7e7dbfbc852a26a0d39eb6d943f6e10013c88266ca7251'],
   24: ['152:fac3fdf6cb84f64ba45b666ea69de61bc213bd1299e59e7b953f205f6e1ec693'],
   25: ['168:4def370eeb4466f315fab780ce87e2a427723f68e21dbe60563cfae7b7e3b664'],
+  26: ['184:47c063b01c92c97bb1e2fd91bcdd6016035dd5292b3c0635901a8bc95e29f0ce'],
 };
 const [V19_83, V19_99] = ACCEPTED_PAYLOAD_FILES[19];
 const [V20_115] = ACCEPTED_PAYLOAD_FILES[20];
@@ -59,11 +61,13 @@ const [V22_149] = ACCEPTED_PAYLOAD_FILES[22];
 const [V23_151] = ACCEPTED_PAYLOAD_FILES[23];
 const [V24_152] = ACCEPTED_PAYLOAD_FILES[24];
 const [V25_168] = ACCEPTED_PAYLOAD_FILES[25];
+const [V26_184] = ACCEPTED_PAYLOAD_FILES[26];
 const DECEMBER4 = V19_99.filter(name => !V19_83.includes(name));
 const DECEMBER5 = V20_115.filter(name => !V19_99.includes(name));
 const DECEMBER6 = V21_133.filter(name => !V20_115.includes(name));
 const DECEMBER7 = V22_149.filter(name => !V21_133.includes(name));
 const DECEMBER10 = V25_168.filter(name => !V24_152.includes(name));
+const DECEMBER11 = V26_184.filter(name => !V25_168.includes(name));
 
 test('every accepted payload list is pinned and the current list is the newest list of the current schema', () => {
   const actual = Object.fromEntries(Object.entries(ACCEPTED_PAYLOAD_FILES).map(([schema, lists]) => [schema, lists.map(listDigest)]));
@@ -98,11 +102,14 @@ test('every accepted payload list is pinned and the current list is the newest l
   assert.equal(DECEMBER10.length, 16);
   assert.ok(DECEMBER10.every(name => name.includes('december10')));
   assert.ok(V24_152.every(name => V25_168.includes(name)));
+  assert.equal(DECEMBER11.length, 16);
+  assert.ok(DECEMBER11.every(name => name.includes('december11')));
+  assert.ok(V25_168.every(name => V26_184.includes(name)));
 });
 
 async function fixture(t, names, overrides = {}) {
   const exact = list => names.length === list.length && names.every(name => list.includes(name));
-  const schemaVersion = exact(V25_168) ? 25 : exact(V24_152) ? 24 : exact(V23_151) ? 23 : exact(V22_149) ? 22 : exact(V21_133) ? 21 : exact(V20_115) ? 20 : 19;
+  const schemaVersion = exact(V26_184) ? 26 : exact(V25_168) ? 25 : exact(V24_152) ? 24 : exact(V23_151) ? 23 : exact(V22_149) ? 22 : exact(V21_133) ? 21 : exact(V20_115) ? 20 : 19;
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-s19-integrity-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const files = {};
@@ -208,11 +215,21 @@ test('schema 25 refuses the list without one 12.10 file, plus an unknown file, a
   }
 });
 
-test('the v19 to v25 lists are not accepted under another or a malformed schema version', async t => {
+test('schema 26 accepts its own list, refuses it without one 12.11 file or with an unknown file, and refuses the v25 list', async t => {
+  const { root: current } = await fixture(t, V26_184, { schemaVersion: 26 });
+  assert.equal((await verifyArtifactIntegrity(current)).schemaVersion, 26);
+  for (const names of [V26_184.filter(name => name !== 'host-closure-december11-i.mjs'), V26_184.filter(name => name !== 'talk-closure-december11-e.mjs'),
+    V26_184.filter(name => name !== 'sqlite-history-profiles-december11.mjs'), [...V26_184, 'unlisted.mjs'], V25_168]) {
+    const { root } = await fixture(t, names, { schemaVersion: 26 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+});
+
+test('the v19 to v26 lists are not accepted under another or a malformed schema version', async t => {
   for (const [names, versions] of [[V19_83, [18, 20, '19', 19.5, null]], [V19_99, [18, 20, '19', 19.5, null]], [V20_115, [19, 21, '20', 20.5, null]],
     [V21_133, [20, 22, '21', 21.5, null]], [V22_149, [21, 23, '22', 22.5, null]],
     [V23_151, [22, 24, '23', 23.5, null]], [V24_152, [23, 25, '24', 24.5, null]],
-    [V25_168, [24, 26, '25', 25.5, null]]]) {
+    [V25_168, [24, 26, '25', 25.5, null]], [V26_184, [25, 27, '26', 26.5, null]]]) {
     for (const schemaVersion of versions) {
       const { root } = await fixture(t, names, { schemaVersion });
       await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);

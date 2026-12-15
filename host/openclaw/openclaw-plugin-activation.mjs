@@ -2,16 +2,17 @@ export const VIMICATE_PLUGIN_ID = 'vimicate-history-family';
 
 /**
  * Releases whose plugin activation owner was read for this checker. Its rules for this
- * path are the same in all eight: npm 2026.11.7 `config-state-DV4F9ZGi.mjs`, 2026.11.11
+ * path are the same in all nine: npm 2026.11.7 `config-state-DV4F9ZGi.mjs`, 2026.11.11
  * `config-state-DH-oBLcG.mjs`, 2026.12.3 `config-state-B2xuaIus.mjs`, 2026.12.4
  * `config-state-Tu_yoELc.mjs` (every function equal to 12.3 apart from chunk names) and
  * 2026.12.5 `config-state-DWEiAm77.mjs` (equal to 12.4 apart from chunk names) and 2026.12.6
  * `config-state-BQi3kGXZ.mjs` (only the context engine owner lookup changed) and 2026.12.7
  * `config-state-Btt1vMXX.mjs` (equal to 12.6 apart from chunk names) and 2026.12.10
- * `config-state-DUK-p8MZ.mjs` (equal to 12.7 apart from chunk and minified names). The last seven lie inside the audited host closure, so a candidate that passes the boundary check
+ * `config-state-DUK-p8MZ.mjs` (equal to 12.7 apart from chunk and minified names) and 2026.12.11
+ * `config-state-DlVTpBsr.mjs` (equal to 12.10 apart from chunk names). The last eight lie inside the audited host closure, so a candidate that passes the boundary check
  * carries exactly these bytes.
  */
-export const ACTIVATION_AUDITED_RUNTIMES = Object.freeze(['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10']);
+export const ACTIVATION_AUDITED_RUNTIMES = Object.freeze(['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11']);
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const trimmed = value => (typeof value === 'string' && value.trim() ? value.trim() : undefined);

@@ -49,6 +49,10 @@ export interface VoiceOutputEvents {
   recovered?(): void;
   /** Milliseconds of silence skipped to catch up. */
   skippedSilence?(ms: number): void;
+  /** The ready cue finished playing. */
+  cuePlayed?(): void;
+  /** The queue was retired with the ready cue still in it, unconfirmed by native playback. */
+  cueRetired?(): void;
 }
 
 export const MAX_QUEUED_PLAYBACK_MS = 30_000;
@@ -154,15 +158,17 @@ export class VoiceOutputTurns {
   /**
    * A local sound, the ready cue, queued like reply audio in the current generation so playback
    * completions stay in step. It belongs to no turn and never counts as the reply being heard.
+   * False when the queue's bound refused it.
    */
   cue(audioBase64: string) {
     const ms = Math.floor(audioBase64.length * 3 / 4) / BYTES_PER_MS;
-    if (this.queued.length + 1 > MAX_QUEUED_PLAYBACK_CHUNKS || this.queuedMs + ms > MAX_QUEUED_PLAYBACK_MS) return;
+    if (this.queued.length + 1 > MAX_QUEUED_PLAYBACK_CHUNKS || this.queuedMs + ms > MAX_QUEUED_PLAYBACK_MS) return false;
     this.sequence += 1;
     if (!this.queued.length) { this.progressAt = this.now(); this.progressRevision += 1; }
     this.queued.push({ sequence: this.sequence, ms, audible: false, cue: true });
     this.queuedMs += ms;
     this.sink.enqueuePlayback(audioBase64, this.generation, this.sequence);
+    return true;
   }
 
   clear(turnId: string | null) {
@@ -192,11 +198,14 @@ export class VoiceOutputTurns {
   played(generation: number, sequence: number) {
     if (generation !== this.generation || !this.hasQueuedAudio) return;
     if (this.queued[0]!.sequence <= sequence) { this.progressAt = this.now(); this.progressRevision += 1; }
+    let cuePlayed = false;
     while (this.queued.length && this.queued[0]!.sequence <= sequence) {
       const chunk = this.queued.shift()!;
       this.queuedMs -= chunk.ms;
+      if (chunk.cue) cuePlayed = true;
       if (!chunk.audible && chunk.sequence > this.lastAudible) this.silentPlayedMs += chunk.ms;
     }
+    if (cuePlayed) this.events.cuePlayed?.();
     const covered = this.marks.filter(mark => mark.sequence <= sequence);
     this.marks = this.marks.filter(mark => mark.sequence > sequence);
     covered.forEach(mark => this.acknowledge(mark.name));
@@ -281,6 +290,7 @@ export class VoiceOutputTurns {
   /** Every retirement (clear, turn change, overflow, engine rebuild, dispose) ends audibility. */
   private retireQueue() {
     const hadAudio = this.hasQueuedAudio;
+    const cue = this.queued.some(chunk => chunk.cue);
     this.generation += 1;
     this.progressRevision += 1;
     if (hadAudio) this.sink.flushPlayback(this.generation);
@@ -288,6 +298,7 @@ export class VoiceOutputTurns {
     this.queuedMs = 0;
     this.silentPlayedMs = 0;
     this.silenceRunMs = 0;
+    if (cue) this.events.cueRetired?.();
     this.setAudible(false);
   }
 

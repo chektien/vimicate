@@ -22,6 +22,8 @@ import { probeAfterRestart } from './restart.mjs';
  * order as a real update. Nothing of the live installation is used.
  */
 const FIXTURES = {
+  // 12.11 keeps the 12.10 fixture owners equal apart from chunk names and has no fresh-worker case either.
+  '2026.12.11': { io: 'io.runtime-Be2SFHT_.mjs', accessor: 'session-accessor-CCcjunAF.mjs', events: 'agent-events-CdvRulqO.mjs', drift: 'transcript-payload-read-EpAMrmLT.mjs', shareReset: true },
   // 12.10 keeps the 12.7 reset that ends public sharing (#212899). It has no fresh-worker case: describe no longer
   // backfills a cold row in an agent database worker. The shared worker host's entry read computes the preview
   // without writing (`readSessionRowTranscriptFieldsInDatabase`), and only background maintenance stores it.
@@ -224,11 +226,11 @@ export async function runIsolatedGateway({ stock, composed, audit: auditFile, pl
     // Live Voice is admitted exactly when the plugin's Talk loader accepts the tree and every core-route
     // owner of this release has its audited bytes, or the release's route owner keeps the stock session-route
     // shape. Where the core route is optional (11.7), the plugin's hook guard answers instead. The loader runs with stubbed exports, so nothing from the tree is imported.
-    const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute, loadTalkConsultRuntime } = await import(path.join(pluginDir, 'talk-consult-runtime.mjs'));
+    const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute, loadTalkConsultRuntime, talkConsultCoreRouteHashes } = await import(path.join(pluginDir, 'talk-consult-runtime.mjs'));
     // A release without a Talk route profile reports no Talk route at all.
     const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
     const talk = owners.length || TALK_CONSULT_RUNTIME_PROFILES[version]?.coreRouteRequired === true ? {
-      admitted: owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => sha(await fs.readFile(path.join(tree, 'dist', name)).catch(() => '')) === hash))).every(Boolean),
+      admitted: owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => talkConsultCoreRouteHashes(hash).includes(sha(await fs.readFile(path.join(tree, 'dist', name)).catch(() => '')))))).every(Boolean),
       loads: await loadTalkConsultRuntime(tree, { requireFrom: () => new Proxy({}, { get: () => () => undefined }) }).then(() => true, () => false),
       // A listed release whose route owner keeps the stock session-route shape (12.7, 12.10), stock or composed.
       stock: await detectTalkConsultStockRoute(path.join(tree, 'dist'), version),

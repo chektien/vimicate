@@ -45,7 +45,8 @@ test('preflight blocks unaudited runtimes and duplicate discovery before lifecyc
   await checkUpdateCompatibility(config, '2026.12.6');
   await checkUpdateCompatibility(config, '2026.12.7');
   await checkUpdateCompatibility(config, '2026.12.10');
-  for (const unaudited of ['2026.12.1', '2026.12.2', '2026.12.8', '2026.12.9', '2026.12.3-1', '2026.12.4-1', '2026.12.5-1', '2026.12.6-1', '2026.12.7-1', '2026.12.10-1']) {
+  await checkUpdateCompatibility(config, '2026.12.11');
+  for (const unaudited of ['2026.12.1', '2026.12.2', '2026.12.8', '2026.12.9', '2026.12.12', '2026.12.3-1', '2026.12.4-1', '2026.12.5-1', '2026.12.6-1', '2026.12.7-1', '2026.12.10-1', '2026.12.11-1']) {
     await assert.rejects(checkUpdateCompatibility(config, unaudited), /no audited compatibility/);
   }
   await assert.rejects(checkUpdateCompatibility(config, '2026.11.5'), /no audited compatibility/);
@@ -68,7 +69,7 @@ test('preflight blocks unaudited runtimes and duplicate discovery before lifecyc
   await checkUpdateCompatibility({}, undefined);
 });
 
-// The 12.3 to 12.10 boundary owner a one-byte variant changes is the Claude CLI session history index the rows patch.
+// The 12.3 to 12.11 boundary owner a one-byte variant changes is the Claude CLI session history index the rows patch.
 const CANDIDATE_RELEASES = {
   '2026.12.3': { closure: 'runtime-closure-december3.mjs', name: 'HOST_CLOSURE_DECEMBER_3', owner: 'infra/shared-worker-host-cli-session-history-C7XozC0W.mjs' },
   '2026.12.4': { closure: 'runtime-closure-december4.mjs', name: 'HOST_CLOSURE_DECEMBER_4', owner: 'infra/shared-worker-host-cli-session-history-Bww0uBv2.mjs' },
@@ -79,6 +80,8 @@ const CANDIDATE_RELEASES = {
     stub: 'session-row-projection-CA02uVj0.mjs' },
   '2026.12.10': { closure: 'runtime-closure-december10.mjs', name: 'HOST_CLOSURE_DECEMBER_10', owner: 'infra/shared-worker-host-cli-session-history-CJqg0FHv.mjs',
     stub: 'session-row-projection-DJtb2NC0.mjs' },
+  '2026.12.11': { closure: 'runtime-closure-december11.mjs', name: 'HOST_CLOSURE_DECEMBER_11', owner: 'infra/shared-worker-host-cli-session-history-DgbaKx8d.mjs',
+    stub: 'session-row-projection-Dv3FCXct.mjs' },
 };
 const candidateRoots = await Promise.all(['OPENCLAW_PROFILE_BYTES', 'OPENCLAW_PROFILE_COMPOSED_BYTES'].map(async name => {
   const supplied = process.env[name];
@@ -135,6 +138,13 @@ test('a candidate package must be the audited composition of the exact target be
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.10', { packageRoot: fake1210 }),
     /not an audited 2026\.12\.10 composition: closure: missing module: /u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.10', { packageRoot: fake127 }), /Candidate OpenClaw package is not 2026\.12\.10/u);
+  const fake1211 = path.join(root, 'openclaw-1211');
+  await fs.mkdir(path.join(fake1211, 'dist'), { recursive: true });
+  await fs.writeFile(path.join(fake1211, 'package.json'), JSON.stringify({ name: 'openclaw', version: '2026.12.11' }));
+  await fs.writeFile(path.join(fake1211, 'dist', 'chat-history-pages-BqEr_k2i.mjs'), 'throw new Error("imported");');
+  await assert.rejects(checkUpdateCompatibility(config, '2026.12.11', { packageRoot: fake1211 }),
+    /not an audited 2026\.12\.11 composition: closure: missing module: /u);
+  await assert.rejects(checkUpdateCompatibility(config, '2026.12.11', { packageRoot: fake1210 }), /Candidate OpenClaw package is not 2026\.12\.11/u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { packageRoot: 'relative' }), /absolute directory/u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { requireLiveVoice: true }), /only be required of an unpacked candidate/u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { packageRoot: path.join(root, 'missing') }), /does not exist/u);
@@ -173,7 +183,7 @@ test('a candidate package must be the audited composition of the exact target be
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { packageRoot: fake }), /integrity mismatch/u);
 });
 
-test('the 12.3 to 12.10 stock and composed candidates pass and a one-byte variant is refused', { skip: !candidateRoots.some(Boolean) }, async t => {
+test('the 12.3 to 12.11 stock and composed candidates pass and a one-byte variant is refused', { skip: !candidateRoots.some(Boolean) }, async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-update-package-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const selected = path.join(root, 'current');
@@ -182,14 +192,14 @@ test('the 12.3 to 12.10 stock and composed candidates pass and a one-byte varian
   const configPath = path.join(root, 'openclaw.json');
   await fs.writeFile(configPath, JSON.stringify(config));
   const cli = path.join(import.meta.dirname, 'check-update-compatibility.mjs');
-  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute } = await import('./talk-consult-runtime.mjs');
+  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute, talkConsultCoreRouteHashes } = await import('./talk-consult-runtime.mjs');
   for (const { root: candidate, version } of candidateRoots.filter(Boolean)) {
     const { stdout } = await execFileAsync(process.execPath, [cli, configPath, '--tag', version, '--package', candidate]);
     assert.match(stdout, /candidate package boundary passed/u);
     // Live Voice is admitted on the six Talk owners or, on 12.7 and 12.10, on the stock session route, and only then
     // can an update require it.
     const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
-    const core = owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => crypto.createHash('sha256').update(await fs.readFile(path.join(candidate, 'dist', name))).digest('hex') === hash))).every(Boolean);
+    const core = owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => talkConsultCoreRouteHashes(hash).includes(crypto.createHash('sha256').update(await fs.readFile(path.join(candidate, 'dist', name))).digest('hex'))))).every(Boolean);
     const stock = !core && await detectTalkConsultStockRoute(path.join(candidate, 'dist'), version);
     const talk = core || stock, admittedAs = core ? 'core-session-route' : 'stock-session-route';
     // A release without a Talk route profile would be refused before the core route is read.
@@ -317,7 +327,7 @@ test('a plugin OpenClaw would not load is never checked and cannot satisfy a Liv
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const selected = path.join(root, 'current');
   await buildSqlitePlugin(selected);
-  for (const version of ['2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
+  for (const version of ['2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
     const fake = await emptyCandidate(root, version);
     const load = config => ({ plugins: { ...config.plugins, load: { paths: [selected] } } });
     for (const [reason, config] of NOT_LOADING) await assertRefused(root, load(config), version, fake, reason);
@@ -336,7 +346,7 @@ test('an entry the loader or the plugin would refuse before registration never p
   const selected = path.join(root, 'current');
   await buildSqlitePlugin(selected);
   const cases = await unregistrable(root);
-  for (const version of ['2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
+  for (const version of ['2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
     const fake = await emptyCandidate(root, version);
     for (const [, entry, reason] of cases) await assertRefused(root, withEntry(selected, entry), version, fake, reason);
     // Positive controls: a complete entry reaches the candidate boundary with or without `enabled`.
@@ -469,7 +479,7 @@ test('only the canonical entry the loader would resolve can satisfy a Live Voice
   // Each build is moved alone, and its `../outside.mjs` still exists there.
   await fs.mkdir(path.join(root, 'alone'));
   await fs.copyFile(path.join(builds, 'outside.mjs'), path.join(root, 'alone', 'outside.mjs'));
-  for (const version of ['2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
+  for (const version of ['2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
     const fake = await emptyCandidate(root, version);
     for (const { label, directory, reason, admitted } of entries) {
       // Each build is checked alone, so a sibling never stands in for it.
@@ -511,12 +521,12 @@ test('only the canonical entry the loader would resolve can satisfy a Live Voice
     /registers with different code \(index\.mjs\)/u);
 });
 
-// Real 11.7, 11.11 and 12.3 to 12.10 trees (stock or composed) named by the profile variables.
+// Real 11.7, 11.11 and 12.3 to 12.11 trees (stock or composed) named by the profile variables.
 const releaseRoots = (await Promise.all(['OPENCLAW_PROFILE_BYTES', 'OPENCLAW_PROFILE_COMPOSED_BYTES', 'OPENCLAW_TALK_PROFILE_BYTES'].map(async name => {
   const supplied = process.env[name];
   if (!supplied) return undefined;
   const { version } = JSON.parse(await fs.readFile(path.join(supplied, 'package.json'), 'utf8'));
-  return ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10'].includes(version) ? { root: await fs.realpath(supplied), version } : undefined;
+  return ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11'].includes(version) ? { root: await fs.realpath(supplied), version } : undefined;
 }))).filter(Boolean).filter((item, index, all) => all.findIndex(other => other.root === item.root) === index);
 
 test('on a real candidate only a configuration that loads the plugin is checked or admitted', { skip: releaseRoots.length === 0 }, async t => {
@@ -525,13 +535,13 @@ test('on a real candidate only a configuration that loads the plugin is checked 
   const selected = path.join(root, 'current');
   await buildSqlitePlugin(selected);
   const cli = path.join(import.meta.dirname, 'check-update-compatibility.mjs');
-  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute, loadTalkConsultRuntime } = await import('./talk-consult-runtime.mjs');
+  const { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES, detectTalkConsultStockRoute, loadTalkConsultRuntime, talkConsultCoreRouteHashes } = await import('./talk-consult-runtime.mjs');
   const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
   for (const { root: candidate, version } of releaseRoots) {
     const owners = Object.entries(TALK_CONSULT_CORE_ROUTE_PROFILES[version] ?? {});
     // The plugin's own Talk loader decides whether the closure is accepted. Its exports are stubbed, so nothing is imported.
     const loads = await loadTalkConsultRuntime(candidate, { requireFrom: () => new Proxy({}, { get: () => () => undefined }) }).then(() => true, () => false);
-    const core = loads && owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => sha(await fs.readFile(path.join(candidate, 'dist', name)).catch(() => '')) === hash))).every(Boolean);
+    const core = loads && owners.length > 0 && (await Promise.all(owners.map(async ([name, hash]) => talkConsultCoreRouteHashes(hash).includes(sha(await fs.readFile(path.join(candidate, 'dist', name)).catch(() => '')))))).every(Boolean);
     // 12.7 and 12.10 keep the stock session route in stock and composed trees.
     const stock = loads && !core && await detectTalkConsultStockRoute(path.join(candidate, 'dist'), version);
     const run = async (config, ...flags) => {

@@ -65,4 +65,21 @@ describe('native voice bridge interruptions', () => {
     stop();
     expect(native.listeners.size).toBe(0);
   });
+
+  it('hears every notice but frames on the control subscription, and frames as well on the full one', async () => {
+    const audio = await load();
+    const heard: unknown[] = [];
+    const stop = audio.subscribeControl!(event => heard.push(event));
+    expect([...native.listeners.keys()].sort()).toEqual(['onEngine', 'onInterruption', 'onPlayback', 'onPlaybackOverflow', 'onRouteChange']);
+    native.listeners.get('onEngine')!({ type: 'restarted', restartId: 3 });
+    native.listeners.get('onPlayback')!({ epoch: 1, generation: 2, sequence: 1 });
+    expect(heard).toEqual([{ type: 'engine', kind: 'restarted', restartId: 3 }, { type: 'played', epoch: 1, generation: 2, sequence: 1 }]);
+    stop();
+    expect(native.listeners.size).toBe(0);
+    const all = audio.subscribe(() => undefined);
+    expect([...native.listeners.keys()]).toContain('onAudioFrame');
+    expect(native.listeners.size).toBe(6);
+    all();
+    expect(native.listeners.size).toBe(0);
+  });
 });

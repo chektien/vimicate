@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { VoiceAudio, VoiceAudioEvent, VoiceInterruptionEvent, MicrophonePermission } from '../../modules/vimicate-voice';
+import type { VoiceAudio, VoiceAudioEvent, VoiceControlEvent, VoiceInterruptionEvent, MicrophonePermission } from '../../modules/vimicate-voice';
 import type { ConsultRunSignal, TalkTransport } from './talkTransport';
 import { consultRunSignal } from '../gateway/consultRunSignal';
 import { ADMISSION_WAIT_MS, CLOSE_TIMEOUT_MS, CREATE_TIMEOUT_MS, GATEWAY_CLOSED_DRAINING, PREVIOUS_CALL_CLOSING, READY_TIMEOUT_MS, VoiceCallOwner, type VoiceContinuity, type VoiceTimers } from './voiceCallOwner';
@@ -9,6 +9,8 @@ import { PLAYBACK_STALL_MS } from './voiceRelaySession';
 import { SILENT_REPLY_CHUNK, SPEECH_REPLY_CHUNK } from './voiceReplyAudioFixture';
 import { CONSULT_RESULT_WAIT_MS, RECENT_REPLY_MS, REPLY_WAIT_MS } from './voiceReplyPhase';
 import { VoiceUplinkCall, voiceUplinkSnapshot, voiceUplinkText } from '../diagnostics/voiceUplinkLedger';
+import { CUE_SETTLE_MS, MAX_CUE_PLAYS } from './voiceReadyCueGate';
+import { END_CUE_WAIT_MS } from './voiceAudioEngine';
 
 const KEY = 'agent:main:direct:app:project:example';
 const OTHER = 'agent:main:direct:app:project:other';
@@ -65,34 +67,93 @@ function fakeTransport({ detach = true, routeFor = (key: string): unknown => rou
   return { transport, requests, state, emit, frame, pending, first, answer, talkListeners, consultListeners, retiredListeners };
 }
 
-/** `resumes` gives the fake the native interruption resume, the capability a hold needs. */
+/**
+ * `resumes` gives the fake the native interruption resume, the capability a hold needs. Its playback follows the
+ * native ledger (`VimicateVoicePlaybackLedger`): audio of another epoch, an older generation, behind a rebuild
+ * JavaScript has not acknowledged, or while stopped or interrupted is refused, and `played` is delivered only for
+ * audio it accepted. A start on a running engine switches the epoch at once, as native does, even while
+ * `startGate.hold` keeps its answer back. A resume rebuilds the engine and announces it with a restart id first.
+ */
 function fakeAudio(permission: MicrophonePermission = 'granted', resumes = false) {
   const listeners = new Set<(event: VoiceAudioEvent) => void>();
   const interruptionListeners = new Set<(event: VoiceInterruptionEvent) => void>();
+  const controlListeners = new Set<(event: VoiceControlEvent) => void>();
   const calls: string[] = [];
   const epochs: number[] = [];
+  const native = { running: false, epoch: -1, generation: 0, awaiting: null as number | null, restarts: 100, accepted: new Set<string>(),
+    /** Where the engine stands against other audio, and the id of the latest interruption that began, as `VimicateVoiceEngine` keeps them. */
+    interruption: 'none' as 'none' | 'interrupted' | 'endedResumable', interruptionId: 0 };
+  const startGate = { hold: false, pending: [] as { resolve: () => void; reject: (error: Error) => void }[] };
+  const begin = (epoch: number) => { native.epoch = epoch; native.generation = 0; native.awaiting = null; native.accepted.clear(); };
+  const halt = () => { native.running = false; native.epoch = -1; native.generation = 0; native.awaiting = null; native.interruption = 'none'; native.accepted.clear(); };
+  /** The engine rebuilt: queued buffers are gone, and with an id playback waits for its acknowledgment. */
+  const rebuilt = (restartId?: number) => { native.accepted.clear(); native.awaiting = restartId ?? null; };
   const audio: VoiceAudio = {
     available: true,
     permission: async () => permission,
     requestPermission: async () => { calls.push('request-permission'); return 'granted'; },
-    start: async epoch => { calls.push('start'); epochs.push(epoch); return { route: 'built-in-mic>speaker' }; },
-    enqueuePlayback: (audioBase64, epoch, generation, sequence) => { calls.push(`play:${audioBase64}@${generation}.${sequence}`); epochs.push(epoch); },
-    flushPlayback: (epoch, generation) => { calls.push(`flush@${generation}`); epochs.push(epoch); },
-    stop: async () => { calls.push('stop'); },
-    acknowledgeRestart: (epoch, restartId) => { calls.push(`ack:${restartId}`); epochs.push(epoch); },
+    start: async epoch => {
+      calls.push('start'); epochs.push(epoch);
+      if (!native.running) { begin(epoch); native.interruption = 'none'; native.running = true; } else if (native.epoch !== epoch) begin(epoch);
+      if (startGate.hold) await new Promise<void>((resolve, reject) => startGate.pending.push({ resolve, reject }));
+      return { route: 'built-in-mic>speaker' };
+    },
+    enqueuePlayback: (audioBase64, epoch, generation, sequence) => {
+      calls.push(`play:${audioBase64}@${generation}.${sequence}`); epochs.push(epoch);
+      if (!native.running || native.interruption !== 'none' || epoch !== native.epoch || native.awaiting !== null || generation < native.generation) return;
+      if (generation > native.generation) { native.generation = generation; native.accepted.clear(); }
+      native.accepted.add(`${epoch}:${generation}:${sequence}`);
+    },
+    flushPlayback: (epoch, generation) => {
+      calls.push(`flush@${generation}`); epochs.push(epoch);
+      if (epoch !== native.epoch) return;
+      native.generation = Math.max(native.generation, generation); native.accepted.clear();
+    },
+    stop: async () => { calls.push('stop'); halt(); },
+    acknowledgeRestart: (epoch, restartId) => { calls.push(`ack:${restartId}`); epochs.push(epoch); if (epoch === native.epoch && native.awaiting === restartId) native.awaiting = null; },
     subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     subscribeInterruptions: listener => { interruptionListeners.add(listener); return () => { interruptionListeners.delete(listener); }; },
-    ...(resumes ? { resumeAfterInterruption: async (id: number) => { calls.push(`resume:${id}`); return { resumed: true as const, route: 'built-in-mic>speaker' }; } } : {}),
+    subscribeControl: listener => { controlListeners.add(listener); return () => { controlListeners.delete(listener); }; },
+    ...(resumes ? { resumeAfterInterruption: async (id: number) => {
+      calls.push(`resume:${id}`);
+      // Ignored unless the call runs, `id` is the latest interruption and the system advised resuming it.
+      if (!native.running || id !== native.interruptionId || native.interruption !== 'endedResumable') return { resumed: false as const };
+      native.interruption = 'none';
+      native.restarts += 1; rebuilt(native.restarts);
+      deliver({ type: 'engine', kind: 'restarted', restartId: native.restarts });
+      return { resumed: true as const, route: 'built-in-mic>speaker' };
+    } } : {}),
+  };
+  const deliver = (event: VoiceAudioEvent) => {
+    [...listeners].forEach(listener => listener(event));
+    if (event.type === 'interruption') [...interruptionListeners].forEach(listener => listener(event));
+    if (event.type !== 'frame') { const control: VoiceControlEvent = event; [...controlListeners].forEach(listener => listener(control)); }
   };
   // Like the engine, every interruption that begins takes the next id, and its end carries the same one, unless a test sets it.
   let interruptionId = 0;
-  /** `bare` sends an interruption with no id, as an older binary does. */
+  /** `bare` sends an interruption with no id, as an older binary does. A `played` the engine would not report is dropped. */
   const emit = (raw: VoiceAudioEvent, bare = false) => {
     const event = raw.type === 'interruption' && !bare && raw.id === undefined ? { ...raw, id: raw.phase === 'began' ? ++interruptionId : interruptionId } : raw;
-    [...listeners].forEach(listener => listener(event));
-    if (event.type === 'interruption') [...interruptionListeners].forEach(listener => listener(event));
+    if (event.type === 'played') {
+      const key = `${event.epoch}:${event.generation}:${event.sequence}`;
+      if (!native.accepted.has(key) || event.epoch !== native.epoch || event.generation !== native.generation || native.awaiting !== null) return;
+      native.accepted.delete(key);
+    }
+    if (event.type === 'engine') { if (event.kind === 'restarted') rebuilt(event.restartId); else halt(); }
+    if (event.type === 'interruption' && native.running) {
+      if (event.phase === 'began') { native.interruption = 'interrupted'; if (event.id !== undefined) native.interruptionId = event.id; }
+      else if (event.shouldResume === true && native.interruption === 'interrupted') native.interruption = 'endedResumable';
+    }
+    deliver(event);
   };
-  return { audio, calls, epochs, emit, listeners, interruptionListeners };
+  const releaseStarts = () => { startGate.hold = false; startGate.pending.splice(0).forEach(start => start.resolve()); };
+  /** The held starts fail as a cold native start does: it tears down what it started, and no engine notice is sent. */
+  const failStarts = (error: Error) => { startGate.hold = false; halt(); startGate.pending.splice(0).forEach(start => start.reject(error)); };
+  /** Native playback finished everything it accepted, reporting each buffer as the engine does. */
+  const heardAll = () => {
+    for (const key of [...native.accepted]) { const [epoch, generation, sequence] = key.split(':').map(Number); emit({ type: 'played', epoch: epoch!, generation: generation!, sequence: sequence! }); }
+  };
+  return { audio, calls, epochs, emit, listeners, interruptionListeners, controlListeners, native, startGate, releaseStarts, failStarts, heardAll };
 }
 
 function manualTimers() {
@@ -1047,9 +1108,9 @@ describe('VoiceCallOwner audio', () => {
     stop();
   });
 
-  it('plays the ready cue once the call is ready, before any reply audio, without leaving listening', async () => {
+  it('plays the ready cue once captured audio gets through, without leaving listening', async () => {
     const gateway = fakeTransport(), microphone = fakeAudio('granted'), timers = manualTimers();
-    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, timers.api, 'Q1VF');
+    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, timers.api, { ready: 'Q1VF' });
     const started = owner.start(KEY, 'Example');
     await flush();
     await gateway.answer('talk.session.create', CREATED);
@@ -1057,6 +1118,10 @@ describe('VoiceCallOwner audio', () => {
     expect(plays(microphone.calls)).toEqual([]);
     gateway.emit({ type: 'ready' });
     await flush();
+    expect(plays(microphone.calls)).toEqual([]);
+    microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 0, rms: 0 });
+    await gateway.answer('talk.session.appendAudio');
+    timers.fire(CUE_SETTLE_MS);
     expect(plays(microphone.calls)).toEqual(['play:Q1VF@0.1']);
     expect(owner.getSnapshot().phase).toBe('listening');
     gateway.emit({ type: 'audio', audioBase64: 'AAAA', talkEvent: { turnId: 't1' } });
@@ -1143,10 +1208,14 @@ describe('VoiceCallOwner audio', () => {
       // A ready cue that never plays is cleared without a notice and counted apart.
       const clock = { t: 0 };
       const cueGateway = fakeTransport(), cueAudio = fakeAudio('granted'), cueTimers = manualTimers();
-      const cueOwner = new VoiceCallOwner(cueGateway.transport, cueAudio.audio, { ...cueTimers.api, now: () => clock.t }, 'Q1VF');
+      const cueOwner = new VoiceCallOwner(cueGateway.transport, cueAudio.audio, { ...cueTimers.api, now: () => clock.t }, { ready: 'Q1VF' });
       const started = cueOwner.start(KEY, 'Example');
       await flush(); await cueGateway.answer('talk.session.create', CREATED); await started;
       cueGateway.emit({ type: 'ready' }); await flush();
+      cueAudio.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 0, rms: 0 });
+      await cueGateway.answer('talk.session.appendAudio');
+      cueTimers.fire(CUE_SETTLE_MS);
+      expect(plays(cueAudio.calls)).toEqual(['play:Q1VF@0.1']);
       for (let check = 0; check < 6; check += 1) { clock.t += 1_000; cueTimers.fire(1_000); }
       expect(cueOwner.getSnapshot().notice).toBe('');
       expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ cueResets: 1, playbackResets: 0 });
@@ -1313,8 +1382,8 @@ describe('VoiceCallOwner reply phase', () => {
 
   it('drops reply audio that arrives between ready and the engine starting, and never acknowledges its marks', async () => {
     const parts = setup();
-    let started: (value: { route: string }) => void = () => undefined;
-    parts.microphone.audio.start = () => new Promise(resolve => { started = resolve; });
+    parts.microphone.startGate.hold = true;
+    const started = (_route: { route: string }) => parts.microphone.releaseStarts();
     const starting = parts.owner.start(KEY, 'Example');
     await flush();
     await parts.gateway.answer('talk.session.create', CREATED);
@@ -1714,7 +1783,7 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
 
   async function liveCall(options: Parameters<typeof fakeTransport>[0] = {}, resumes = true) {
     const gateway = fakeTransport(options), microphone = fakeAudio('granted', resumes), timers = manualTimers();
-    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, timers.api, CUE, POLICY);
+    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, timers.api, { ready: CUE }, POLICY);
     const unwatch = owner.watchConnection();
     const started = owner.start(KEY, 'Example › main');
     await flush();
@@ -1722,7 +1791,11 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     await started;
     gateway.emit({ type: 'ready' });
     await flush();
-    // The ready cue has played, so nothing is left queued.
+    // Captured audio got through, so the ready cue plays; it has played, so nothing is left queued.
+    microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 0, rms: 0 });
+    await gateway.answer('talk.session.appendAudio');
+    timers.fire(CUE_SETTLE_MS);
+    expect(microphone.calls.at(-1)).toBe(`play:${CUE}@0.1`);
     microphone.emit({ type: 'played', epoch: 1, generation: 0, sequence: 1 });
     microphone.calls.length = 0;
     return { gateway, microphone, timers, owner, unwatch };
@@ -1762,11 +1835,15 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     reconnect(live);
     await rejoin(live, 102, 'relay-2');
     expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', callId, sessionKey: KEY });
-    // The ready cue says the call is back; the engine was never stopped.
-    expect(microphone.calls).toEqual(['start', `play:${CUE}@0.1`]);
+    // The engine was never stopped.
+    expect(microphone.calls).toEqual(['start']);
     expect(gateway.talkListeners.size).toBe(1);
     microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 0, rms: 0 });
     expect(gateway.first('talk.session.appendAudio').params.sessionId).toBe('relay-2');
+    // Once audio gets through the rejoined relay, the ready cue says the call is back.
+    await gateway.answer('talk.session.appendAudio');
+    timers.fire(CUE_SETTLE_MS);
+    expect(microphone.calls).toEqual(['start', `play:${CUE}@0.1`]);
   });
 
   it('rejoins after a Gateway error, closing the errored relay first (11 Dec 11:46 iPad field case)', async () => {
@@ -2105,12 +2182,16 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     microphone.calls.length = 0;
     microphone.emit({ type: 'interruption', phase: 'ended', shouldResume: true });
     await flush();
-    // The native resume rebuilds the engine without deactivating the session (no stop), then the ready cue says the call is back.
-    expect(microphone.calls).toEqual(['resume:1', `play:${CUE}@1.3`]);
+    // The native resume rebuilds the engine without deactivating the session (no stop), and the relay acknowledges the rebuild.
+    expect(microphone.calls).toEqual(['resume:1', 'ack:101']);
     expect(owner.getSnapshot().phase).toBe('listening');
     // The native framer carries its sample count across the rebuild, so timestamps pass through unchanged.
     microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 1080, rms: 0 });
     expect(gateway.first('talk.session.appendAudio').params).toMatchObject({ sessionId: RELAY, timestamp: 1080 });
+    // Once audio sent after the resume gets through, the ready cue says the call is back.
+    await gateway.answer('talk.session.appendAudio');
+    live.timers.fire(CUE_SETTLE_MS);
+    expect(microphone.calls).toEqual(['resume:1', 'ack:101', `play:${CUE}@2.3`]);
     expect(voiceUplinkText(voiceUplinkSnapshot())).toContain('holds=1 resumed=1');
   });
 
@@ -2160,6 +2241,9 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     resumes.splice(0).forEach(resume => resume.resolve());
     await flush();
     expect(owner.getSnapshot().phase).toBe('listening');
+    microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 2000, rms: 0 });
+    await live.gateway.answer('talk.session.appendAudio');
+    live.timers.fire(CUE_SETTLE_MS);
     expect(plays(microphone.calls).filter(call => call.startsWith(`play:${CUE}`))).toHaveLength(1);
     expect(voiceUplinkText(voiceUplinkSnapshot())).toContain('holds=2 resumed=1');
     // Each resume names the interruption it ends, so the engine can refuse the superseded one.
@@ -2271,7 +2355,7 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
 
   it('an interruption before the call was ever live still ends it', async () => {
     const gateway = fakeTransport(), mic = fakeAudio('granted'), timers = manualTimers();
-    const owner = new VoiceCallOwner(gateway.transport, mic.audio, timers.api, CUE, POLICY);
+    const owner = new VoiceCallOwner(gateway.transport, mic.audio, timers.api, { ready: CUE }, POLICY);
     const started = owner.start(KEY, 'Example');
     await flush();
     mic.emit({ type: 'interruption', phase: 'began' });
@@ -2394,5 +2478,648 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ rejoinAttempt: 3, outcome: { kind: 'failed', category: 'closed-before-ready' }, outcomePhase: 'rejoining' });
     expect(voiceUplinkText(voiceUplinkSnapshot())).toContain('rejoin=3 gave-up');
     expect(JSON.stringify(voiceUplinkSnapshot())).not.toContain('relay-');
+  });
+});
+
+describe('VoiceCallOwner call cues', () => {
+  const POLICY: VoiceContinuity = { rejoinDelaysMs: [101, 102, 103], rejoinWindowMs: 5_000, holdMs: 60_000, stableMs: 45_000 };
+  // About 50 ms of PCM16 each, so a cue's own length is measurable on the test clock.
+  const READY = 'R'.repeat(3_200);
+  const END = 'E'.repeat(3_200);
+  const readyPlays = (calls: string[]) => calls.filter(call => call.startsWith(`play:${READY}@`));
+  const endPlays = (calls: string[]) => calls.filter(call => call.startsWith(`play:${END}@`));
+  const tagOf = (call: string) => { const [generation, sequence] = call.slice(call.lastIndexOf('@') + 1).split('.').map(Number); return { generation: generation!, sequence: sequence! }; };
+
+  async function cueCall({ continuity = POLICY, resumes = true, deferStart = false } = {}) {
+    const clock = { t: 0 };
+    const gateway = fakeTransport(), microphone = fakeAudio('granted', resumes), timers = manualTimers();
+    microphone.startGate.hold = deferStart;
+    const starts = [() => microphone.releaseStarts()];
+    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, { ...timers.api, now: () => clock.t }, { ready: READY, end: END }, continuity);
+    const unwatch = owner.watchConnection();
+    const started = owner.start(KEY, 'Example › main');
+    await flush();
+    await gateway.answer('talk.session.create', CREATED);
+    await started;
+    gateway.emit({ type: 'ready' });
+    await flush();
+    return { gateway, microphone, timers, owner, unwatch, clock, starts };
+  }
+  type Cued = Awaited<ReturnType<typeof cueCall>>;
+  /** One captured frame goes out and the Gateway acknowledges it. */
+  async function deliver({ gateway, microphone }: Cued) {
+    microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 0, rms: 0 });
+    await gateway.answer('talk.session.appendAudio');
+  }
+  const settle = ({ timers }: Cued) => timers.fire(CUE_SETTLE_MS);
+  /** The engine settles and a captured frame is acknowledged: the cue is due. */
+  async function confirm(cued: Cued) { settle(cued); await deliver(cued); await flush(); }
+  /** Native playback finished the newest queued chunk. */
+  const playedLast = ({ microphone }: Cued, epoch = 1) => {
+    const last = microphone.calls.filter(call => call.startsWith('play:')).at(-1)!;
+    microphone.emit({ type: 'played', epoch, ...tagOf(last) });
+  };
+
+  describe('ready cue', () => {
+    it('is queued once, only after capture started, the engine settled and a captured frame was acknowledged', async () => {
+      const cued = await cueCall({ deferStart: true });
+      const { microphone, starts } = cued;
+      // Frames can arrive before the start answer; their acknowledgment confirms delivery but capture is not confirmed started.
+      await deliver(cued);
+      settle(cued);
+      await flush();
+      expect(readyPlays(microphone.calls)).toEqual([]);
+      starts.splice(0).forEach(resolve => resolve());
+      await flush();
+      expect(readyPlays(microphone.calls)).toEqual([]);
+      settle(cued);
+      await flush();
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      await deliver(cued); settle(cued); await flush();
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ cueQueued: 1, cuePlayed: 0, cueLost: 0 });
+      playedLast(cued);
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ cueQueued: 1, cuePlayed: 1, cueLost: 0 });
+    });
+
+    it('waits for an acknowledged append, not for Gateway ready and the engine alone', async () => {
+      const cued = await cueCall();
+      settle(cued);
+      await flush();
+      expect(readyPlays(cued.microphone.calls)).toEqual([]);
+      cued.microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 0, rms: 0 });
+      await flush();
+      expect(readyPlays(cued.microphone.calls)).toEqual([]);
+      await cued.gateway.answer('talk.session.appendAudio');
+      expect(readyPlays(cued.microphone.calls)).toHaveLength(1);
+    });
+
+    it('waits for a pause in reply speech rather than chiming over it', async () => {
+      const cued = await cueCall();
+      cued.gateway.emit({ type: 'audio', audioBase64: SPEECH_REPLY_CHUNK, talkEvent: { turnId: 't1' } });
+      await confirm(cued);
+      expect(readyPlays(cued.microphone.calls)).toEqual([]);
+      playedLast(cued);
+      expect(readyPlays(cued.microphone.calls)).toHaveLength(1);
+    });
+
+    it('survives an early provider clear, turn change, overflow and engine rebuild, replayed once each time and never twice', async () => {
+      const cued = await cueCall();
+      const { gateway, microphone } = cued;
+      await confirm(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      // A clear for no named turn retires the queue before the cue played.
+      gateway.emit({ type: 'clear', talkEvent: {} });
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      settle(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+      // Silent stream audio of one turn, then a new turn: the turn change retires the cue too.
+      gateway.emit({ type: 'audio', audioBase64: SILENT_REPLY_CHUNK, talkEvent: { turnId: 't1' } });
+      gateway.emit({ type: 'audio', audioBase64: SILENT_REPLY_CHUNK, talkEvent: { turnId: 't2' } });
+      settle(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(3);
+      // A native overflow of the cue's generation.
+      const { generation } = tagOf(readyPlays(microphone.calls).at(-1)!);
+      microphone.emit({ type: 'playback-overflow', epoch: 1, generation });
+      settle(cued);
+      const replayed = readyPlays(microphone.calls);
+      expect(replayed).toHaveLength(4);
+      expect(tagOf(replayed[3]!).generation).toBeGreaterThan(generation);
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ cueQueued: 4, cueLost: 3, cuePlayed: 0 });
+      // Replays are bounded: a fourth loss is not replayed, and later appends do not bring it back.
+      gateway.emit({ type: 'clear', talkEvent: {} });
+      settle(cued);
+      await deliver(cued); settle(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(MAX_CUE_PLAYS);
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ cueQueued: 4, cueLost: 4, cuePlayed: 0 });
+    });
+
+    it('after an engine rebuild is replayed only once native playback reopened and the engine settled', async () => {
+      const cued = await cueCall();
+      const { microphone } = cued;
+      await confirm(cued);
+      microphone.emit({ type: 'engine', kind: 'restarted', restartId: 5 });
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      settle(cued);
+      const ack = microphone.calls.indexOf('ack:5');
+      expect(ack).toBeGreaterThan(-1);
+      expect(microphone.calls.lastIndexOf(readyPlays(microphone.calls).at(-1)!)).toBeGreaterThan(ack);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+    });
+
+    it('plays again after a hold resume, only once and only for audio sent after the resume', async () => {
+      const cued = await cueCall();
+      const { gateway, microphone, owner } = cued;
+      await confirm(cued);
+      playedLast(cued);
+      // A frame sent before the hold whose answer arrives after the resume confirms nothing.
+      microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 40, rms: 0 });
+      microphone.emit({ type: 'interruption', phase: 'began' });
+      microphone.emit({ type: 'interruption', phase: 'ended', shouldResume: true });
+      await flush();
+      expect(owner.getSnapshot().phase).toBe('listening');
+      await gateway.answer('talk.session.appendAudio');
+      settle(cued);
+      await flush();
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      await deliver(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+      playedLast(cued);
+      await deliver(cued); settle(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+    });
+
+    it('plays again after a rejoin, once, for the rejoined relay', async () => {
+      const cued = await cueCall();
+      const { gateway, microphone, timers, owner } = cued;
+      await confirm(cued);
+      playedLast(cued);
+      gateway.state.status = 'disconnected'; [...gateway.retiredListeners].forEach(listener => listener());
+      gateway.state.revision += 1; gateway.state.status = 'connected';
+      timers.fire(101);
+      await flush();
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      expect(owner.getSnapshot().phase).toBe('listening');
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      await confirm(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+      playedLast(cued, 2);
+      await deliver(cued); settle(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+      expect(endPlays(microphone.calls)).toEqual([]);
+    });
+  });
+
+  describe('end cue', () => {
+    /** The end cue was queued and the microphone is still on; its completion releases it. */
+    const expectEndCueThenStop = async (cued: Cued) => {
+      const { microphone } = cued;
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      expect(microphone.calls.slice(microphone.calls.indexOf(endPlays(microphone.calls)[0]!))).not.toContain('stop');
+      playedLast(cued, microphone.epochs.at(-1));
+      await flush();
+      expect(microphone.calls.at(-1)).toBe('stop');
+      expect(microphone.calls.filter(call => call === 'stop')).toHaveLength(1);
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ endCue: 'played' });
+    };
+
+    it('plays on a local hang-up through the call output, after its reply audio is flushed, before the microphone is released', async () => {
+      const cued = await cueCall();
+      await confirm(cued);
+      playedLast(cued);
+      cued.gateway.emit({ type: 'audio', audioBase64: SILENT_REPLY_CHUNK, talkEvent: { turnId: 't1' } });
+      const ended = cued.owner.end();
+      await flush();
+      const after = plays(cued.microphone.calls).slice(-2);
+      expect(after[0]).toMatch(/^flush@/u);
+      // Past every generation the call used, so nothing of the reply plays with it.
+      expect(after[1]!.startsWith(`play:${END}@`)).toBe(true);
+      expect(tagOf(after[1]!)).toEqual({ generation: Number(after[0]!.slice('flush@'.length)) + 1, sequence: 1 });
+      await expectEndCueThenStop(cued);
+      await cued.gateway.answer('talk.session.close');
+      await ended;
+      expect(cued.owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'user' });
+    });
+
+    it('plays when the Gateway closes the call, when a failure ends it and when its thread is removed', async () => {
+      const closed = await cueCall({ continuity: NO_CONTINUITY });
+      closed.gateway.emit({ type: 'close', reason: 'completed' });
+      expect(closed.owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'gateway-closed' });
+      await expectEndCueThenStop(closed);
+
+      const failed = await cueCall({ continuity: NO_CONTINUITY });
+      failed.gateway.emit({ type: 'error', message: 'Relay failed.' });
+      expect(failed.owner.getSnapshot().phase).toBe('failed');
+      await expectEndCueThenStop(failed);
+
+      const removed = await cueCall();
+      removed.owner.observe({ threadPresent: () => false });
+      await flush();
+      await expectEndCueThenStop(removed);
+      await removed.gateway.answer('talk.session.close');
+      expect(removed.owner.getSnapshot().endReason).toBe('thread-removed');
+    });
+
+    it('plays when a lost call gives up rejoining, through the engine its last relay kept', async () => {
+      const cued = await cueCall();
+      const { gateway, microphone, timers, owner } = cued;
+      gateway.state.status = 'disconnected'; [...gateway.retiredListeners].forEach(listener => listener());
+      expect(microphone.calls).not.toContain('stop');
+      for (const ms of POLICY.rejoinDelaysMs) { timers.fire(ms); await flush(); }
+      expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'rejoin-failed' });
+      await expectEndCueThenStop(cued);
+    });
+
+    it('does not play on a selected-thread change, a rejoin, a superseded start or a call moved to another thread', async () => {
+      const cued = await cueCall();
+      const { gateway, microphone, timers, owner } = cued;
+      // Selecting threads re-observes the registry and may re-start the same thread: the call carries on.
+      owner.observe({ threadPresent: () => true });
+      await owner.start(KEY, 'Example › main');
+      await flush();
+      gateway.state.status = 'disconnected'; [...gateway.retiredListeners].forEach(listener => listener());
+      gateway.state.revision += 1; gateway.state.status = 'connected';
+      timers.fire(101);
+      await flush();
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      expect(owner.getSnapshot().phase).toBe('listening');
+      // Moved to another thread: the call ends at once and the new call's ready cue says it is live.
+      const moved = owner.start(OTHER, 'Other');
+      await flush();
+      await gateway.answer('talk.session.close');
+      await flush();
+      // Superseded before it was live by a start back in the first thread.
+      const back = owner.start(THIRD, 'Third');
+      await flush();
+      if (gateway.pending('talk.session.create').length) await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-3' });
+      await moved;
+      await flush();
+      if (gateway.pending('talk.session.close').length) await gateway.answer('talk.session.close');
+      if (gateway.pending('talk.session.create').length) await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-4' });
+      await back;
+      await flush();
+      expect(owner.getSnapshot().sessionKey).toBe(THIRD);
+      expect(endPlays(microphone.calls)).toEqual([]);
+      // This test's four relays: the first, its rejoin, the moved call's superseded start and the third thread's call.
+      const rows = voiceUplinkSnapshot().calls.slice(0, 4);
+      expect(rows.map(call => call.outcome)).toEqual([null, { kind: 'superseded' }, { kind: 'switched' }, { kind: 'lost', cause: 'disconnected' }]);
+      expect(rows.map(call => call.endCue)).toEqual([null, null, null, null]);
+    });
+
+    it('releases the microphone after a bounded wait when the cue never completes, and a new call stops it at once', async () => {
+      const cued = await cueCall();
+      const { microphone, timers, owner, gateway } = cued;
+      void owner.end();
+      await flush();
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      expect(microphone.calls).not.toContain('stop');
+      timers.fire(END_CUE_WAIT_MS);
+      expect(microphone.calls.at(-1)).toBe('stop');
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ endCue: 'timeout' });
+      await gateway.answer('talk.session.close');
+
+      const next = await cueCall();
+      void next.owner.end();
+      await flush();
+      await next.gateway.answer('talk.session.close');
+      expect(next.microphone.calls).not.toContain('stop');
+      // A new call before the cue finished: the old engine stops before the new one starts.
+      const again = next.owner.start(KEY, 'Example › main');
+      await flush();
+      expect(next.microphone.calls.filter(call => call === 'stop')).toHaveLength(1);
+      await next.gateway.answer('talk.session.create', CREATED);
+      await again;
+      next.gateway.emit({ type: 'ready' });
+      await flush();
+      expect(next.microphone.calls.lastIndexOf('start')).toBeGreaterThan(next.microphone.calls.indexOf('stop'));
+      next.timers.fire(END_CUE_WAIT_MS);
+      expect(next.microphone.calls.filter(call => call === 'stop')).toHaveLength(1);
+      expect(voiceUplinkSnapshot().calls[1]).toMatchObject({ endCue: 'cut' });
+    });
+
+    it('is skipped, stopping at once, when the engine is not there to play it: held for other audio or stopped natively', async () => {
+      const held = await cueCall();
+      held.microphone.emit({ type: 'interruption', phase: 'began' });
+      void held.owner.end();
+      await flush();
+      expect(endPlays(held.microphone.calls)).toEqual([]);
+      expect(held.microphone.calls.at(-1)).toBe('stop');
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ endCue: 'skipped' });
+
+      // Held while rejoining, between relays and with an attempt in flight: the system has the audio session.
+      for (const inFlight of [false, true]) {
+        const rejoining = await cueCall();
+        const { gateway, microphone, timers, owner } = rejoining;
+        gateway.state.status = 'disconnected'; [...gateway.retiredListeners].forEach(listener => listener());
+        if (inFlight) { gateway.state.revision += 1; gateway.state.status = 'connected'; timers.fire(101); await flush(); expect(gateway.pending('talk.session.create')).toHaveLength(1); }
+        microphone.emit({ type: 'interruption', phase: 'began' });
+        expect(owner.getSnapshot().phase).toBe('held');
+        void owner.end();
+        await flush();
+        expect(endPlays(microphone.calls)).toEqual([]);
+        expect(microphone.calls.at(-1)).toBe('stop');
+      }
+
+      const stopped = await cueCall();
+      stopped.microphone.emit({ type: 'engine', kind: 'failed', message: 'Audio services were reset.' });
+      expect(stopped.owner.getSnapshot().phase).toBe('failed');
+      expect(endPlays(stopped.microphone.calls)).toEqual([]);
+      expect(stopped.microphone.calls.at(-1)).toBe('stop');
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ endCue: 'skipped' });
+    });
+  });
+
+  describe('review round 2', () => {
+    const dropSocket = ({ gateway }: Cued) => { gateway.state.status = 'disconnected'; [...gateway.retiredListeners].forEach(listener => listener()); };
+    const reconnect = ({ gateway }: Cued) => { gateway.state.revision += 1; gateway.state.status = 'connected'; };
+    /** A live call whose ready cue was heard. */
+    async function heardCall(options: Parameters<typeof cueCall>[0] = {}) {
+      const cued = await cueCall(options);
+      await confirm(cued);
+      cued.microphone.heardAll();
+      return cued;
+    }
+    /** The socket drops and comes back; the first rejoin attempt is created as `relay` and attached, waiting for ready. */
+    async function rejoinAttempt(cued: Cued, relay = 'relay-2') {
+      dropSocket(cued); reconnect(cued);
+      cued.timers.fire(101);
+      await flush();
+      await cued.gateway.answer('talk.session.create', { ...CREATED, relaySessionId: relay });
+    }
+    const stops = (calls: string[]) => calls.filter(call => call === 'stop').length;
+    const endCues = () => voiceUplinkSnapshot().calls.map(call => call.endCue).filter(result => result !== null);
+
+    it('B1: owners of one engine share its release, so an end cue pending on one never stops the other\'s new call', async () => {
+      const first = await heardCall();
+      const { gateway, microphone, timers, clock } = first;
+      void first.owner.end();
+      await flush();
+      await gateway.answer('talk.session.close');
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      // The shell remounts and its new owner starts a call on the same engine before the cue finished.
+      const second = new VoiceCallOwner(gateway.transport, microphone.audio, { ...timers.api, now: () => clock.t }, { ready: READY, end: END }, POLICY);
+      const started = second.start(OTHER, 'Other');
+      await flush();
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      await started;
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      expect(second.getSnapshot().phase).toBe('listening');
+      const restarted = microphone.calls.lastIndexOf('start');
+      expect(microphone.calls.lastIndexOf('stop')).toBeLessThan(restarted);
+      timers.fire(END_CUE_WAIT_MS);
+      await flush();
+      expect(microphone.calls.slice(restarted)).not.toContain('stop');
+      expect(microphone.native.running).toBe(true);
+    });
+
+    it('B1: a silent end (shell unmount, owner replaced) plays no end cue and releases the microphone at once', async () => {
+      const cued = await heardCall();
+      void cued.owner.end('user', false);
+      await flush();
+      expect(endPlays(cued.microphone.calls)).toEqual([]);
+      expect(cued.microphone.calls.at(-1)).toBe('stop');
+    });
+
+    it('B2: a rejoin attempt that fails after the call was moved to another thread plays no end cue', async () => {
+      const cued = await heardCall();
+      const { gateway, timers, owner, microphone } = cued;
+      dropSocket(cued); reconnect(cued);
+      timers.fire(101);
+      await flush();
+      const moved = owner.start(OTHER, 'Other');
+      await flush();
+      // The rejoin's create is refused while the move waits behind it.
+      const create = gateway.first('talk.session.create');
+      gateway.requests.splice(gateway.requests.indexOf(create), 1);
+      create.reject(refusal('Talk is unavailable.', 'UNAVAILABLE'));
+      await flush();
+      // The move's start waits behind the failed attempt, then reads the route and asks for admission.
+      await flush(); await flush();
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-3' });
+      await moved;
+      gateway.emit({ type: 'ready' }, 'relay-3');
+      await flush();
+      expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', sessionKey: OTHER });
+      expect(endPlays(microphone.calls)).toEqual([]);
+      expect(voiceUplinkSnapshot().calls.slice(0, 3).map(call => call.endCue)).toEqual([null, null, null]);
+    });
+
+    it('B2: a Gateway close or a rejoin give-up landing between a move and its start plays no end cue, and a hang-up still does', async () => {
+      const closed = await heardCall();
+      const toOther = closed.owner.start(OTHER, 'Other');
+      closed.gateway.emit({ type: 'close', reason: 'completed' });
+      await flush();
+      expect(endPlays(closed.microphone.calls)).toEqual([]);
+      await closed.gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      await toOther;
+
+      const gaveUp = await heardCall({ continuity: { ...POLICY, rejoinWindowMs: 2_000 } });
+      dropSocket(gaveUp);
+      const moved = gaveUp.owner.start(OTHER, 'Other');
+      gaveUp.timers.fire(2_000);
+      await flush();
+      expect(endPlays(gaveUp.microphone.calls)).toEqual([]);
+      if (gaveUp.gateway.pending('talk.session.create').length) await gaveUp.gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      await moved;
+
+      // A hang-up after a move was asked for but before it ran cancels the move: the call ends with its cue.
+      const hungUp = await heardCall();
+      const cancelled = hungUp.owner.start(OTHER, 'Other');
+      const ended = hungUp.owner.end();
+      await flush();
+      expect(endPlays(hungUp.microphone.calls)).toHaveLength(1);
+      await hungUp.gateway.answer('talk.session.close');
+      await Promise.all([ended, cancelled]);
+    });
+
+    it('B3: a call held, lost and resumed between relays plays its end cue on a hang-up, through the rebuilt engine', async () => {
+      const cued = await heardCall();
+      const { microphone, owner } = cued;
+      microphone.emit({ type: 'interruption', phase: 'began' });
+      dropSocket(cued);
+      microphone.emit({ type: 'interruption', phase: 'ended', shouldResume: true });
+      await flush();
+      expect(owner.getSnapshot().phase).toBe('rejoining');
+      void owner.end();
+      await flush();
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      microphone.heardAll();
+      await flush();
+      expect(microphone.calls.at(-1)).toBe('stop');
+      expect(endCues()[0]).toBe('played');
+    });
+
+    it('B3: a rebuild nobody acknowledged between relays is acknowledged before the end cue, so native plays it', async () => {
+      const cued = await heardCall();
+      const { microphone, owner, gateway, timers } = cued;
+      dropSocket(cued);
+      microphone.emit({ type: 'engine', kind: 'restarted', restartId: 7 });
+      // A rejoin attempt attaches and hears the next rebuild, acknowledging it for its own epoch, which has not started.
+      reconnect(cued);
+      timers.fire(101);
+      await flush();
+      microphone.emit({ type: 'engine', kind: 'restarted', restartId: 8 });
+      expect(microphone.native.awaiting).toBe(8);
+      void owner.end();
+      await flush();
+      if (gateway.pending('talk.session.create').length) await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      microphone.heardAll();
+      await flush();
+      expect(microphone.calls.at(-1)).toBe('stop');
+      expect(endCues()[0]).toBe('played');
+    });
+
+    it('B4: a rebuild before a rejoined relay is ready never lets its ready cue go before its engine starts and settles', async () => {
+      const cued = await heardCall();
+      const { microphone, gateway } = cued;
+      await rejoinAttempt(cued);
+      microphone.emit({ type: 'engine', kind: 'restarted', restartId: 9 });
+      settle(cued);
+      microphone.startGate.hold = true;
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      await deliver(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      microphone.releaseStarts();
+      await flush();
+      expect(readyPlays(microphone.calls)).toHaveLength(1);
+      settle(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+    });
+
+    it('B4: a rejoined relay held and resumed while its engine start is in flight still plays its ready cue', async () => {
+      const cued = await heardCall();
+      const { microphone, gateway, owner } = cued;
+      await rejoinAttempt(cued);
+      microphone.startGate.hold = true;
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      microphone.emit({ type: 'interruption', phase: 'began' });
+      microphone.emit({ type: 'interruption', phase: 'ended', shouldResume: true });
+      await flush();
+      microphone.releaseStarts();
+      await flush();
+      expect(owner.getSnapshot().phase).toBe('listening');
+      await deliver(cued);
+      settle(cued);
+      expect(readyPlays(microphone.calls)).toHaveLength(2);
+    });
+
+    it('S5: an interruption between relays that cannot hold ends the call without an end cue', async () => {
+      const cued = await heardCall({ continuity: { ...POLICY, holdMs: 0 } });
+      dropSocket(cued);
+      expect(cued.owner.getSnapshot().phase).toBe('rejoining');
+      cued.microphone.emit({ type: 'interruption', phase: 'began' });
+      await flush();
+      expect(cued.owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'interrupted' });
+      expect(endPlays(cued.microphone.calls)).toEqual([]);
+      expect(cued.microphone.calls.at(-1)).toBe('stop');
+    });
+
+    it('S6: a ready cue retired after its length but before native confirmed it played is replayed', async () => {
+      const cued = await cueCall();
+      await confirm(cued);
+      cued.clock.t += 300;
+      cued.gateway.emit({ type: 'clear', talkEvent: {} });
+      settle(cued);
+      expect(readyPlays(cued.microphone.calls)).toHaveLength(2);
+      expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ cueQueued: 2, cuePlayed: 0, cueLost: 1 });
+    });
+
+    it('S7: an interruption, a rebuild or a native stop during the end cue releases the microphone at once', async () => {
+      const events: VoiceAudioEvent[] = [{ type: 'interruption', phase: 'began' }, { type: 'engine', kind: 'restarted', restartId: 11 }, { type: 'engine', kind: 'failed', message: 'Audio services were reset.' }];
+      for (const event of events) {
+        const cued = await heardCall();
+        void cued.owner.end();
+        await flush();
+        expect(endPlays(cued.microphone.calls)).toHaveLength(1);
+        expect(cued.microphone.calls).not.toContain('stop');
+        cued.microphone.emit(event);
+        expect(cued.microphone.calls.at(-1)).toBe('stop');
+        expect(endCues()[0]).toBe('lost');
+      }
+    });
+
+    it('S8: a hang-up while a rejoined relay starts its engine plays the end cue on the epoch the engine switched to', async () => {
+      const cued = await heardCall();
+      const { microphone, gateway, owner } = cued;
+      await rejoinAttempt(cued);
+      microphone.startGate.hold = true;
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      void owner.end();
+      await flush();
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      microphone.heardAll();
+      await flush();
+      expect(microphone.calls.at(-1)).toBe('stop');
+      expect(endCues()[0]).toBe('played');
+      microphone.releaseStarts();
+      await flush();
+      expect(stops(microphone.calls)).toBe(1);
+    });
+
+    it('N10: a late resume from a replaced owner\'s ended call cannot stop the newer owner\'s call', async () => {
+      const first = await heardCall();
+      const { microphone, gateway, timers, clock } = first;
+      let resumed = () => undefined as void;
+      microphone.audio.resumeAfterInterruption = () => new Promise(resolve => { resumed = () => resolve({ resumed: true, route: 'built-in-mic>speaker' }); });
+      microphone.emit({ type: 'interruption', phase: 'began' });
+      microphone.emit({ type: 'interruption', phase: 'ended', shouldResume: true });
+      await flush();
+      void first.owner.end('user', false);
+      await flush();
+      await gateway.answer('talk.session.close');
+      const second = new VoiceCallOwner(gateway.transport, microphone.audio, { ...timers.api, now: () => clock.t }, { ready: READY, end: END }, POLICY);
+      const started = second.start(OTHER, 'Other');
+      await flush();
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      await started;
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      const before = stops(microphone.calls);
+      resumed();
+      await flush();
+      expect(stops(microphone.calls)).toBe(before);
+      expect(second.getSnapshot().phase).toBe('listening');
+    });
+
+    it('F5: the fake engine, like the native one, resumes only the latest interruption, and only once the system advised it', async () => {
+      const microphone = fakeAudio('granted', true);
+      await microphone.audio.start(1);
+      microphone.emit({ type: 'interruption', phase: 'began' });
+      await expect(microphone.audio.resumeAfterInterruption!(1)).resolves.toEqual({ resumed: false });
+      microphone.emit({ type: 'interruption', phase: 'ended', shouldResume: false });
+      await expect(microphone.audio.resumeAfterInterruption!(1)).resolves.toEqual({ resumed: false });
+      microphone.emit({ type: 'interruption', phase: 'began' });
+      microphone.emit({ type: 'interruption', phase: 'ended', shouldResume: true });
+      await expect(microphone.audio.resumeAfterInterruption!(1)).resolves.toEqual({ resumed: false });
+      await expect(microphone.audio.resumeAfterInterruption!(2)).resolves.toMatchObject({ resumed: true });
+      expect(microphone.native.interruption).toBe('none');
+    });
+    it('F1: a rejoin queued just before a move to another thread creates nothing for the old thread and plays no end cue', async () => {
+      const cued = await heardCall();
+      const { gateway, timers, owner, microphone } = cued;
+      dropSocket(cued); reconnect(cued);
+      timers.fire(101);
+      const moved = owner.start(OTHER, 'Other');
+      await flush(); await flush();
+      expect(gateway.pending('talk.session.create').map(request => request.params.sessionKey)).toEqual([OTHER]);
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-3' });
+      await moved;
+      gateway.emit({ type: 'ready' }, 'relay-3');
+      await flush();
+      expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', sessionKey: OTHER });
+      expect(endPlays(microphone.calls)).toEqual([]);
+    });
+
+    it('F2: a cold engine start that fails while the end cue waits releases the microphone at once, recorded as lost', async () => {
+      const cued = await cueCall({ deferStart: true });
+      const { microphone, owner } = cued;
+      void owner.end();
+      await flush();
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      expect(microphone.calls).not.toContain('stop');
+      microphone.failStarts(new Error('Session activation failed.'));
+      await flush();
+      expect(microphone.calls.at(-1)).toBe('stop');
+      expect(endCues()[0]).toBe('lost');
+    });
+
+    it('F4: a rebuild the live relay acknowledged is not acknowledged again before the end cue', async () => {
+      const cued = await heardCall();
+      const { microphone, owner } = cued;
+      microphone.emit({ type: 'engine', kind: 'restarted', restartId: 12 });
+      void owner.end();
+      await flush();
+      expect(endPlays(microphone.calls)).toHaveLength(1);
+      expect(microphone.calls.filter(call => call === 'ack:12')).toHaveLength(1);
+    });
   });
 });

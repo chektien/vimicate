@@ -18,16 +18,21 @@ export class VoiceInputBudget {
   private inFlightBytes = 0;
   private behind = false;
   private retired = false;
+  /** Appends issued so far; each answer names its own number to `delivered`. */
+  private sent = 0;
   private readonly uplink: Uplink;
 
   constructor(private readonly options: {
     append: (audioBase64: string, timestampMs: number) => Promise<unknown>;
     notice: (notice: VoiceInputNotice) => void;
     failed: (error: unknown) => void;
+    /** The Gateway acknowledged append number `index`: captured audio got through. */
+    delivered?: (index: number) => void;
     uplink?: Uplink;
   }) { this.uplink = options.uplink ?? beginVoiceUplinkCall(); }
 
   get pendingMs() { return Math.round(this.inFlightBytes / BYTES_PER_MS); }
+  get issued() { return this.sent; }
 
   send(audioBase64: string, timestampMs: number) {
     if (this.retired) return;
@@ -39,6 +44,7 @@ export class VoiceInputBudget {
       return;
     }
     this.inFlightBytes += bytes;
+    const index = ++this.sent;
     const issuedAt = this.uplink.call.sent(this.pendingMs);
     // OpenAI rejects a later truncate whose audio_end_ms is fractional, which kills the session.
     this.options.append(audioBase64, Math.round(timestampMs)).then(() => {
@@ -46,6 +52,7 @@ export class VoiceInputBudget {
       this.uplink.call.acked(issuedAt);
       this.inFlightBytes -= bytes;
       if (this.behind) { this.behind = false; this.options.notice('recovered'); }
+      this.options.delivered?.(index);
     }, error => {
       if (this.retired) return;
       this.retired = true;

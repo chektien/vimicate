@@ -19,6 +19,7 @@ const openAttachmentReader = async (uri: string) => {
 };
 type AttachmentInput = Parameters<typeof normalizedPromptAttachment>[0];
 const interruptedPreparation = () => new Error('Attachment read interrupted when Vimicate left the foreground. Original attachments are still staged; retry Send.');
+export type PromptAttachmentSource = 'image' | 'file' | 'camera';
 type Preparation = { cancel: () => void; statusText: string };
 const dropStatus = 'attaching dropped files…';
 
@@ -92,6 +93,13 @@ export function usePromptAttachmentController(sessionKey: string, onStatus: Disp
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, quality: 0.85 });
     return result.canceled ? undefined : result.assets.map((asset) => ({ id: Crypto.randomUUID(), uri: asset.uri, filename: asset.fileName, mimeType: asset.mimeType, byteCount: asset.fileSize }));
   }, 'image import failed'), [importFromPicker]);
+  const takePhoto = useCallback(() => importFromPicker(async () => {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) throw new Error(permission.canAskAgain ? 'Camera access was not allowed, so no photo was taken.' : 'Camera access is off. Turn it on in Settings > Vimicate, then try again.');
+    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 });
+    return result.canceled ? undefined : result.assets.map((asset) => ({ id: Crypto.randomUUID(), uri: asset.uri, filename: asset.fileName ?? 'camera-photo.jpg', mimeType: asset.mimeType, byteCount: asset.fileSize }));
+  }, 'camera photo failed'), [importFromPicker]);
+  const pick = useCallback((source: PromptAttachmentSource) => source === 'image' ? pickImage() : source === 'camera' ? takePhoto() : pickDocument(), [pickDocument, pickImage, takePhoto]);
   const isImporting = useCallback((owner = activeKey.current) => drafts.current.isImporting(owner), []);
   const stagePastedAttachment = useCallback((input: AttachmentInput & { error?: string }) => {
     const owner = activeKey.current;
@@ -143,5 +151,5 @@ export function usePromptAttachmentController(sessionKey: string, onStatus: Disp
     }
   }, [isImporting, status]);
   const attachments = drafts.current.restore(sessionKey);
-  return { attachments, importing: isImporting(sessionKey), pendingDrafts: drafts.current.hasPendingDrafts(), isImporting, atLimit: attachments.length >= MAX_PROMPT_ATTACHMENTS, importDrop, pickDocument, pickImage, stagePastedAttachment, remove, clear, snapshot, payloads };
+  return { attachments, importing: isImporting(sessionKey), pendingDrafts: drafts.current.hasPendingDrafts(), isImporting, atLimit: attachments.length >= MAX_PROMPT_ATTACHMENTS, importDrop, pick, pickDocument, pickImage, takePhoto, stagePastedAttachment, remove, clear, snapshot, payloads };
 }

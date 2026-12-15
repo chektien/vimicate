@@ -22,7 +22,7 @@ export const TranscriptMarkdownLine = memo(function TranscriptMarkdownLine({ lin
 
   if (line.kind === 'rule') return <View style={styles.rule} />;
   if (line.kind === 'quote') return <View style={styles.quote}><View style={styles.quoteRail} />{text}</View>;
-  if (line.kind === 'bullet' || line.kind === 'ordered' || line.kind === 'task') return <View style={[styles.list, { paddingLeft: Math.min(16, line.indent ?? 0) * 4 }]}><Text style={[styles.listMarker, workspaceFontMetrics(12, fontScale, 20), line.kind === 'task' && line.marker === '[x]' && styles.checked]}>{line.marker}</Text>{text}</View>;
+  if (line.kind === 'bullet' || line.kind === 'ordered' || line.kind === 'task') return <View style={[styles.list, { paddingLeft: Math.min(16, line.indent ?? 0) * 4 }]}><Text numberOfLines={1} style={[styles.listMarker, workspaceFontMetrics(12, fontScale, 20), line.kind === 'task' && line.marker === '[x]' && styles.checked]}>{line.marker}</Text>{text}</View>;
   if (line.kind === 'code') return <View style={styles.codeLine}>{text}</View>;
   if (line.kind === 'fence') return <View style={styles.fenceLine}>{text}</View>;
   if (line.kind === 'table' && line.table) {
@@ -161,7 +161,7 @@ const styles = StyleSheet.create({
   headingOne: { color: colors.inkBright, fontSize: 15, lineHeight: 22, fontWeight: '800' }, headingTwo: { color: colors.inkBright, fontSize: 14, lineHeight: 21, fontWeight: '800' }, headingOther: { color: colors.ink, fontWeight: '800' },
   strong: { color: colors.inkBright, fontWeight: '800' }, emphasis: { fontStyle: 'italic' }, strike: { textDecorationLine: 'line-through', color: colors.faint }, link: { color: colors.blue, textDecorationLine: 'underline' }, inlineCode: { color: colors.inkBright, backgroundColor: colors.raised },
   quote: { flex: 1, minWidth: 0, flexDirection: 'row', paddingLeft: 4 }, quoteRail: { width: 2, marginRight: 8, backgroundColor: colors.borderStrong }, quoteText: { color: colors.inkMuted, fontStyle: 'italic' },
-  list: { flex: 1, minWidth: 0, flexDirection: 'row' }, listMarker: { width: 28, paddingRight: 7, color: colors.inkMuted, fontFamily: type.mono, fontSize: 12, lineHeight: 20, textAlign: 'right' }, checked: { color: colors.activeAccent },
+  list: { flex: 1, minWidth: 0, flexDirection: 'row' }, listMarker: { minWidth: 28, flexShrink: 0, paddingRight: 7, color: colors.inkMuted, fontFamily: type.mono, fontSize: 12, lineHeight: 20, textAlign: 'right' }, checked: { color: colors.activeAccent },
   codeLine: { flex: 1, minWidth: 0, paddingHorizontal: 8 }, codeText: { color: colors.inkBright, fontSize: 12 }, fenceLine: { flex: 1, minWidth: 0, paddingHorizontal: 8 }, fenceText: { color: colors.faint, fontSize: 9 },
   tableLine: { flex: 1, minWidth: 0, paddingHorizontal: 8 },
   tableRow: { flex: 1, minWidth: 0, flexDirection: 'row', marginHorizontal: 8, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth, backgroundColor: colors.canvas },

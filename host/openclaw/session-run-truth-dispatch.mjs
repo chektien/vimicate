@@ -10,6 +10,7 @@ import { HOST_CLOSURE_DECEMBER_5 } from './runtime-closure-december5.mjs';
 import { HOST_CLOSURE_DECEMBER_6 } from './runtime-closure-december6.mjs';
 import { HOST_CLOSURE_DECEMBER_7 } from './runtime-closure-december7.mjs';
 import { HOST_CLOSURE_DECEMBER_10 } from './runtime-closure-december10.mjs';
+import { HOST_CLOSURE_DECEMBER_11 } from './runtime-closure-december11.mjs';
 
 /**
  * From 2026.11.5 (#175837) plugin RPC handlers no longer see the native run
@@ -63,6 +64,9 @@ export const DISPATCH_PROFILES = {
   // `sessions-read` adds a missing-worktree recovery to describe, words a describe failure without native
   // subagents differently and reads entry summaries with named fields. Visibility is still the caller's.
   '2026.12.10': { pins: {}, closure: HOST_CLOSURE_DECEMBER_10 },
+  // 12.11 keeps the dispatch SDK and `sessions-read` equal to 12.10 apart from chunk names. In-process dispatch
+  // only extends the created-input source check to the `wake` method, which reads never call.
+  '2026.12.11': { pins: {}, closure: HOST_CLOSURE_DECEMBER_11 },
 };
 
 /** Native describe hides a session it will not show this caller with this error. */

@@ -32,7 +32,7 @@ const render = ({ text = '', sending = false, voice = {}, sessionKey = 'thread-a
     attachments={attachments} importing={importing} attachmentLimitReached={false} softwareKeyboardRequested={false} softwareKeyboardForced={false}
     historyBrowser={{ open: historyOpen, entries: [], selectedIndex: -1 }} voice={voice ? { liveHere: false, liveElsewhere: false, callKey: null, start, end, ...voice } : null}
     onState={vi.fn()} onFocusPrompt={vi.fn()} onRequestPromptFocus={vi.fn()} onHardwareKeyboardChange={vi.fn()} onHardwareKey={vi.fn()} onCommandHistory={vi.fn()}
-    onPastedAttachment={vi.fn()} onPastedCommandLineText={vi.fn()} onSubmit={submit} onAbort={abort} onPickDocument={vi.fn()} onPickImage={vi.fn()}
+    onPastedAttachment={vi.fn()} onPastedCommandLineText={vi.fn()} onSubmit={submit} onAbort={abort} onPickAttachment={vi.fn()}
     onPreviewAttachment={vi.fn()} onRemoveAttachment={vi.fn()} onOpenCommand={vi.fn()} onOpenNewThread={vi.fn()} onToggleHistory={vi.fn()} onCloseHistory={vi.fn()} onAcceptHistory={vi.fn()} />));
 const slot = () => [...container.querySelectorAll<HTMLButtonElement>('button')].at(-1)!;
 const symbol = (button: HTMLButtonElement) => button.querySelector('i')?.getAttribute('data-symbol');

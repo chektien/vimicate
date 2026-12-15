@@ -41,7 +41,7 @@ const harness = vi.hoisted(() => {
     reset: () => { slots.length = 0; cursor = 0; dirty = false; effects = []; },
   };
 });
-const pickers = vi.hoisted(() => ({ document: vi.fn(), image: vi.fn(), optimize: vi.fn(), readDrop: vi.fn(), discardDrop: vi.fn().mockResolvedValue(undefined), releaseDroppedFile: vi.fn().mockResolvedValue(undefined) }));
+const pickers = vi.hoisted(() => ({ document: vi.fn(), image: vi.fn(), camera: vi.fn(), cameraPermission: vi.fn(), optimize: vi.fn(), readDrop: vi.fn(), discardDrop: vi.fn().mockResolvedValue(undefined), releaseDroppedFile: vi.fn().mockResolvedValue(undefined) }));
 const appState = vi.hoisted(() => ({ current: 'active', listeners: new Set<(next: string) => void>() }));
 vi.mock('react', () => harness.react);
 vi.mock('react-native', () => ({ AppState: {
@@ -52,7 +52,7 @@ vi.mock('react-native', () => ({ AppState: {
   },
 } }));
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: pickers.document }));
-vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: pickers.image }));
+vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: pickers.image, launchCameraAsync: pickers.camera, requestCameraPermissionsAsync: pickers.cameraPermission }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'picked-file' }));
 vi.mock('../../modules/vimicate-editor', () => ({ default: { prepareImageUploadCopy: pickers.optimize, readDrop: pickers.readDrop, discardDrop: pickers.discardDrop, releaseDroppedFile: pickers.releaseDroppedFile } }));
 const fileReads = vi.hoisted(() => ({ info: vi.fn(), base64: vi.fn() }));
@@ -277,6 +277,45 @@ describe('prompt attachment import lifetime', () => {
     await render().pickImage();
     expect(render().attachments).toMatchObject([{ filename: 'shot.png', kind: 'image' }]);
     await expect(render().payloads('a')).resolves.toMatchObject([{ filename: 'shot.png', dataBase64: 'QQ==' }]);
+  });
+
+  it('stages a camera photo only in the thread that opened the camera, and names one the camera left unnamed', async () => {
+    const status = vi.fn(); const render = (key = 'a') => harness.render(() => usePromptAttachmentController(key, status));
+    pickers.cameraPermission.mockResolvedValue({ granted: true, canAskAgain: true });
+    let shoot!: (value: unknown) => void;
+    pickers.camera.mockReturnValue(new Promise((resolve) => { shoot = resolve; }));
+    const work = render('a').takePhoto();
+    await vi.waitFor(() => expect(pickers.camera).toHaveBeenCalledExactlyOnceWith({ mediaTypes: ['images'], quality: 0.85 }));
+    expect(render('a').importing).toBe(true);
+    render('b');
+    shoot({ canceled: false, assets: [{ uri: 'file:///camera.jpg', fileName: null, mimeType: 'image/jpeg', fileSize: 1 }] });
+    await work;
+    expect(render('b').attachments).toEqual([]);
+    expect(render('a').attachments).toMatchObject([{ filename: 'camera-photo.jpg', kind: 'image', mimeType: 'image/jpeg' }]);
+  });
+
+  it.each([
+    ['can still be asked', true, 'Camera access was not allowed, so no photo was taken.'],
+    ['is switched off', false, 'Camera access is off. Turn it on in Settings > Vimicate, then try again.'],
+  ])('explains a refused camera that %s and frees the picker', async (_, canAskAgain, message) => {
+    const status = vi.fn(); const render = () => harness.render(() => usePromptAttachmentController('a', status));
+    pickers.cameraPermission.mockResolvedValue({ granted: false, canAskAgain });
+    await render().takePhoto();
+    expect(pickers.camera).not.toHaveBeenCalled();
+    expect(status).toHaveBeenLastCalledWith(message);
+    expect(render().importing).toBe(false);
+  });
+
+  it('keeps the draft untouched when the camera is cancelled or fails to open', async () => {
+    const status = vi.fn(); const render = () => harness.render(() => usePromptAttachmentController('a', status));
+    pickers.cameraPermission.mockResolvedValue({ granted: true, canAskAgain: true });
+    pickers.camera.mockResolvedValueOnce({ canceled: true, assets: null });
+    await render().takePhoto();
+    expect(status).not.toHaveBeenCalled();
+    pickers.camera.mockRejectedValueOnce(new Error('Camera not available'));
+    await render().takePhoto();
+    expect(status).toHaveBeenLastCalledWith('Camera not available');
+    expect(render().attachments).toEqual([]); expect(render().importing).toBe(false);
   });
 
   it('imports ten screenshots and keeps the draft unchanged when an eleventh is rejected', async () => {

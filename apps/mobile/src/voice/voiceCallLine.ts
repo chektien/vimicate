@@ -58,15 +58,15 @@ export type VoiceLineHost = {
   retire(): void;
   /** Fails the line's current relay at the microphone step. */
   fail(message: string): void;
-  /** Ends the call with no relay to close. */
-  endLine(patch: Partial<VoiceCallState>): void;
+  /** Ends the call with no relay to close; `outcome` (default `rejoin-failed`) decides its end cue. */
+  endLine(patch: Partial<VoiceCallState>, outcome?: VoiceCallOutcome): void;
   publish(patch: Partial<VoiceCallState>): void;
   armRejoin(): void;
   /** The native engine can resume after an interruption, so a live call may hold. */
   canResume(): boolean;
   admitsCreate(): boolean;
-  /** No newer call owns the engine, so a resume finishing after the end may stop it. */
-  orphaned(): boolean;
+  /** Stops the engine if this call still owns it (no newer start claimed it), as a resume finishing after the end restarted it. */
+  stopEngine(): void;
 };
 
 /**
@@ -91,6 +91,8 @@ export class VoiceCallLine {
   heldOn: VoiceRelaySession | null = null;
   /** Advances on every hold change and on the end, so a resume finishing late can tell it is stale. */
   holdToken = 0;
+  /** The epoch of the latest engine start of this call: its token of engine ownership (`VoiceAudioEngine`). */
+  engineEpoch: number | undefined;
   private tick: unknown;
   private windowTimer: unknown;
   /** When the running window started and how long it had; what was left when a hold paused it. */
@@ -160,7 +162,7 @@ export class VoiceCallLine {
 
   /** A failed resume ends its call; a stale one does nothing (`resume`). */
   private async resumeAfterHold(id: number) {
-    const outcome = await this.resume(this.audio, id, () => this.host.current(), () => this.host.orphaned());
+    const outcome = await this.resume(this.audio, id, () => this.host.current(), () => this.host.stopEngine());
     if (outcome === 'stale') return;
     // The engine had nothing to resume and no newer interruption came: the call cannot come back.
     if (outcome === 'ignored') { this.host.end('interrupted'); return; }
@@ -168,7 +170,7 @@ export class VoiceCallLine {
     const running = relay && !relay.session.retired ? relay : null;
     if (outcome !== 'resumed') {
       const message = errorText(outcome.error, 'The microphone could not restart after the interruption.');
-      if (running) this.host.fail(message); else this.host.endLine({ phase: 'failed', message });
+      if (running) this.host.fail(message); else this.host.endLine({ phase: 'failed', message }, { kind: 'failed', category: 'mic-start' });
       return;
     }
     // A running relay publishes its phase once ready; an attempt still in flight keeps what is left of the window.
@@ -262,15 +264,15 @@ export class VoiceCallLine {
   /**
    * Asks the engine to resume after the hold that interruption `id` began. Whatever happened meanwhile wins: another hold, the end or a
    * newer call (`owned` false) makes it 'stale', and a resume that finished after the end stops the engine again
-   * when no newer call owns it (`orphaned`). Otherwise the failure, or 'resumed' with only the paused relay resumed.
+   * unless a newer call claimed it (`stopEngine`). Otherwise the failure, or 'resumed' with only the paused relay resumed.
    */
-  async resume(audio: VoiceAudio, id: number, owned: () => boolean, orphaned: () => boolean): Promise<'resumed' | 'ignored' | 'stale' | { error: unknown }> {
+  async resume(audio: VoiceAudio, id: number, owned: () => boolean, stopEngine: () => void): Promise<'resumed' | 'ignored' | 'stale' | { error: unknown }> {
     const token = this.holdToken;
     let failure: { error: unknown } | null = null;
     let ignored = false;
     try { ignored = !(await audio.resumeAfterInterruption!(id)).resumed; } catch (error) { failure = { error }; }
     // Only a resume the engine confirmed after the end restarted it; an ignored or failed one needs no second stop.
-    if (this.ended && !ignored && failure === null && orphaned()) void audio.stop().catch(() => undefined);
+    if (this.ended && !ignored && failure === null) stopEngine();
     if (this.ended || this.holdToken !== token || !owned()) return 'stale';
     this.resuming = false;
     if (ignored) return 'ignored';

@@ -4,7 +4,7 @@ import type { OpenClawClient } from '../gateway/OpenClawClient';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
 import { clientTalkTransport } from './clientTalkTransport';
 import { isActiveVoicePhase, VoiceCallOwner } from './voiceCallOwner';
-import { voiceReadyCue } from './voiceReadyCue';
+import { voiceEndChime, voiceReadyCue } from './voiceReadyCue';
 
 /** The thread a call is bound to while active, else null. Stable between frames. */
 const boundSessionKey = (owner: VoiceCallOwner) => {
@@ -28,7 +28,8 @@ export function useVoiceCall({ client, status, projects, projectsReady, audio = 
   projectsReady: boolean;
   audio?: VoiceAudio;
 }) {
-  const owner = useMemo(() => client ? new VoiceCallOwner(clientTalkTransport(client), audio, undefined, voiceReadyCue()) : null, [client, audio]);
+  // Every owner of `audio` shares its one engine owner (`voiceAudioEngine`), so a replaced owner's late stop or end cue never touches a newer call.
+  const owner = useMemo(() => client ? new VoiceCallOwner(clientTalkTransport(client), audio, undefined, { ready: voiceReadyCue(), end: voiceEndChime() }) : null, [client, audio]);
   const subscribe = useMemo(() => owner?.subscribe ?? (() => () => undefined), [owner]);
   const bound = useSyncExternalStore(subscribe, () => owner ? boundSessionKey(owner) : null);
   const boundCall = useSyncExternalStore(subscribe, () => owner ? boundCallKey(owner) : null);
@@ -39,7 +40,8 @@ export function useVoiceCall({ client, status, projects, projectsReady, audio = 
   useEffect(() => owner?.watchConnection(), [owner]);
   // A call keeps going in the background and with the screen locked (background audio); the workspace
   // holds the Gateway connection open while it is live, and reconnects it for the call if it drops while away.
-  useEffect(() => () => { void owner?.end('user'); }, [owner]);
+  // A torn-down shell (unmount, replaced client) is not a hang-up: the call ends without the end cue.
+  useEffect(() => () => { void owner?.end('user', false); }, [owner]);
   return { owner, boundSessionKey: bound, boundCallKey: boundCall, available: audio.available };
 }
 

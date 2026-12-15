@@ -6,6 +6,8 @@ import { beginVoiceUplinkCall } from '../diagnostics/voiceUplinkLedger';
 import { APPEND_LIVENESS_MS, VoiceInputBudget } from './voiceInputBudget';
 import { VoiceOutputTurns } from './voiceOutputTurns';
 import { VoiceReplyPhase, type ReplyPhase } from './voiceReplyPhase';
+import { VoiceReadyCueGate } from './voiceReadyCueGate';
+import type { VoiceEndCueResult } from '../diagnostics/voiceUplinkLedger';
 import type { VoiceCallOutcome, VoiceFailureCategory, VoicePhase } from './voiceCallMessages';
 
 /** `now` (optional, milliseconds) is the clock the playback watchdog measures with; tests supply a virtual one. */
@@ -34,6 +36,8 @@ export interface VoiceRelayHost {
   closedByGateway(wasReady: boolean): void;
   /** The relay is ready and its microphone running: the call is live on it. */
   ready(): void;
+  /** The relay is starting the engine for its epoch: from now that epoch owns the engine. */
+  starting(epoch: number): void;
 }
 
 /**
@@ -71,6 +75,8 @@ export class VoiceRelaySession {
   private cleanup: (() => void)[] = [];
   readonly output: VoiceOutputTurns;
   private readonly input: VoiceInputBudget;
+  /** When the ready cue plays: see `VoiceReadyCueGate`. */
+  private readonly cue: VoiceReadyCueGate;
   /** The latest engine rebuild, re-acknowledged on a reset; the watchdog's timer, confirmation and reset count. */
   private lastRestartId: number | undefined;
   private playbackCheck: unknown;
@@ -81,26 +87,34 @@ export class VoiceRelaySession {
   private readonly uplink = beginVoiceUplinkCall();
 
   /** `epoch` tags this call's playback across the bridge; completions from other calls are ignored. */
-  /** `readyCue` is a PCM16 chunk played once the call is ready to listen, so the user hears it is live. */
+  /** `readyCue` is a PCM16 chunk played once per readiness, once captured speech is confirmed getting through, so the user hears the call is live. */
   /** `rejoinAttempt` numbers a relay that rejoins a live call after a loss (0 for a call's first relay), for diagnostics. */
   constructor(readonly sessionKey: string, private readonly epoch: number, private readonly transport: TalkTransport, private readonly audio: VoiceAudio,
-    private readonly timers: VoiceTimers, private readonly host: VoiceRelayHost, private readonly readyCue?: string, rejoinAttempt = 0) {
+    private readonly timers: VoiceTimers, private readonly host: VoiceRelayHost, readyCue?: string, rejoinAttempt = 0) {
     if (rejoinAttempt > 0) this.uplink.call.rejoinAttempt(rejoinAttempt);
     this.phase = new VoiceReplyPhase(() => this.settle(), timers);
+    this.cue = new VoiceReadyCueGate(readyCue, {
+      queue: cue => { const queued = this.output.cue(cue); if (queued) this.watchPlayback(); return queued; },
+      speaking: () => this.output.audible,
+      count: fact => this.uplink.call.readyCue(fact),
+    }, timers);
     const sink = {
       enqueuePlayback: (audioBase64: string, generation: number, sequence: number) => audio.enqueuePlayback(audioBase64, epoch, generation, sequence),
       flushPlayback: (generation: number) => audio.flushPlayback(epoch, generation),
     };
-    this.output = new VoiceOutputTurns(sink, markName => this.acknowledgeMark(markName), audible => this.phase.setAudible(audible), {
+    this.output = new VoiceOutputTurns(sink, markName => this.acknowledgeMark(markName), audible => { this.phase.setAudible(audible); if (!audible) this.cue.quiet(); }, {
       overflowed: () => { this.uplink.call.replyOverflow(); this.host.publish({ notice: 'Reply audio overflowed, so that reply was cut short.' }); },
       recovered: () => this.uplink.call.replyRecovered(),
       skippedSilence: ms => this.uplink.call.silenceSkipped(ms),
+      cuePlayed: () => this.cue.played(),
+      cueRetired: () => this.cue.retired(),
     }, () => timers.now?.() ?? globalThis.performance?.now?.() ?? Date.now());
     this.input = new VoiceInputBudget({
       uplink: this.uplink,
       append: (audioBase64, timestamp) => this.transport.request('talk.session.appendAudio', { sessionId: this.relaySessionId, audioBase64, timestamp }, APPEND_LIVENESS_MS),
       notice: notice => this.host.publish({ notice: notice === 'behind' ? 'Audio fell behind. Repeat the last part.' : 'Audio caught up. Repeat the last part if it was cut off.' }),
       failed: () => this.host.fail('append-failed', 'The voice connection stopped responding, so the call ended.'),
+      delivered: index => this.cue.acknowledged(index),
     });
   }
 
@@ -126,16 +140,16 @@ export class VoiceRelaySession {
 
   /**
    * Ends this relay once; its outcome and the phase it ended in (null when unknown) go to `:diagnostics voice`.
-   * `keepAudio` leaves the engine running for a call that rejoins in another relay, so the microphone, and
-   * with it the app's background audio, carries on.
+   * The engine is left running: the call owner stops it, or keeps it for a call that rejoins in another relay.
    */
-  retire(outcome: VoiceCallOutcome, phase: VoicePhase | null, keepAudio = false) {
+  retire(outcome: VoiceCallOutcome, phase: VoicePhase | null) {
     if (this.retired) return;
     this.retired = true;
     this.uplink.call.recordOutcome(outcome, phase);
     this.timers.clearTimeout(this.playbackCheck); this.playbackCheck = undefined;
     try {
       this.timers.clearTimeout(this.readyTimer);
+      this.cue.cancel();
       this.input.retire();
       this.output.dispose();
       this.phase.dispose();
@@ -144,7 +158,6 @@ export class VoiceRelaySession {
     } finally {
       // Listeners and the microphone are released whatever earlier teardown did, each step on its own.
       for (const cleanup of this.cleanup.splice(0)) { try { cleanup(); } catch { /* keep releasing the rest */ } }
-      if (!keepAudio) void this.audio.stop().catch(() => undefined);
     }
   }
 
@@ -153,23 +166,31 @@ export class VoiceRelaySession {
     this.uplink.call.held();
     if (this.retired || this.held) return;
     this.held = true;
+    this.cue.cancel();
     this.output.dropQueued();
     this.host.level(0);
   }
 
-  /** The native engine resumed after a hold (its rebuild arrives as `.restarted`): audio flows again, with the ready cue. Counted like `hold`. */
+  /**
+   * The native engine resumed after a hold (its rebuild arrives as `.restarted`): audio flows again, and the
+   * ready cue plays once audio sent from now on is acknowledged. Counted like `hold`.
+   */
   resumed() {
     this.uplink.call.resumed();
     if (this.retired || !this.held) return;
     this.held = false;
+    // An engine still starting begins the readiness once it has (`becomeReady`).
     if (!this.ready || !this.engineStarted) return;
-    if (this.readyCue) { this.output.cue(this.readyCue); this.watchPlayback(); }
+    this.cue.begin(this.input.issued);
+    this.cue.engineStarting();
     this.uplink.call.showPhase(this.phase.phase);
     this.host.publish({ phase: this.phase.phase });
   }
 
   /** The call ran out of rejoin attempts after this relay; diagnostics only. */
   rejoinGaveUp() { this.uplink.call.rejoinGaveUp(); }
+
+  recordEndCue(result: VoiceEndCueResult) { this.uplink.call.endCue(result); }
 
   private onTalkPayload(payload: unknown) {
     if (this.retired) return;
@@ -205,13 +226,16 @@ export class VoiceRelaySession {
     this.ready = true;
     this.timers.clearTimeout(this.readyTimer);
     this.cleanup.push(this.transport.subscribeConsultRuns(this.sessionKey, signal => this.consultRun(signal)));
+    // Frames can arrive before the start answers; their acknowledgment counts, but the cue waits for the engine. A held call hears it when it resumes instead.
+    if (!this.held) this.cue.begin(this.input.issued);
     try {
+      this.host.starting(this.epoch);
       const { route } = await this.audio.start(this.epoch);
       if (this.retired) return;
       this.engineStarted = true;
       this.input.captureStarted();
-      // A held call hears the cue when it resumes instead.
-      if (this.readyCue && !this.held) { this.output.cue(this.readyCue); this.watchPlayback(); }
+      // A hold and resume while the engine started cancelled the readiness begun above; a held call waits for its resume.
+      if (!this.held) { this.cue.ensureBegun(this.input.issued); this.cue.engineStarting(); }
       this.uplink.call.showPhase(this.phase.phase);
       this.host.publish({ phase: this.phase.phase, audioRoute: route });
       this.host.ready();
@@ -240,6 +264,9 @@ export class VoiceRelaySession {
       // The acknowledgment follows the retirement on the same ordered bridge, so audio sent before it stays refused natively.
       case 'engine':
         if (event.kind !== 'restarted') { this.host.fail('engine-stopped', `Audio stopped: ${event.message}`); return; }
+        // First, so a cue the rebuild retires waits to replay until after the acknowledgment below. A rebuild of
+        // an engine this relay has not started (a rejoin's predecessor's) or of a held one says nothing about its cue.
+        if (this.engineStarted && !this.held) this.cue.engineStarting();
         this.output.dropQueued();
         this.input.engineRestarted();
         if (event.restartId !== undefined) { this.lastRestartId = event.restartId; this.audio.acknowledgeRestart?.(this.epoch, event.restartId); }
@@ -269,7 +296,7 @@ export class VoiceRelaySession {
     this.overdueChecks = ms > PLAYBACK_STALL_MS ? this.overdueChecks + 1 : 0;
     if (this.overdueChecks >= 2) {
       this.overdueChecks = 0;
-      if (cueOnly) { this.uplink.call.cueReset(); this.output.dropQueued(); return; }
+      if (cueOnly) { this.uplink.call.cueReset(); this.cue.abandon(); this.output.dropQueued(); return; }
       this.playbackResets += 1;
       if (this.playbackResets > MAX_PLAYBACK_RESETS) { this.host.fail('playback-stalled', 'Reply audio stopped playing, so the call ended. Start it again to continue.'); return; }
       // Retire the stuck reply and let the next reply start the player afresh (or end the call if it

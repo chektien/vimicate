@@ -1,12 +1,14 @@
 import type { VoiceAudio } from '../../modules/vimicate-voice';
-import { parseTalkRelaySession, talkCreateParams, talkOutcomeUnknown, talkRelayIdentity, type TalkTransport } from './talkTransport';
+import type { TalkTransport } from './talkTransport';
 import type { VoiceRelayTransitions } from './voiceRelayTransitions';
-import { CLOSE_TIMEOUT_MS, CREATE_TIMEOUT_MS, LATE_CREATE_WINDOW_MS, TIMED_OUT, VoiceRelayControl } from './voiceRelayControl';
-import { errorText, GATEWAY_CLOSED_DRAINING, INITIAL_VOICE_CALL as INITIAL, isActiveVoicePhase, PREVIOUS_CALL_CLOSING, type VoiceCallState } from './voiceCallState';
+import { CLOSE_TIMEOUT_MS, VoiceRelayControl } from './voiceRelayControl';
+import { INITIAL_VOICE_CALL as INITIAL, isActiveVoicePhase, type VoiceCallState } from './voiceCallState';
 import { voiceEndMessage, type VoiceCallOutcome, type VoiceEndReason, type VoiceFailureCategory, type VoiceLossCause, type VoicePhase } from './voiceCallMessages';
 import { failureRejoins, lossOf, lossOutcome, VOICE_CONTINUITY, VoiceCallLine, type VoiceContinuity, type VoiceLineHost } from './voiceCallLine';
 import { VoiceRelaySession, type RelayPhasePatch, type VoiceTimers } from './voiceRelaySession';
-import { voiceStartDecision } from './voiceRoute';
+import { VoiceCallStore } from './voiceCallStore';
+import { admitVoiceRelay, type VoiceAdmissionHost, type VoiceCallRelay } from './voiceRelayAdmission';
+import { voiceAudioEngine, type VoiceAudioEngine } from './voiceAudioEngine';
 
 export type { VoiceCallState, VoiceContinuity, VoiceEndReason, VoicePhase, VoiceTimers };
 export { GATEWAY_CLOSED_DRAINING, isActiveVoicePhase, PREVIOUS_CALL_CLOSING } from './voiceCallState';
@@ -15,9 +17,9 @@ export { READY_TIMEOUT_MS } from './voiceRelaySession';
 export { ADMISSION_WAIT_MS, CLOSE_TIMEOUT_MS, CREATE_TIMEOUT_MS, LATE_CREATE_WINDOW_MS } from './voiceRelayControl';
 
 const defaultTimers: VoiceTimers = { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>) };
-/** One relay of a call: `line` is the user's call it serves, which may outlive it and rejoin in another. */
-type Call = { session: VoiceRelaySession; revision: number; intent: number; line: VoiceCallLine; admitting?: boolean };
-
+type Call = VoiceCallRelay;
+/** The call's sounds, played through its own output. */
+export type VoiceCues = { ready?: string; end?: string };
 
 /**
  * Owns the one Live Voice call app-wide. Every start and end takes a new
@@ -36,50 +38,54 @@ type Call = { session: VoiceRelaySession; revision: number; intent: number; line
  * thread, refused route or permission, an expired hold and a spent budget stay final.
  */
 export class VoiceCallOwner {
-  private state: VoiceCallState = INITIAL;
-  private level = 0;
+  /** What the UI reads (`VoiceCallStore`). */
+  private readonly store = new VoiceCallStore();
   private call: Call | null = null;
   /** The user's current call, across its relays; ended once the call is final. */
   private line: VoiceCallLine | null = null;
   private intent = 0;
-  /** One per relay, never reused, so the reused native engine can fence each relay's playback. */
-  private epochs = 0;
+  /** The latest start not adopting the live call: the call it leaves ends with no end cue. */
+  private moved = 0;
   /** One per user call, never reused; a call keeps its identity across rejoins. */
   private calls = 0;
   private starts: Promise<void> = Promise.resolve();
   /** Route reads, admission and closes on this connection, through one transitions guard. */
   private readonly relays: VoiceRelayControl;
   private readonly transitions: VoiceRelayTransitions;
-  private listeners = new Set<() => void>();
-  private levelListeners = new Set<() => void>();
 
-  /** `readyCue` (optional) plays each time a call is ready: at start, after a rejoin and after a hold. */
-  constructor(private readonly transport: TalkTransport, private readonly audio: VoiceAudio, private readonly timers: VoiceTimers = defaultTimers, private readonly readyCue?: string,
+  /** Shared engine owner; relays and lines reach the audio through it. */
+  private readonly engine: VoiceAudioEngine;
+
+  /** `cues.ready` plays once per readiness (start, rejoin, resume), `cues.end` when the call itself ends. */
+  constructor(private readonly transport: TalkTransport, private readonly audio: VoiceAudio, private readonly timers: VoiceTimers = defaultTimers, private readonly cues: VoiceCues = {},
     private readonly continuity: VoiceContinuity = VOICE_CONTINUITY) {
+    this.engine = voiceAudioEngine(audio);
     this.relays = new VoiceRelayControl(transport, timers, () => this.retractReconnectIfSettled());
     this.transitions = this.relays.transitions;
   }
 
-  getSnapshot = () => this.state;
-  getLevel = () => this.level;
-  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  subscribeLevel = (listener: () => void) => { this.levelListeners.add(listener); return () => { this.levelListeners.delete(listener); }; };
+  getSnapshot = this.store.getSnapshot;
+  getLevel = this.store.getLevel;
+  subscribe = this.store.subscribe;
+  subscribeLevel = this.store.subscribeLevel;
+  private get state() { return this.store.state; }
 
   /** Starts a call bound to `sessionKey`; a call bound elsewhere ends first. */
   start(sessionKey: string, threadLabel: string, expectedSessionId?: string) {
     const intent = ++this.intent;
     // Same thread: the call in progress, a rejoin too, adopts this intent.
     const line = this.line;
-    if (line && !line.ended && line.sessionKey === sessionKey && isActiveVoicePhase(this.state.phase) && this.call?.line === line) this.call.intent = intent;
+    if (line && !line.ended && line.sessionKey === sessionKey && isActiveVoicePhase(this.state.phase) && this.call?.line === line) this.call.intent = intent; else this.moved = intent;
     const run = this.starts.then(() => this.runStart(intent, sessionKey, threadLabel, expectedSessionId));
     this.starts = run.catch(() => undefined);
     return run;
   }
 
-  /** Explicit End, and every non-failure end. Takes effect at once; idempotent. */
-  async end(reason: VoiceEndReason = 'user') {
+  /** Explicit End, and every non-failure end. Takes effect at once; idempotent. `cue` false: no end cue (a torn-down shell). */
+  async end(reason: VoiceEndReason = 'user', cue = true) {
     this.intent += 1;
-    await this.closeCurrent(reason);
+    this.moved = 0; // a hang-up cancels a move not yet run
+    await this.closeCurrent(reason, cue);
   }
 
   /**
@@ -128,6 +134,8 @@ export class VoiceCallOwner {
 
   private async runStart(intent: number, sessionKey: string, threadLabel: string, expectedSessionId: string | undefined) {
     if (intent !== this.intent) return;
+    // An earlier call's end cue stops the engine before this call can start it.
+    this.engine.finish();
     const current = this.line;
     if (current && !current.ended && isActiveVoicePhase(this.state.phase)) {
       // Same thread: the live call carries on (`start` gave it this intent).
@@ -136,7 +144,7 @@ export class VoiceCallOwner {
       if (intent !== this.intent) return;
     }
     this.calls += 1;
-    const line: VoiceCallLine = new VoiceCallLine(this.calls, sessionKey, threadLabel, expectedSessionId, this.continuity, this.timers, this.audio, this.lineHost(() => line));
+    const line: VoiceCallLine = new VoiceCallLine(this.calls, sessionKey, threadLabel, expectedSessionId, this.continuity, this.timers, this.engine, this.lineHost(() => line));
     this.line?.end();
     this.line = line;
     const call = this.relay(line, intent);
@@ -146,83 +154,24 @@ export class VoiceCallOwner {
 
   /** A new relay for `line`, current from now on. */
   private relay(line: VoiceCallLine, intent: number): Call {
-    this.epochs += 1;
-    const call: Call = { session: new VoiceRelaySession(line.sessionKey, this.epochs, this.transport, this.audio, this.timers, this.host(() => call), this.readyCue, line.attempts),
+    const call: Call = { session: new VoiceRelaySession(line.sessionKey, this.engine.nextEpoch(), this.transport, this.engine, this.timers, this.host(() => call), this.cues.ready, line.attempts),
       revision: this.transport.connectionRevision(), intent, line };
     this.call = call;
     return call;
   }
 
-  /** Every relay, first or rejoining, is admitted the same way. */
-  private async connectRelay(call: Call) {
-    const { sessionKey, expectedSessionId } = call.line;
-    if (!this.audio.available) { this.fail(call, 'audio-unavailable', 'Live Voice needs a newer Vimicate build.'); return; }
-    try {
-      let permission = await this.audio.permission();
-      if (permission === 'undetermined' && this.owns(call)) permission = await this.audio.requestPermission();
-      if (!this.owns(call)) return this.abandon(call);
-      if (permission !== 'granted') { this.fail(call, 'mic-permission', 'Microphone access is off for Vimicate. Turn it on in Settings to use Live Voice.', true); return; }
-    } catch (error) { this.fail(call, 'mic-permission', errorText(error, 'Vimicate could not check microphone access.')); return; }
-    if (!this.transport.connected()) { this.fail(call, 'not-connected', 'Connect to OpenClaw to start Live Voice.'); return; }
-    if (!this.authorityHolds(call)) { this.connectionLost(call); return; }
-    // A rejoin keeps showing it is rejoining.
-    if (!call.line.live) this.publish({ phase: 'connecting' });
-    const read = await this.relays.readRoute(sessionKey);
-    if (!this.owns(call)) return this.abandon(call);
-    const decision = voiceStartDecision(read, expectedSessionId);
-    if (!decision.allowed) { this.fail(call, 'route-refused', decision.message); return; }
-    this.publish({ workLine: decision.workLine, delegates: decision.delegates });
-    call.admitting = true;
-    await this.relays.prepareAdmission();
-    call.admitting = false;
-    if (!this.owns(call)) return this.abandon(call);
-    // Decided from the guard as it is now, after the await: a close confirmed meanwhile admits, and a
-    // failure is never published with a Reconnect it no longer needs. Only terminal evidence admits.
-    if (!this.transitions.admitsCreate()) { this.fail(call, 'previous-call-closing', this.transitions.gatewayClosedPending() ? GATEWAY_CLOSED_DRAINING : PREVIOUS_CALL_CLOSING, false, true); return; }
-    // Connection authority is rechecked immediately before the create leaves.
-    if (!this.authorityHolds(call)) { this.connectionLost(call); return; }
-    call.session.attach();
-    const token = this.transitions.beginCreate();
-    const create = this.transport.requestOwned('talk.session.create', talkCreateParams(sessionKey), LATE_CREATE_WINDOW_MS, late => this.relays.lateCreate(late, call.revision, token));
-    let payload: unknown;
-    try {
-      payload = await this.relays.deadline(create, CREATE_TIMEOUT_MS);
-    } catch (error) {
-      // An unknown outcome stays unresolved until a late answer or the connection retires.
-      if (!talkOutcomeUnknown(error)) this.transitions.settleCreate(token);
-      this.fail(call, 'create-failed', errorText(error, 'OpenClaw could not start Live Voice.'));
-      return;
-    }
-    if (payload === TIMED_OUT) {
-      this.relays.followCreate(create, call.revision, token);
-      this.fail(call, 'create-timeout', 'OpenClaw did not start Live Voice in time.');
-      return;
-    }
-    const relaySessionId = talkRelayIdentity(payload);
-    if (!this.owns(call)) {
-      // Ended or superseded while the relay was created: close it, keeping any accepted work.
-      if (relaySessionId && this.authorityHolds(call)) void this.relays.closeRelay(relaySessionId);
-      if (relaySessionId) this.transitions.settleCreate(token);
-      return this.abandon(call);
-    }
-    if (!this.authorityHolds(call)) { this.connectionLost(call); return; }
-    // A success without a usable relay id may still have opened a relay nobody can close: it stays
-    // unresolved until the connection retires.
-    if (!relaySessionId) { this.fail(call, 'relay-unusable', 'OpenClaw did not start a voice relay.'); return; }
-    this.transitions.settleCreate(token);
-    // From here the call owns the relay; every way it ends closes it through the transitions.
-    call.session.identify(relaySessionId);
-    try { parseTalkRelaySession(payload); } catch (error) { this.fail(call, 'relay-unusable', errorText(error, 'OpenClaw started an unusable voice relay.')); return; }
-    call.session.bind();
-  }
+  /** Every relay, first or rejoining, is admitted the same way (`admitVoiceRelay`). */
+  private connectRelay(call: Call) { return admitVoiceRelay(call, this.audio, this.transport, this.relays, this.admission); }
+  private readonly admission: VoiceAdmissionHost = { owns: call => this.owns(call), authorityHolds: call => this.authorityHolds(call), abandon: call => this.abandon(call),
+    fail: (call, ...rest) => this.fail(call, ...rest), connectionLost: call => this.connectionLost(call), publish: patch => this.publish(patch) };
 
-  private async closeCurrent(reason: VoiceEndReason) {
+  private async closeCurrent(reason: VoiceEndReason, cue = true) {
     const call = this.call;
     if (!isActiveVoicePhase(this.state.phase)) return;
     // Between relays there is nothing to close: the call ends here.
-    if (!call || call.session.retired) { if (this.line && !this.line.ended) this.endLine(this.line, { phase: 'ended', message: voiceEndMessage(reason), endReason: reason }); return; }
+    if (!call || call.session.retired) { if (this.line && !this.line.ended) this.endLine(this.line, { phase: 'ended', message: voiceEndMessage(reason), endReason: reason }, { kind: reason }, cue); return; }
     // Committed before 'ending' is published, so nothing a subscriber sets off can claim the call first.
-    this.terminate(call, { kind: reason });
+    this.terminate(call, { kind: reason }, false, cue);
     this.publish({ phase: 'ending' });
     const relay = call.session.relaySessionId;
     // Bounded: an unanswered close stays tracked and keeps the next create waiting.
@@ -287,7 +236,8 @@ export class VoiceCallOwner {
   /** Rejoins queue behind starts: no two relays are created at once. */
   private queueRejoin(line: VoiceCallLine) {
     const run = this.starts.then(async () => {
-      if (this.line !== line || line.ended || line.held || (this.call && !this.call.session.retired) || !isActiveVoicePhase(this.state.phase)) return;
+      // A start queued meanwhile for another thread owns the intent now: the call is moving, not rejoining.
+      if (this.line !== line || line.ended || line.held || (this.call && (!this.call.session.retired || this.call.intent !== this.intent)) || !isActiveVoicePhase(this.state.phase)) return;
       // No connection yet: the attempt is spent with no relay or row.
       if (!this.transport.connected()) { this.armRejoin(line); return; }
       // Only a reconnect frees a connection full of draining relays: say so, adding no row.
@@ -297,11 +247,11 @@ export class VoiceCallOwner {
     this.starts = run.catch(() => undefined);
   }
 
-  /** Ends a call with no relay to close; stops its engine. */
-  private endLine(line: VoiceCallLine, patch: Partial<VoiceCallState>) {
+  /** Ends a call with no relay to close. */
+  private endLine(line: VoiceCallLine, patch: Partial<VoiceCallState>, outcome: VoiceCallOutcome, cue = true) {
     if (line.ended) return;
+    this.endAudio(line, outcome, this.call?.line === line ? this.call : null, cue);
     line.end();
-    void this.audio.stop().catch(() => undefined);
     if (this.line === line) this.publish({ permissionDenied: false, reconnectSuggested: false, endReason: null, ...patch, notice: '' });
   }
 
@@ -316,12 +266,12 @@ export class VoiceCallOwner {
       closeCurrent: reason => void this.closeCurrent(reason),
       retire: () => { const call = relay(); if (call) this.terminate(call, { kind: 'rejoin-failed' }, true); },
       fail: message => { const call = relay(); if (call) this.fail(call, 'mic-start', message); },
-      endLine: patch => this.endLine(line(), patch),
+      endLine: (patch, outcome = { kind: 'rejoin-failed' }) => this.endLine(line(), patch, outcome),
       publish: patch => this.publish(patch),
       armRejoin: () => this.armRejoin(line()),
       canResume: () => typeof this.audio.resumeAfterInterruption === 'function',
       admitsCreate: () => this.transitions.admitsCreate(),
-      orphaned: () => !this.line || this.line === line() || this.line.ended,
+      stopEngine: () => this.engine.stopFor(line().engineEpoch),
     };
   }
 
@@ -334,9 +284,10 @@ export class VoiceCallOwner {
         this.publish(call().line.held || phase === undefined ? rest : patch);
       },
       captions: () => ({ user: this.state.user, assistant: this.state.assistant, phase: this.state.phase }),
-      level: (rms: number) => this.setLevel(rms),
+      level: (rms: number) => this.store.setLevel(rms),
       fail: (category: VoiceFailureCategory, message: string) => this.fail(call(), category, message),
       ready: () => { const current = call(); if (!this.owns(current)) return; current.line.ready(); current.line.releaseConnection(); },
+      starting: (epoch: number) => { call().line.engineEpoch = epoch; },
       closedByGateway: (wasReady: boolean) => {
         const current = call();
         if (current.session.retired) return;
@@ -363,11 +314,17 @@ export class VoiceCallOwner {
    * notified, so the first event to end a relay is the one recorded. False if it had already ended.
    * Unless the call `continues` in another relay, the call ends with it.
    */
-  private terminate(call: Call, outcome: VoiceCallOutcome, continues = false) {
+  private terminate(call: Call, outcome: VoiceCallOutcome, continues = false, cue = true) {
     if (call.session.retired) return false;
-    call.session.retire(outcome, this.phaseOf(call), continues);
+    try { call.session.retire(outcome, this.phaseOf(call)); } finally { if (!continues) this.endAudio(call.line, outcome, call, cue); }
     if (!continues) call.line.end();
     return true;
+  }
+
+  /** Before `line.end()`: end cue then stop, or just stop (a move, an older line, `cue` false). */
+  private endAudio(line: VoiceCallLine, outcome: VoiceCallOutcome, call: Call | null, cue: boolean) {
+    const moved = this.line !== line || (call && this.moved > call.intent);
+    this.engine.endCall(line.engineEpoch, cue && !moved ? this.cues.end : undefined, outcome, line.held, this.timers, r => call?.session.recordEndCue(r));
   }
 
   /** The phase a call is in, or null once another call's state has replaced it. */
@@ -375,18 +332,5 @@ export class VoiceCallOwner {
   private owns(call: Call) { return this.call === call && !call.session.retired && call.intent === this.intent; }
   private authorityHolds(call: Call) { return this.transport.connected() && this.transport.connectionRevision() === call.revision; }
 
-  /** A patch that changes nothing notifies nobody, so repeated relay facts do not re-render subscribers. */
-  private publish(patch: Partial<VoiceCallState>) {
-    if ((Object.keys(patch) as (keyof VoiceCallState)[]).every(key => Object.is(this.state[key], patch[key]))) return;
-    this.state = { ...this.state, ...patch };
-    this.listeners.forEach(listener => listener());
-  }
-
-  private setLevel(rms: number) {
-    // Quantized so the meter re-renders on visible changes only.
-    const level = Math.round(Math.min(1, rms * 4) * 10) / 10;
-    if (level === this.level) return;
-    this.level = level;
-    this.levelListeners.forEach(listener => listener());
-  }
+  private publish(patch: Partial<VoiceCallState>) { this.store.publish(patch); }
 }

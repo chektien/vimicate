@@ -30,7 +30,7 @@ it.each([false, true])('keeps Send at the right-hand target through repeated ste
       softwareKeyboardRequested={false} softwareKeyboardForced={false} historyBrowser={{ open: historyOpen, entries: [], selectedIndex: -1 }}
       onState={vi.fn()} onFocusPrompt={vi.fn()} onRequestPromptFocus={vi.fn()} onHardwareKeyboardChange={vi.fn()}
       onHardwareKey={vi.fn()} onCommandHistory={vi.fn()} onPastedAttachment={vi.fn()} onPastedCommandLineText={vi.fn()} onSubmit={submit} onAbort={abort}
-      onPickDocument={vi.fn()} onPickImage={vi.fn()} onPreviewAttachment={vi.fn()} onRemoveAttachment={vi.fn()}
+      onPickAttachment={vi.fn()} onPreviewAttachment={vi.fn()} onRemoveAttachment={vi.fn()}
       onOpenCommand={vi.fn()} onOpenNewThread={vi.fn()} onToggleHistory={vi.fn()} onCloseHistory={vi.fn()} onAcceptHistory={vi.fn()} />));
   const toolbarButtons = () => [...container.querySelectorAll<HTMLButtonElement>('button')];
   await render(false, 'first prompt');

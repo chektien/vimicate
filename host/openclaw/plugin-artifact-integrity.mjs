@@ -68,9 +68,12 @@ const V23_PAYLOAD_FILES = Object.freeze([...V22_PAYLOAD_FILES, 'acp-identity.mjs
 // Frozen: the audited 2026.12.7 build 9802a0b4 carries this list.
 const V24_PAYLOAD_FILES = Object.freeze([...V23_PAYLOAD_FILES, 'history-proof.mjs'].sort());
 // v25 (168 files) adds the 2026.12.10 host read closure, history profile and stock Talk route closure.
+// Frozen: the audited 2026.12.10 builds carry exactly this list.
+const V25_PAYLOAD_FILES = Object.freeze([...V24_PAYLOAD_FILES, ...releasePayload('december10')].sort());
+// v26 (184 files) adds the 2026.12.11 host read closure, history profile and stock Talk route closure.
 // Any further payload change starts a new schema.
-export const PLUGIN_PAYLOAD_FILES = Object.freeze([...V24_PAYLOAD_FILES, ...releasePayload('december10')].sort());
-export const PLUGIN_SCHEMA_VERSION = 25;
+export const PLUGIN_PAYLOAD_FILES = Object.freeze([...V25_PAYLOAD_FILES, ...releasePayload('december11')].sort());
+export const PLUGIN_SCHEMA_VERSION = 26;
 // Every exact payload list each schema accepts. A manifest's keys must equal one of them.
 export const ACCEPTED_PAYLOAD_FILES = Object.freeze({
   1: Object.freeze([LEGACY_PAYLOAD_FILES]), 2: Object.freeze([V2_PAYLOAD_FILES]), 3: Object.freeze([V3_PAYLOAD_FILES]),
@@ -81,7 +84,7 @@ export const ACCEPTED_PAYLOAD_FILES = Object.freeze({
   16: Object.freeze([V16_PAYLOAD_FILES]), 17: Object.freeze([V17_PAYLOAD_FILES]), 18: Object.freeze([V18_PAYLOAD_FILES]),
   19: Object.freeze([V19_DECEMBER3_PAYLOAD_FILES, V19_DECEMBER4_PAYLOAD_FILES]), 20: Object.freeze([V20_PAYLOAD_FILES]),
   21: Object.freeze([V21_PAYLOAD_FILES]), 22: Object.freeze([V22_PAYLOAD_FILES]), 23: Object.freeze([V23_PAYLOAD_FILES]),
-  24: Object.freeze([V24_PAYLOAD_FILES]), 25: Object.freeze([PLUGIN_PAYLOAD_FILES]),
+  24: Object.freeze([V24_PAYLOAD_FILES]), 25: Object.freeze([V25_PAYLOAD_FILES]), 26: Object.freeze([PLUGIN_PAYLOAD_FILES]),
 });
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const buildId = files => digest(JSON.stringify(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))));
