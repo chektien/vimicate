@@ -52,6 +52,9 @@ export class VoiceReplyPhase {
     return this.consults.size > 0 || this.resultWait !== undefined || this.replyWait !== undefined ? 'thinking' : 'listening';
   }
 
+  /** A reply is heard or expected shortly; a running consult alone is not that. Every wait here is bounded. */
+  get awaitingReply() { return this.audible || this.resultWait !== undefined || this.replyWait !== undefined; }
+
   setAudible(audible: boolean) {
     this.audible = audible;
     this.recent = this.cancel(this.recent);

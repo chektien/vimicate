@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { VoiceAudio, VoiceAudioEvent, VoiceControlEvent, VoiceInterruptionEvent, MicrophonePermission } from '../../modules/vimicate-voice';
 import type { ConsultRunSignal, TalkTransport } from './talkTransport';
 import { consultRunSignal } from '../gateway/consultRunSignal';
-import { ADMISSION_WAIT_MS, CLOSE_TIMEOUT_MS, CREATE_TIMEOUT_MS, GATEWAY_CLOSED_DRAINING, PREVIOUS_CALL_CLOSING, READY_TIMEOUT_MS, VoiceCallOwner, type VoiceContinuity, type VoiceTimers } from './voiceCallOwner';
+import { gatewayRequestFailure } from '../gateway/gatewayRequestDelivery';
+import { ADMISSION_WAIT_MS, CLOSE_TIMEOUT_MS, CREATE_TIMEOUT_MS, GATEWAY_FULL, PREVIOUS_CALL_CLOSED, PREVIOUS_CALL_CLOSING, READY_TIMEOUT_MS, VOICE_CONTINUITY, VoiceCallOwner, type VoiceContinuity, type VoiceTimers } from './voiceCallOwner';
 import type { LateResponse } from './talkTransport';
 import { MAX_PENDING_MARKS, MAX_QUEUED_PLAYBACK_CHUNKS } from './voiceOutputTurns';
 import { PLAYBACK_STALL_MS } from './voiceRelaySession';
@@ -11,6 +12,9 @@ import { CONSULT_RESULT_WAIT_MS, RECENT_REPLY_MS, REPLY_WAIT_MS } from './voiceR
 import { VoiceUplinkCall, voiceUplinkSnapshot, voiceUplinkText } from '../diagnostics/voiceUplinkLedger';
 import { CUE_SETTLE_MS, MAX_CUE_PLAYS } from './voiceReadyCueGate';
 import { END_CUE_WAIT_MS } from './voiceAudioEngine';
+import { STALL_GRACE_MS } from './voiceInputBudget';
+import { LOST_WORK_MS, REPLY_GRACE_MS } from './voiceIdleClock';
+import { voiceDropDetail } from '../diagnostics/voiceDropRecord';
 
 const KEY = 'agent:main:direct:app:project:example';
 const OTHER = 'agent:main:direct:app:project:other';
@@ -169,8 +173,27 @@ const unknownOutcome = (message: string) => Object.assign(new Error(message), { 
 /** An explicit Gateway answer. */
 const refusal = (message: string, gatewayCode = 'INVALID_REQUEST') => Object.assign(new Error(message), { reachedGateway: false, gatewayCode });
 
+/** OpenClaw's refusal of a create while the connection (or the Gateway) holds all the relays it may, draining ones included. */
+const noCapacity = () => Object.assign(refusal('Error: Too many active realtime relay sessions for this connection', 'UNAVAILABLE'), { gatewayDetailCode: 'TALK_SESSION_CAPACITY' });
+
 /** How long a start waits for its close retry before deciding. */
 const CONTROL_RETRY_WAIT = 8_000;
+
+/** Ways a route read fails without deciding anything about the thread or the plugin. */
+const ROUTE_OUTAGES: [string, Error][] = [
+  ['its deadline', gatewayRequestFailure('vimicate.talk.route.read timed out', true)],
+  ['a lost connection', gatewayRequestFailure('Gateway disconnected', true)],
+  ['a socket that was not open', gatewayRequestFailure('Gateway is not connected', false)],
+  ['the plugin unavailable for now', refusal('Gateway read authority retired.', 'UNAVAILABLE')],
+];
+
+/** Explicit refusals of a route read: they decide it, and waiting changes nothing. */
+const ROUTE_DENIALS: [string, Error][] = [
+  ['a missing scope, which is also how a method no plugin registered answers without admin', refusal('missing scope: operator.admin', 'FORBIDDEN')],
+  ['access the connection lost', refusal('connection lost access', 'FORBIDDEN')],
+  ['a request the plugin calls invalid', refusal('sessionKey is required', 'INVALID_REQUEST')],
+];
+const ROUTE_DENIED = "OpenClaw refused the voice check for this thread. This device may lack access, or the Gateway's Vimicate plugin may be missing or out of date.";
 
 const flush = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve(); };
 
@@ -191,7 +214,7 @@ function clockTimers() {
 }
 
 /** No rejoin and no hold: every loss is final, as before continuity, for tests of what a final end does. */
-const NO_CONTINUITY: VoiceContinuity = { rejoinDelaysMs: [], rejoinWindowMs: 0, holdMs: 0, stableMs: 0 };
+const NO_CONTINUITY: VoiceContinuity = { rejoinDelaysMs: [], rejoinWindowMs: 0, holdMs: 0, stableMs: 0, idleMs: 0 };
 
 function setup(options: Parameters<typeof fakeTransport>[0] = {}, permission: MicrophonePermission = 'granted', clock?: VoiceTimers, continuity?: VoiceContinuity) {
   const gateway = fakeTransport(options), microphone = fakeAudio(permission), timers = manualTimers();
@@ -253,7 +276,7 @@ describe('VoiceCallOwner startup', () => {
     ['unverified runtime', route(KEY, { enforcement: { active: false, reason: 'runtime-unavailable' } }), /can't verify this OpenClaw version/u],
     ['locked thread', route(KEY, { enforcement: { active: false, reason: 'model-selection-locked' } }), /model selection is locked/u],
     ['an old plugin', { sessionKey: KEY, found: true, sessionId: 'x', provider: 'opencode', model: 'glm-5.3', runtime: 'openclaw', delegation: { available: true } }, /doesn't report the voice route/u],
-    ['a failed read', new Error('unknown method'), /doesn't report the voice route/u],
+    ['a plugin without the method', Object.assign(new Error('unknown method: vimicate.talk.route.read'), { reachedGateway: false, gatewayCode: 'INVALID_REQUEST' }), /doesn't report the voice route/u],
     ['a missing thread', { sessionKey: KEY, found: false }, /could not find this thread/u],
   ])('refuses to create a relay with %s', async (_label, read, message) => {
     const { owner, gateway } = setup({ routeFor: () => read });
@@ -262,6 +285,21 @@ describe('VoiceCallOwner startup', () => {
     expect(owner.getSnapshot().message).toMatch(message);
     expect(owner.getSnapshot().message).toMatch(/can't keep voice work on the thread's model yet|could not find/u);
     expect(gateway.requests).toHaveLength(0);
+  });
+
+  it.each(ROUTE_OUTAGES)('never blames the plugin when a first route read fails with %s', async (_label, outage) => {
+    const { owner, gateway } = setup({ routeFor: () => outage });
+    await owner.start(KEY, 'Example');
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', message: 'OpenClaw is slow to answer. Try Live Voice again.' });
+    expect(gateway.requests).toHaveLength(0);
+  });
+
+  it.each(ROUTE_DENIALS)('says OpenClaw refused, not that it is slow, for %s', async (_label, denial) => {
+    const { owner, gateway } = setup({ routeFor: () => denial });
+    await owner.start(KEY, 'Example');
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', message: ROUTE_DENIED });
+    expect(gateway.requests).toHaveLength(0);
+    expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ outcome: { kind: 'failed', category: 'route-refused' } });
   });
 
   it('refuses a stale thread generation', async () => {
@@ -602,7 +640,7 @@ describe('VoiceCallOwner relay transitions', () => {
     // The original close's refusal arrives on the wire after its deadline.
     close.late?.({ ok: false, code: 'UNAVAILABLE', message: 'Error: Unknown Talk session' });
     await flush();
-    expect(owner.getSnapshot()).toMatchObject({ reconnectSuggested: false, message: 'The previous Live Voice call is out of the way. Try again.' });
+    expect(owner.getSnapshot()).toMatchObject({ reconnectSuggested: false, message: PREVIOUS_CALL_CLOSED, restartOffered: true });
   });
 
   it('sends the create as soon as a late refusal makes it admissible, before the close retry is answered', async () => {
@@ -632,7 +670,7 @@ describe('VoiceCallOwner relay transitions', () => {
     expect(gateway.pending('talk.session.create')).toHaveLength(0);
   });
 
-  it('a late success frees a slot when two draining relays fill the connection', async () => {
+  it('a late success of an earlier close frees the room a capacity refusal found missing, so no reconnect is needed', async () => {
     const { owner, gateway, timers, close } = await endWithUnansweredClose();
     const second = owner.start(OTHER, 'Other');
     await flush();
@@ -640,29 +678,83 @@ describe('VoiceCallOwner relay transitions', () => {
     await flush();
     take(gateway, 'talk.session.close').reject(refusal('Unknown Talk session', 'UNAVAILABLE'));
     await flush();
+    take(gateway, 'talk.session.create').reject(noCapacity());
+    await second;
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', message: GATEWAY_FULL, reconnectSuggested: true });
+    close.late?.({ ok: true, payload: { ok: true } });
+    await flush();
+    expect(owner.getSnapshot()).toMatchObject({ reconnectSuggested: false, message: PREVIOUS_CALL_CLOSED, restartOffered: true });
+  });
+
+  it('a fresh start the Gateway has no room for offers the reconnect-first restart in its own thread, and a later start still asks', async () => {
+    const { owner, gateway } = await readyCallWithout();
+    gateway.emit({ type: 'close', reason: 'completed' });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const next = owner.start(OTHER, 'Other');
+      await flush();
+      expect(gateway.first('talk.session.create').params.sessionKey).toBe(OTHER);
+      take(gateway, 'talk.session.create').reject(noCapacity());
+      await next;
+      expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', sessionKey: OTHER, message: GATEWAY_FULL, reconnectSuggested: true, restartOffered: true });
+      expect(owner.reconnectStillNeeded()).toBe(true);
+    }
+    expect(voiceUplinkSnapshot().calls[0]!.outcome).toEqual({ kind: 'failed', category: 'no-capacity' });
+    const next = owner.start(OTHER, 'Other');
+    await flush();
+    await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+    await next;
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'connecting', reconnectSuggested: false, restartOffered: false });
+  });
+
+  it('moves a call to another thread after several Gateway closes, offering the restart there when there is no room', async () => {
+    const { owner, gateway } = await readyCallWithout();
+    for (const relay of ['relay-2', 'relay-3']) {
+      gateway.emit({ type: 'close', reason: 'completed' }, relay === 'relay-2' ? RELAY : 'relay-2');
+      const again = owner.start(KEY, 'Example');
+      await flush();
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: relay });
+      await again;
+      gateway.emit({ type: 'ready' }, relay);
+      await flush();
+    }
+    const moved = owner.start(OTHER, 'Other');
+    await flush();
+    // The live relay's own close still has to be confirmed before anything is created beside it.
+    expect(gateway.pending('talk.session.create')).toHaveLength(0);
+    expect(gateway.first('talk.session.close').params.sessionId).toBe('relay-3');
+    await gateway.answer('talk.session.close');
+    expect(gateway.first('talk.session.create').params.sessionKey).toBe(OTHER);
+    take(gateway, 'talk.session.create').reject(noCapacity());
+    await moved;
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', sessionKey: OTHER, message: GATEWAY_FULL, restartOffered: true });
+  });
+
+  it('an unconfirmed app close still blocks a create, whatever the Gateway closed itself', async () => {
+    const { owner, gateway, timers } = await readyCallWithout();
+    gateway.emit({ type: 'close', reason: 'completed' });
+    const second = owner.start(KEY, 'Example');
+    await flush();
     await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
     await second;
     gateway.emit({ type: 'ready' }, 'relay-2');
     await flush();
-    gateway.emit({ type: 'close', reason: 'completed' }, 'relay-2');
-    // The first relay's original close is still unanswered, so the start waits out its admission bound.
-    const blocked = owner.start(KEY, 'Example');
+    const ending = owner.end();
+    await flush();
+    take(gateway, 'talk.session.close').reject(unknownOutcome('talk.session.close timed out'));
+    timers.fire(CLOSE_TIMEOUT_MS);
+    await ending;
+    const next = owner.start(OTHER, 'Other');
     await flush();
     timers.fire(ADMISSION_WAIT_MS);
-    await blocked;
-    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', reconnectSuggested: true });
-    // The first relay's original close finally succeeds: one draining relay is left, so a call fits again.
-    close.late?.({ ok: true, payload: { ok: true } });
     await flush();
-    expect(owner.getSnapshot().reconnectSuggested).toBe(false);
-    const third = owner.start(KEY, 'Example');
-    await flush();
-    expect(gateway.first('talk.session.create').params.sessionKey).toBe(KEY);
-    await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-3' });
-    await third;
+    expect(gateway.first('talk.session.close').params.sessionId).toBe('relay-2');
+    take(gateway, 'talk.session.close').reject(refusal('Realtime relay close failed', 'UNAVAILABLE'));
+    await next;
+    expect(gateway.pending('talk.session.create')).toHaveLength(0);
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', message: PREVIOUS_CALL_CLOSING, reconnectSuggested: true });
   });
 
-  it('a Gateway capacity refusal of the create fails the call, and a later retry after a slot frees can create', async () => {
+  it('a capacity refusal without its code, as older Gateways send, fails the call plainly, and a later retry can create', async () => {
     const { owner, gateway } = await readyCall();
     gateway.emit({ type: 'close', reason: 'completed' });
     const next = owner.start(OTHER, 'Other');
@@ -741,35 +833,31 @@ describe('VoiceCallOwner relay transitions', () => {
     await next;
   });
 
-  it('a close the Gateway starts admits one more call beside the draining relay, and the connection limit then asks for a reconnect', async () => {
+  it('closes the Gateway starts never block another call on their own, and a replaced connection clears a capacity refusal', async () => {
     const { owner, gateway } = await readyCallWithout();
     // The relay is still subscribed when OpenClaw ends it (TTL, provider close or a relay error).
     gateway.emit({ type: 'close', reason: 'completed', talkEvent: { type: 'session.closed', payload: { reason: 'completed' }, final: true } });
     expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', message: 'OpenClaw ended the call.' });
     expect(gateway.pending('talk.session.close')).toHaveLength(0);
-    const second = owner.start(OTHER, 'Other');
-    await flush();
-    expect(gateway.first('talk.session.create').params.sessionKey).toBe(OTHER);
-    await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
-    await second;
-    gateway.emit({ type: 'ready' }, 'relay-2');
-    await flush();
-    gateway.emit({ type: 'close', reason: 'completed' }, 'relay-2');
-    // Two draining relays fill the connection, so only a reconnect frees it.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      await owner.start(KEY, 'Example');
-      expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', message: GATEWAY_CLOSED_DRAINING, reconnectSuggested: true });
-      expect(owner.reconnectStillNeeded()).toBe(true);
-      expect(gateway.pending('talk.session.create')).toHaveLength(0);
+    for (const relay of ['relay-2', 'relay-3']) {
+      const next = owner.start(OTHER, 'Other');
+      await flush();
+      expect(gateway.first('talk.session.create').params.sessionKey).toBe(OTHER);
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: relay });
+      await next;
+      gateway.emit({ type: 'ready' }, relay);
+      await flush();
+      gateway.emit({ type: 'close', reason: 'completed' }, relay);
     }
+    const refused = owner.start(KEY, 'Example');
+    await flush();
+    take(gateway, 'talk.session.create').reject(noCapacity());
+    await refused;
+    expect(owner.reconnectStillNeeded()).toBe(true);
     gateway.state.revision = 2;
     owner.observe({ threadPresent: () => true });
-    expect(owner.getSnapshot().reconnectSuggested).toBe(false);
-    const next = owner.start(OTHER, 'Other');
-    await flush();
-    expect(gateway.first('talk.session.create').params.sessionKey).toBe(OTHER);
-    await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-3' });
-    await next;
+    expect(owner.getSnapshot()).toMatchObject({ reconnectSuggested: false, message: PREVIOUS_CALL_CLOSED, restartOffered: true });
+    expect(owner.reconnectStillNeeded()).toBe(false);
   });
 
   it('a close the Gateway starts before ready counts as draining the same way', async () => {
@@ -862,7 +950,7 @@ describe('VoiceCallOwner relay transitions', () => {
     // The original close's success lands after the failure was shown.
     close.late?.({ ok: true, payload: { ok: true } });
     await flush();
-    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', reconnectSuggested: false, message: 'The previous Live Voice call is out of the way. Try again.' });
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', reconnectSuggested: false, message: PREVIOUS_CALL_CLOSED, restartOffered: true });
     expect(owner.reconnectStillNeeded()).toBe(false);
   });
 
@@ -874,7 +962,10 @@ describe('VoiceCallOwner relay transitions', () => {
     await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
     await second;
     gateway.emit({ type: 'close', reason: 'completed' }, 'relay-2');
-    await owner.start(KEY, 'Example');
+    const third = owner.start(KEY, 'Example');
+    await flush();
+    take(gateway, 'talk.session.create').reject(noCapacity());
+    await third;
     expect(owner.getSnapshot().reconnectSuggested).toBe(true);
     gateway.state.status = 'error';
     expect(owner.reconnectStillNeeded()).toBe(false);
@@ -1462,7 +1553,8 @@ describe('VoiceCallOwner reply phase', () => {
     // Captions notify too; the phase itself moves only at these points.
     const transitions = seen.filter((phase, index) => phase !== (index ? seen[index - 1] : 'listening'));
     expect(transitions).toEqual(['thinking', 'replying', 'thinking', 'replying', 'listening']);
-    expect(clock.pending()).toBe(0);
+    // Only the live relay's own one-second pulse and the call's idle clock are left.
+    expect(clock.pending()).toBe(2);
   });
 
   it('ends the reply wait after a final at the first audible chunk, a new partial or 8 s; audio ends of any turn do not matter', async () => {
@@ -1633,7 +1725,7 @@ describe('VoiceCallOwner terminal outcome in :diagnostics voice', () => {
     expect(recorded()).toEqual({ outcome: { kind: 'user' }, phase: 'listening', ended: true });
     await gateway.answer('talk.session.close');
     await ended;
-    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'user' });
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'user', restartOffered: false, reconnectSuggested: false });
   });
 
   it('records a switch to another thread as switched, and the new call as its own entry', async () => {
@@ -1778,7 +1870,7 @@ describe('VoiceCallOwner terminal outcome in :diagnostics voice', () => {
 
 describe('VoiceCallOwner continuity: holds and rejoins', () => {
   // Distinct waits, so the manual clock fires exactly one step at a time.
-  const POLICY: VoiceContinuity = { rejoinDelaysMs: [101, 102, 103], rejoinWindowMs: 5_000, holdMs: 60_000, stableMs: 45_000 };
+  const POLICY: VoiceContinuity = { rejoinDelaysMs: [101, 102, 103], rejoinWindowMs: 5_000, holdMs: 60_000, stableMs: 45_000, idleMs: 900_000 };
   const CUE = 'Q1VF';
 
   async function liveCall(options: Parameters<typeof fakeTransport>[0] = {}, resumes = true) {
@@ -1885,7 +1977,7 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     const { owner, gateway, microphone, timers } = live;
     dropSocket(live);
     for (const ms of POLICY.rejoinDelaysMs) { timers.fire(ms); await flush(); }
-    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'rejoin-failed', message: expect.stringMatching(/could not rejoin within a minute/u) });
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'rejoin-failed', message: expect.stringMatching(/could not rejoin, so the call ended/u), restartOffered: true, sessionKey: KEY });
     expect(microphone.calls).toContain('stop');
     expect(gateway.talkListeners.size).toBe(0);
     expect(gateway.pending('talk.session.create')).toHaveLength(0);
@@ -1942,7 +2034,7 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
       now = target;
     };
     const gateway = fakeTransport(), microphone = fakeAudio('granted', true);
-    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, api, undefined, { rejoinDelaysMs: [3_000, 3_000, 3_000, 3_000], rejoinWindowMs: 5_000, holdMs: 60_000, stableMs: 45_000 });
+    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, api, undefined, { rejoinDelaysMs: [3_000, 3_000, 3_000, 3_000], rejoinWindowMs: 5_000, holdMs: 60_000, stableMs: 45_000, idleMs: 900_000 });
     owner.watchConnection();
     const started = owner.start(KEY, 'Example');
     await flush();
@@ -2162,6 +2254,102 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     refused.timers.fire(102);
     await flush();
     expect(refused.gateway.pending('talk.session.create')).toHaveLength(0);
+  });
+
+  it.each(ROUTE_OUTAGES)('a route read that failed with %s is not a refusal: a live call tries again and comes back', async (_label, outage) => {
+    let stalled = false;
+    const live = await liveCall({ routeFor: key => stalled ? outage : route(key) });
+    const { owner, gateway, microphone, timers } = live;
+    const { callId } = owner.getSnapshot();
+    // The connection stalls both ways: an append goes unanswered, and so does the first rejoin's route read.
+    stalled = true;
+    microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: 40, rms: 0 });
+    take(gateway, 'talk.session.appendAudio').reject(gatewayRequestFailure('talk.session.appendAudio timed out', true));
+    await flush();
+    await gateway.answer('talk.session.close');
+    timers.fire(101);
+    await flush();
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'rejoining', callId, message: '' });
+    expect(gateway.pending('talk.session.create')).toHaveLength(0);
+    expect(microphone.calls).not.toContain('stop');
+    expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ rejoinAttempt: 1, outcome: { kind: 'failed', category: 'route-unanswered' } });
+    stalled = false;
+    await rejoin(live, 102, 'relay-2');
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', callId, sessionKey: KEY });
+  });
+
+  it('an ended call leaves no timer running', async () => {
+    const clock = clockTimers();
+    const { owner, gateway } = await readyCall({}, clock.api);
+    clock.advanceTo(5);
+    const ended = owner.end('user');
+    await gateway.answer('talk.session.close');
+    await ended;
+    expect(clock.pending()).toBe(0);
+  });
+
+  it('an append deadline that passed while the app was suspended waits for the relay to answer before the call rejoins', async () => {
+    for (const answers of [true, false]) {
+      let now = 0;
+      const gateway = fakeTransport(), microphone = fakeAudio(), timers = manualTimers();
+      const owner = new VoiceCallOwner(gateway.transport, microphone.audio, { ...timers.api, now: () => now }, undefined, POLICY);
+      const started = owner.start(KEY, 'Example › main');
+      await flush();
+      await gateway.answer('talk.session.create', CREATED);
+      await started;
+      gateway.emit({ type: 'ready' });
+      await flush();
+      const speak = () => microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: now, rms: 0 });
+      speak();
+      now += 40_000;
+      take(gateway, 'talk.session.appendAudio').reject(gatewayRequestFailure('talk.session.appendAudio timed out', true));
+      await flush();
+      expect(owner.getSnapshot().phase).toBe('listening');
+      speak();
+      if (answers) await gateway.answer('talk.session.appendAudio');
+      timers.fire(STALL_GRACE_MS);
+      expect(owner.getSnapshot().phase).toBe(answers ? 'listening' : 'rejoining');
+      expect(gateway.pending('talk.session.close')).toHaveLength(answers ? 0 : 1);
+    }
+  });
+
+  it('a short outage on an open socket keeps the same relay, and nothing said during it is replayed', async () => {
+    const live = await liveCall();
+    const { owner, gateway, microphone } = live;
+    const FRAME = 'A'.repeat(2_560);
+    const speak = (from: number, count: number) => { for (let index = 0; index < count; index += 1) microphone.emit({ type: 'frame', audioBase64: FRAME, timestampMs: (from + index) * 40, rms: 0 }); };
+    const appends = () => gateway.pending('talk.session.appendAudio').map(request => Number(request.params.timestamp) / 40);
+    // 20 s with no answer: 3 s of speech is in flight and the rest is dropped, not queued.
+    speak(1, 500);
+    expect(appends()).toHaveLength(75);
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', notice: expect.stringContaining('fell behind') });
+    for (let index = 0; index < 75; index += 1) await gateway.answer('talk.session.appendAudio');
+    speak(501, 2);
+    expect(appends()).toEqual([501, 502]);
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', notice: expect.stringContaining('caught up') });
+    expect(gateway.pending('talk.session.close')).toHaveLength(0);
+    // A longer outage loses the relay: the rejoined one hears only what is said from then on.
+    speak(503, 100);
+    for (const request of gateway.pending('talk.session.appendAudio')) gateway.requests.splice(gateway.requests.indexOf(request), 1);
+    gateway.emit({ type: 'error', message: 'Relay failed.' });
+    speak(700, 100);
+    await gateway.answer('talk.session.close');
+    await rejoin(live, 101, 'relay-2');
+    expect(appends()).toEqual([]);
+    speak(900, 1);
+    expect(gateway.first('talk.session.appendAudio').params).toMatchObject({ sessionId: 'relay-2', timestamp: 900 * 40 });
+  });
+
+  it('a route read that is never answered spends the rejoin budget and then offers a restart', async () => {
+    let stalled = false;
+    const live = await liveCall({ routeFor: key => stalled ? gatewayRequestFailure('vimicate.talk.route.read timed out', true) : route(key) });
+    const { owner, gateway, microphone, timers } = live;
+    gateway.emit({ type: 'close', reason: 'completed' });
+    stalled = true;
+    for (const ms of POLICY.rejoinDelaysMs) { timers.fire(ms); await flush(); }
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'rejoin-failed', restartOffered: true });
+    expect(microphone.calls).toContain('stop');
+    expect(gateway.talkListeners.size).toBe(0);
   });
 
   it('holds the call for other audio and resumes the same relay when the system says it ended', async () => {
@@ -2409,7 +2597,7 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     const create = take(gateway, 'talk.session.create');
     timers.fire(POLICY.rejoinWindowMs);
     await flush();
-    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'rejoin-failed' });
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'rejoin-failed', restartOffered: true });
     expect(microphone.calls).toContain('stop');
     create.resolve({ ...CREATED, relaySessionId: 'relay-2' });
     await flush();
@@ -2419,22 +2607,77 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
     expect(gateway.pending('talk.session.create')).toHaveLength(0);
   });
 
-  it('fails at once with Reconnect when draining relays fill the connection, adding no diagnostics rows', async () => {
+  it('rejoins through every relay the Gateway ends at its time limit, for as long as the call goes on', async () => {
+    const live = await liveCall();
+    const { owner, gateway, microphone, timers } = live;
+    const { callId } = owner.getSnapshot();
+    let relay = RELAY;
+    for (const next of ['relay-2', 'relay-3', 'relay-4']) {
+      gateway.emit({ type: 'close', reason: 'completed' }, relay);
+      expect(owner.getSnapshot().phase).toBe('rejoining');
+      await rejoin(live, 101, next);
+      expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', callId, sessionKey: KEY });
+      timers.fire(POLICY.stableMs); // half an hour of talking earns a fresh budget
+      relay = next;
+    }
+    expect(microphone.calls).not.toContain('stop');
+    expect(gateway.pending('talk.session.close')).toHaveLength(0);
+  });
+
+  it('retries a rejoin the Gateway has no room for yet within its budget, and carries on once there is', async () => {
+    const live = await liveCall();
+    const { owner, gateway, microphone, timers } = live;
+    const { callId } = owner.getSnapshot();
+    gateway.emit({ type: 'close', reason: 'completed' });
+    timers.fire(101); await flush();
+    take(gateway, 'talk.session.create').reject(noCapacity()); await flush();
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'rejoining', callId });
+    await rejoin(live, 102, 'relay-2');
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', callId, reconnectSuggested: false, restartOffered: false });
+    expect(microphone.calls).not.toContain('stop');
+  });
+
+  /** Two Gateway closes, then every attempt refused for capacity until the call gives up. */
+  async function refusedOut() {
+    const live = await liveCall();
+    const { gateway, timers } = live;
+    gateway.emit({ type: 'close', reason: 'completed' });
+    for (const ms of POLICY.rejoinDelaysMs) { timers.fire(ms); await flush(); take(gateway, 'talk.session.create').reject(noCapacity()); await flush(); }
+    return live;
+  }
+
+  it('ends in the reconnect-first restart, not a plain failure, when there is still no room after the whole budget', async () => {
+    const { owner, gateway, microphone } = await refusedOut();
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', sessionKey: KEY, message: GATEWAY_FULL, reconnectSuggested: true, restartOffered: true });
+    expect(microphone.calls).toContain('stop');
+    expect(gateway.talkListeners.size).toBe(0);
+    expect(gateway.pending('talk.session.create')).toHaveLength(0);
+    expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ rejoinAttempt: 3, rejoinGaveUp: true, outcome: { kind: 'failed', category: 'no-capacity' } });
+  });
+
+  it('restarts in the same thread once the connection is replaced', async () => {
+    const { owner, gateway } = await refusedOut();
+    expect(owner.reconnectStillNeeded()).toBe(true);
+    gateway.state.revision += 1;
+    expect(owner.reconnectStillNeeded()).toBe(false);
+    void owner.start(owner.getSnapshot().sessionKey!, 'Example');
+    await flush();
+    expect(gateway.first('talk.session.create').params.sessionKey).toBe(KEY);
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'connecting', sessionKey: KEY, restartOffered: false, reconnectSuggested: false });
+  });
+
+  it('a create the Gateway accepts proves there is room: a later give-up no longer blames capacity', async () => {
     const live = await liveCall();
     const { owner, gateway, timers } = live;
     gateway.emit({ type: 'close', reason: 'completed' });
-    await rejoin(live, 101, 'relay-2');
-    gateway.emit({ type: 'close', reason: 'completed' }, 'relay-2');
-    expect(owner.getSnapshot().phase).toBe('rejoining');
-    const rows = voiceUplinkSnapshot().calls.length;
-    const newest = voiceUplinkSnapshot().calls[0]!.startedAt;
-    timers.fire(102);
-    await flush();
-    expect(gateway.pending('talk.session.create')).toHaveLength(0);
-    expect(owner.getSnapshot()).toMatchObject({ phase: 'failed', message: GATEWAY_CLOSED_DRAINING, reconnectSuggested: true });
-    expect(voiceUplinkSnapshot().calls).toHaveLength(rows);
-    expect(voiceUplinkSnapshot().calls[0]!.startedAt).toBe(newest);
-    expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ rejoinGaveUp: true });
+    timers.fire(101); await flush();
+    take(gateway, 'talk.session.create').reject(noCapacity()); await flush();
+    for (const [ms, relay] of [[102, 'relay-2'], [103, 'relay-3']] as const) {
+      timers.fire(ms); await flush();
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: relay });
+      gateway.emit({ type: 'close', reason: 'error' }, relay);
+    }
+    expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'rejoin-failed', reconnectSuggested: false, restartOffered: true });
   });
 
   it('a same-thread start during a rejoin adopts the call in progress instead of restarting it', async () => {
@@ -2482,7 +2725,7 @@ describe('VoiceCallOwner continuity: holds and rejoins', () => {
 });
 
 describe('VoiceCallOwner call cues', () => {
-  const POLICY: VoiceContinuity = { rejoinDelaysMs: [101, 102, 103], rejoinWindowMs: 5_000, holdMs: 60_000, stableMs: 45_000 };
+  const POLICY: VoiceContinuity = { rejoinDelaysMs: [101, 102, 103], rejoinWindowMs: 5_000, holdMs: 60_000, stableMs: 45_000, idleMs: 900_000 };
   // About 50 ms of PCM16 each, so a cue's own length is measurable on the test clock.
   const READY = 'R'.repeat(3_200);
   const END = 'E'.repeat(3_200);
@@ -3121,5 +3364,335 @@ describe('VoiceCallOwner call cues', () => {
       expect(endPlays(microphone.calls)).toHaveLength(1);
       expect(microphone.calls.filter(call => call === 'ack:12')).toHaveLength(1);
     });
+  });
+});
+
+describe('VoiceCallOwner idle limit', () => {
+  const MIN = 60_000;
+  const END = 'E'.repeat(3_200);
+  const MESSAGE = 'Live Voice ended after 15 minutes with no speech.';
+  const RUN = 'talk-realtime-relay-consult-1';
+
+  /** A monotonic clock whose timers can also run late, as they do when the app is held up or suspended. */
+  function idleTimers() {
+    const timers = new Map<number, { run: () => void; due: number }>();
+    let next = 0, now = 0;
+    const api: VoiceTimers = { now: () => now, setTimeout: (run, ms) => { next += 1; timers.set(next, { run, due: now + ms }); return next; }, clearTimeout: handle => { timers.delete(handle as number); } };
+    const runFor = async (ms: number) => {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers].filter(([, timer]) => timer.due <= end).sort((a, b) => a[1].due - b[1].due)[0];
+        if (!due) break;
+        timers.delete(due[0]); now = Math.max(now, due[1].due); due[1].run(); await flush();
+      }
+      now = end;
+    };
+    /** No timer runs for `ms`; then every overdue one does. */
+    const suspendFor = async (ms: number) => { now += ms; await runFor(0); };
+    return { api, runFor, suspendFor, pending: () => timers.size };
+  }
+
+  async function idleCall() {
+    const gateway = fakeTransport(), microphone = fakeAudio('granted', true), clock = idleTimers();
+    const owner = new VoiceCallOwner(gateway.transport, microphone.audio, clock.api, { end: END }, VOICE_CONTINUITY);
+    owner.watchConnection();
+    const started = owner.start(KEY, 'Example › main');
+    await flush();
+    await gateway.answer('talk.session.create', CREATED);
+    await started;
+    gateway.emit({ type: 'ready' });
+    await flush();
+    let relays = 1, relay = RELAY;
+    const says = (text: string, final = false) => gateway.emit({ type: 'transcript', role: 'user', text, final }, relay);
+    const speaks = () => gateway.emit({ type: 'audio', audioBase64: SPEECH_REPLY_CHUNK, talkEvent: { turnId: 't1' } }, relay);
+    /** The Gateway closes the relay, as at its 30-minute limit, and the call rejoins in a new one. */
+    const rejoin = async () => {
+      gateway.emit({ type: 'close', reason: 'completed' }, relay);
+      expect(owner.getSnapshot().phase).toBe('rejoining');
+      await clock.runFor(250);
+      relays += 1; relay = `relay-${relays}`;
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: relay });
+      gateway.emit({ type: 'ready' }, relay);
+      await flush();
+      expect(owner.getSnapshot().phase).toBe('listening');
+    };
+    const consult = (kind: 'start' | 'end', recovered = false) =>
+      [...gateway.consultListeners].forEach(listener => listener({ runId: RUN, sessionKey: KEY, kind, ...(recovered ? { recovered: true as const } : {}) }));
+    const live = () => !['ending', 'ended', 'failed'].includes(owner.getSnapshot().phase);
+    /** The limit ended the call: the relay is closed, the engine and microphone released, and a restart offered in its thread. */
+    const expectIdleEnd = async (sessionKey = KEY) => {
+      if (gateway.pending('talk.session.close').length) await gateway.answer('talk.session.close');
+      microphone.heardAll();
+      expect(owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'idle', message: MESSAGE, restartOffered: true, reconnectSuggested: false, sessionKey });
+      expect(microphone.calls.at(-1)).toBe('stop');
+      expect(gateway.consultListeners.size).toBe(0);
+      expect(gateway.talkListeners.size).toBe(0);
+      await clock.runFor(10 * MIN);
+      expect(gateway.pending('talk.session.create')).toHaveLength(0);
+      expect(clock.pending()).toBe(0);
+    };
+    return { gateway, microphone, clock, owner, says, speaks, rejoin, consult, live, expectIdleEnd, relay: () => relay };
+  }
+
+  it('fifteen minutes of silence end the call like a hang-up: relay closed, end chime, microphone released, no rejoin', async () => {
+    const { owner, gateway, microphone, clock, live, expectIdleEnd } = await idleCall();
+    await clock.runFor(15 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    expect(owner.getSnapshot().phase).toBe('ending');
+    expect(gateway.first('talk.session.close').params).toEqual({ sessionId: RELAY, disposition: 'detach' });
+    expect(microphone.calls.at(-1)).toMatch(new RegExp(`^play:${END}@`, 'u'));
+    const row = voiceUplinkSnapshot().calls[0]!;
+    expect([row.outcome, row.outcomePhase]).toEqual([{ kind: 'idle' }, 'listening']);
+    expect(voiceUplinkText(voiceUplinkSnapshot())).toContain('end=idle in=listening');
+    expect(voiceDropDetail(row)).toBeNull();
+    await expectIdleEnd();
+  });
+
+  it('the notice says the limit the app really has', () => { expect(VOICE_CONTINUITY.idleMs).toBe(15 * MIN); });
+
+  it.each([
+    ['a word from the user', (call: Awaited<ReturnType<typeof idleCall>>) => call.says('Yes')],
+    ['a whole line with no partial first', (call: Awaited<ReturnType<typeof idleCall>>) => call.says('Yes.', true)],
+    ['audible agent speech', (call: Awaited<ReturnType<typeof idleCall>>) => { call.speaks(); call.microphone.heardAll(); }],
+  ])('%s starts the fifteen minutes again', async (_label, speak) => {
+    const call = await idleCall();
+    await call.clock.runFor(14 * MIN);
+    speak(call);
+    await call.clock.runFor(15 * MIN - 1);
+    expect(call.live()).toBe(true);
+    await call.clock.runFor(1);
+    await call.expectIdleEnd();
+  });
+
+  it('the fifteen minutes run from the end of the agent\'s speech, not its start', async () => {
+    const { microphone, speaks, clock, live, expectIdleEnd } = await idleCall();
+    speaks();
+    await clock.runFor(2_000);
+    microphone.heardAll();
+    await clock.runFor(15 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    await expectIdleEnd();
+  });
+
+  it('an agent that talks without a pause for longer than the limit is not cut off', async () => {
+    const { microphone, speaks, clock, live } = await idleCall();
+    speaks();
+    for (let second = 1; second <= 16 * 60; second += 1) {
+      await clock.runFor(1_000);
+      // The next chunk is queued before the last one has played, so the reply is never over.
+      speaks();
+      microphone.emit({ type: 'played', epoch: 1, generation: 0, sequence: second });
+    }
+    expect(live()).toBe(true);
+  });
+
+  it('noise is not speech: levels, silent reply audio, sound tags, punctuation and the agent\'s caption leave the clock alone', async () => {
+    const { gateway, microphone, says, clock, live, expectIdleEnd } = await idleCall();
+    for (let minute = 1; minute < 15; minute += 1) {
+      await clock.runFor(MIN);
+      microphone.emit({ type: 'frame', audioBase64: 'AAAA', timestampMs: minute, rms: 0.4 });
+      await gateway.answer('talk.session.appendAudio');
+      gateway.emit({ type: 'audio', audioBase64: SILENT_REPLY_CHUNK, talkEvent: { turnId: 't1' } }); microphone.heardAll();
+      gateway.emit({ type: 'transcript', role: 'assistant', text: 'Hello', final: true });
+      for (const part of ['[', 'background noise', ']', ' … ']) says(part);
+      says('(typing)', true);
+    }
+    await clock.runFor(MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    await expectIdleEnd();
+  });
+
+  it('several rejoins, a ready chime and a late final for words already heard do not reset the clock', async () => {
+    const { owner, says, rejoin, clock, live, expectIdleEnd } = await idleCall();
+    const { callId } = owner.getSnapshot();
+    says('Thanks');
+    for (let count = 0; count < 3; count += 1) {
+      await clock.runFor(4 * MIN - 250);
+      // OpenClaw finishes the transcript only when it closes the relay.
+      if (count === 0) says('Thanks.', true);
+      await rejoin();
+    }
+    expect(owner.getSnapshot().callId).toBe(callId);
+    await clock.runFor(3 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    await expectIdleEnd();
+  });
+
+  it('work still running keeps the call through rejoins, and its end gives a full fifteen minutes', async () => {
+    const { consult, rejoin, clock, live, expectIdleEnd } = await idleCall();
+    await clock.runFor(14 * MIN);
+    consult('start');
+    await clock.runFor(16 * MIN);
+    await rejoin();
+    // The new relay has seen nothing of the run; the call still knows it.
+    await clock.runFor(40 * MIN);
+    expect(live()).toBe(true);
+    consult('end');
+    await clock.runFor(15 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    await expectIdleEnd();
+  });
+
+  it('a recovered end counts as the end of the work', async () => {
+    const { consult, clock, live, expectIdleEnd } = await idleCall();
+    consult('start');
+    await clock.runFor(20 * MIN);
+    consult('end', true);
+    await clock.runFor(15 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    await expectIdleEnd();
+  });
+
+  it('work whose end never comes holds the call for a bounded time only', async () => {
+    const { consult, clock, live, expectIdleEnd } = await idleCall();
+    consult('start');
+    await clock.runFor(LOST_WORK_MS - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(15 * MIN + REPLY_GRACE_MS + 1);
+    await expectIdleEnd();
+  });
+
+  it('work in another thread does not hold the call', async () => {
+    const { gateway, clock, expectIdleEnd } = await idleCall();
+    [...gateway.consultListeners].forEach(listener => listener({ runId: RUN, sessionKey: OTHER, kind: 'start' }));
+    await clock.runFor(15 * MIN);
+    await expectIdleEnd();
+  });
+
+  it('a reply awaited at the limit gets a moment to be heard, once', async () => {
+    for (const heard of [true, false]) {
+      const { gateway, microphone, speaks, clock, live, expectIdleEnd } = await idleCall();
+      const work = () => gateway.emit({ type: 'toolCall', name: 'openclaw_agent_consult' });
+      await clock.runFor(15 * MIN - 1_000);
+      work();
+      await clock.runFor(2_000);
+      expect(live()).toBe(true);
+      if (heard) {
+        speaks(); microphone.heardAll();
+        await clock.runFor(15 * MIN - 1);
+        expect(live()).toBe(true);
+        await clock.runFor(1);
+      } else {
+        // Asking again and again without a word cannot keep the call.
+        for (let elapsed = 0; elapsed < REPLY_GRACE_MS; elapsed += 1_000) { work(); await clock.runFor(1_000); }
+      }
+      await expectIdleEnd();
+    }
+  });
+
+  it('expires between relays and while an attempt is in flight, and the late relay is closed', async () => {
+    const between = await idleCall();
+    await between.clock.runFor(15 * MIN - 100);
+    between.gateway.emit({ type: 'close', reason: 'completed' });
+    expect(between.owner.getSnapshot().phase).toBe('rejoining');
+    await between.clock.runFor(100);
+    // No relay is left to record the end on, so the last one is marked.
+    expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ outcome: { kind: 'lost', cause: 'gateway-closed' }, endedIdle: true });
+    expect(voiceUplinkText(voiceUplinkSnapshot())).toContain('| idle-ended');
+    await between.expectIdleEnd();
+
+    const inFlight = await idleCall();
+    await inFlight.clock.runFor(15 * MIN - 1_000);
+    inFlight.gateway.emit({ type: 'close', reason: 'completed' });
+    await inFlight.clock.runFor(1_000);
+    expect(inFlight.owner.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'idle' });
+    expect(voiceUplinkSnapshot().calls[0]).toMatchObject({ outcome: { kind: 'idle' }, outcomePhase: 'rejoining' });
+    await inFlight.gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+    expect(inFlight.gateway.first('talk.session.close').params.sessionId).toBe('relay-2');
+    await inFlight.expectIdleEnd();
+  });
+
+  it('expires while other audio holds the call', async () => {
+    const { owner, microphone, clock, expectIdleEnd } = await idleCall();
+    await clock.runFor(15 * MIN - 10_000);
+    microphone.emit({ type: 'interruption', phase: 'began' });
+    expect(owner.getSnapshot().phase).toBe('held');
+    await clock.runFor(10_000);
+    await expectIdleEnd();
+  });
+
+  it('a timer that runs late ends the call at once, but not when there was speech since it was set', async () => {
+    const late = await idleCall();
+    await late.clock.runFor(14 * MIN);
+    await late.clock.suspendFor(20 * MIN);
+    await late.expectIdleEnd();
+
+    const spoken = await idleCall();
+    await spoken.clock.runFor(14 * MIN);
+    spoken.says('One more thing');
+    await spoken.clock.suspendFor(10 * MIN);
+    expect(spoken.live()).toBe(true);
+    await spoken.clock.runFor(5 * MIN - 1);
+    expect(spoken.live()).toBe(true);
+    await spoken.clock.runFor(1);
+    await spoken.expectIdleEnd();
+  });
+
+  it('a hang-up leaves no timer, and the next call starts its own fifteen minutes', async () => {
+    const { owner, gateway, microphone, clock, live } = await idleCall();
+    await clock.runFor(14 * MIN);
+    const ended = owner.end('user');
+    await gateway.answer('talk.session.close');
+    microphone.heardAll();
+    await ended;
+    expect(clock.pending()).toBe(0);
+    const started = owner.start(KEY, 'Example › main');
+    await flush();
+    await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+    await started;
+    gateway.emit({ type: 'ready' }, 'relay-2');
+    await clock.runFor(15 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    expect(owner.getSnapshot().phase).toBe('ending');
+  });
+
+  it('moving the call to another thread shows the user is there: a whole limit starts, the old timer goes and the restart is offered there', async () => {
+    for (const working of [false, true]) {
+      const { owner, gateway, clock, consult, live, expectIdleEnd } = await idleCall();
+      await clock.runFor(10 * MIN);
+      // Work going on at the move belongs to the thread left behind.
+      if (working) consult('start');
+      const moved = owner.start(OTHER, 'Other');
+      await flush();
+      await gateway.answer('talk.session.close');
+      await gateway.answer('talk.session.create', { ...CREATED, relaySessionId: 'relay-2' });
+      await moved;
+      gateway.emit({ type: 'ready' }, 'relay-2');
+      await flush();
+      expect(owner.getSnapshot()).toMatchObject({ phase: 'listening', sessionKey: OTHER });
+      // The relay's pulse, its stability window and one idle clock.
+      expect(clock.pending()).toBe(3);
+      await clock.runFor(15 * MIN - 1);
+      expect(live()).toBe(true);
+      await clock.runFor(1);
+      await expectIdleEnd(OTHER);
+    }
+  });
+
+  it('work that ends without its start having been seen still starts a whole limit, so its result can be heard', async () => {
+    const { clock, consult, live, expectIdleEnd } = await idleCall();
+    await clock.runFor(15 * MIN - 5_000);
+    consult('end');
+    await clock.runFor(15 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    await expectIdleEnd();
+  });
+
+  it('starting again in the same thread keeps the call and starts a whole limit', async () => {
+    const { owner, clock, live, expectIdleEnd } = await idleCall();
+    await clock.runFor(10 * MIN);
+    await owner.start(KEY, 'Example › main');
+    await clock.runFor(15 * MIN - 1);
+    expect(live()).toBe(true);
+    await clock.runFor(1);
+    await expectIdleEnd();
   });
 });

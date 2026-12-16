@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Linking, Pressable, StyleSheet, Text, useWindowDimensions } from 'react-native';
 import { colors, type } from '../theme/tokens';
 import type { VoiceCallOwner } from './voiceCallOwner';
-import { ELSEWHERE_CHIP_PADDING, ELSEWHERE_COMPACT_BUDGET, voiceStatusSegment } from './voiceSegmentPresentation';
+import { COMPACT_FOOTER_BUDGET as COMPACT_BUDGET, ELSEWHERE_CHIP_PADDING, ELSEWHERE_COMPACT_BUDGET, FOOTER_BUDGET as BUDGET, voiceStatusSegment } from './voiceSegmentPresentation';
 
 /**
  * Footer segment for the Live Voice call. Only this component follows live call
@@ -16,9 +16,11 @@ import { ELSEWHERE_CHIP_PADDING, ELSEWHERE_COMPACT_BUDGET, voiceStatusSegment } 
  * `elsewhere` is the call thread's short name while another thread is visible.
  * The segment then reads as a filled chip, like the mode pill, and its tap
  * goes to the call's thread through `onShowCall`; details stay reachable as an
- * accessibility action.
+ * accessibility action. A restart goes to `onRestart` with the call's own thread,
+ * whichever thread is visible. Its notice stays until the new call replaces it, so
+ * a restart that fails can be tapped again; `restarting` is one still reconnecting.
  */
-export function VoiceStatusSegment({ owner, busy, compact = false, elsewhere = null, onReconnect, onShowCall }: { owner: VoiceCallOwner; busy: boolean; compact?: boolean; elsewhere?: string | null; onReconnect: () => void; onShowCall: (sessionKey: string) => void }) {
+export function VoiceStatusSegment({ owner, busy, compact = false, elsewhere = null, restarting = false, onRestart, onShowCall }: { owner: VoiceCallOwner; busy: boolean; compact?: boolean; elsewhere?: string | null; restarting?: boolean; onRestart: (sessionKey: string) => void; onShowCall: (sessionKey: string) => void }) {
   const state = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   // A release can reach a handler rendered before the visible thread changed, so it rereads the latest facts.
@@ -28,7 +30,7 @@ export function VoiceStatusSegment({ owner, busy, compact = false, elsewhere = n
   const wide = !compact && width >= WIDE_FOOTER_MIN_WIDTH;
   const latest = useRef({ elsewhere, busy, compact, fontScale });
   useLayoutEffect(() => { latest.current = { elsewhere, busy, compact, fontScale }; });
-  const segment = voiceStatusSegment(state, busy, compact, elsewhere, fontScale);
+  const segment = voiceStatusSegment(state, busy, compact, elsewhere, fontScale, restarting);
   if (!segment) return null;
   const key = `${state.callId}:${segment.action}`;
   // Route details stay open for the whole call; a failure's reveal belongs to that failure.
@@ -45,10 +47,10 @@ export function VoiceStatusSegment({ owner, busy, compact = false, elsewhere = n
     const now = current();
     if (!now) return;
     if (segment.action === 'show') { if (now.sessionKey) onShowCall(now.sessionKey); return; }
+    if (segment.action === 'restart') { if (now.sessionKey) onRestart(now.sessionKey); return; }
     if (segment.action === 'details') { setExpandedKey(expanded ? null : expansion); return; }
     if (segment.confirm && !expanded) { setExpandedKey(expansion); return; }
     if (segment.action === 'settings') void Linking.openSettings();
-    else if (segment.action === 'reconnect') onReconnect();
     owner.dismiss();
   };
   const elsewhereShown = segment.elsewhere === true;
@@ -78,7 +80,7 @@ export function VoiceStatusSegment({ owner, busy, compact = false, elsewhere = n
 
 /** Window width from which the regular footer gives the segment its wide budget. */
 export const WIDE_FOOTER_MIN_WIDTH = 900;
-const BUDGET = 230, COMPACT_BUDGET = 116, WIDE_BUDGET = 400;
+const WIDE_BUDGET = 400;
 
 const styles = StyleSheet.create({
   control: { flexShrink: 0, flexDirection: 'row', alignItems: 'center' },

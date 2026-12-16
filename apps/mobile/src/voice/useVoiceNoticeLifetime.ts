@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { AccessibilityInfo } from 'react-native';
 import type { VoiceCallOwner } from './voiceCallOwner';
 
-/** An ended call's notice clears itself after this long; a failure stays until tapped or replaced. */
+/** An ended call's notice clears itself after this long; a failure or an offer to restart stays until tapped or replaced. */
 export const VOICE_ENDED_NOTICE_MS = 8000;
 /** A live call's passing notice (audio behind, caught up, reply cut short) clears itself after this long, so it never holds the footer. */
 export const VOICE_CALL_NOTICE_MS = 6000;
@@ -24,7 +24,7 @@ export function useVoiceNoticeLifetime(owner: VoiceCallOwner | null) {
     let readyCall: number | null = null;
     const watch = () => {
       const state = owner.getSnapshot();
-      if (state.phase !== 'ended') { clearTimeout(timer); endedCall = null; }
+      if (state.phase !== 'ended' || state.restartOffered) { clearTimeout(timer); endedCall = null; }
       else if (endedCall !== state.callId) {
         clearTimeout(timer);
         const call = state.callId;

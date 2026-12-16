@@ -21,15 +21,24 @@ export type VoiceCallState = Readonly<{
   /** What happens to spoken requests, from the Gateway's enforced route. */
   workLine: string;
   delegates: boolean;
-  /** An earlier relay transition stayed unresolved; only retiring the connection clears it. */
+  /** An earlier relay transition stayed unresolved, or the Gateway had no room; retiring the connection clears it. */
   reconnectSuggested: boolean;
+  /** The call dropped and gave up, could not start behind one that did, or ended for silence: the bar offers to restart it in `sessionKey`. */
+  restartOffered: boolean;
 }>;
 
-export const PREVIOUS_CALL_CLOSING = "The previous Live Voice call hasn't finished closing on the Gateway. Reconnect to OpenClaw to clear it (text chat reconnects too), or try again later.";
-export const GATEWAY_CLOSED_DRAINING = "OpenClaw ended the previous Live Voice call and can't confirm it has finished closing. Reconnect to OpenClaw to start another (text chat reconnects too).";
+// Causes only: the footer adds what a tap does and the thread it starts in (`voiceStatusSegment`).
+export const PREVIOUS_CALL_CLOSING = "The last Live Voice call hasn't finished closing on the Gateway.";
+export const GATEWAY_FULL = "OpenClaw hasn't finished closing earlier Live Voice calls, so it has no room for a new one yet.";
+/** Replaces either of the above once the unfinished call has settled, so restarting needs no reconnect. */
+export const PREVIOUS_CALL_CLOSED = 'The last Live Voice call has finished closing.';
+/** The route read got no answer, which says nothing about the thread or the plugin. */
+export const ROUTE_UNANSWERED = 'OpenClaw is slow to answer. Try Live Voice again.';
+/** OpenClaw answered the route read with a refusal, so trying again changes nothing. */
+export const ROUTE_DENIED = "OpenClaw refused the voice check for this thread. This device may lack access, or the Gateway's Vimicate plugin may be missing or out of date.";
 export const ACTIVE_VOICE_PHASES: readonly VoicePhase[] = ['requesting-permission', 'connecting', 'listening', 'thinking', 'replying', 'held', 'rejoining'];
 export const INITIAL_VOICE_CALL: VoiceCallState = { phase: 'idle', sessionKey: null, callId: 0, threadLabel: '', message: '', endReason: null, permissionDenied: false,
-  user: emptyCaption, assistant: emptyCaption, notice: '', audioRoute: '', workLine: '', delegates: false, reconnectSuggested: false };
+  user: emptyCaption, assistant: emptyCaption, notice: '', audioRoute: '', workLine: '', delegates: false, reconnectSuggested: false, restartOffered: false };
 
 export const isActiveVoicePhase = (phase: VoicePhase) => ACTIVE_VOICE_PHASES.includes(phase);
 export const errorText = (error: unknown, fallback: string) => error instanceof Error && error.message.trim() ? error.message.slice(0, 300) : fallback;

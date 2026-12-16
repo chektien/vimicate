@@ -4,7 +4,10 @@ import type { ConsultRunSignal, TalkTransport } from './talkTransport';
 import { appendCaption, emptyCaption, type VoiceCaption } from './voiceCaption';
 import { beginVoiceUplinkCall } from '../diagnostics/voiceUplinkLedger';
 import { APPEND_LIVENESS_MS, VoiceInputBudget } from './voiceInputBudget';
+import { VoiceAppPulse } from './voiceAppPulse';
+import { recordVoiceDrop, recordVoiceGaveUp } from '../diagnostics/voiceDropRecord';
 import { VoiceOutputTurns } from './voiceOutputTurns';
+import { SpokenWords } from './voiceSpokenWords';
 import { VoiceReplyPhase, type ReplyPhase } from './voiceReplyPhase';
 import { VoiceReadyCueGate } from './voiceReadyCueGate';
 import type { VoiceEndCueResult } from '../diagnostics/voiceUplinkLedger';
@@ -38,6 +41,8 @@ export interface VoiceRelayHost {
   ready(): void;
   /** The relay is starting the engine for its epoch: from now that epoch owns the engine. */
   starting(epoch: number): void;
+  /** Someone spoke: words from the user, or reply audio that is heard. Never a chime, a level or a sound tag. */
+  heard(): void;
 }
 
 /**
@@ -70,6 +75,7 @@ export class VoiceRelaySession {
   /** Reply audio plays only once the engine has started; earlier chunks would be dropped natively with no completion. */
   private engineStarted = false;
   private readonly phase: VoiceReplyPhase;
+  private readonly words = new SpokenWords();
   private preRelay: unknown[] = [];
   private readyTimer: unknown;
   private cleanup: (() => void)[] = [];
@@ -85,6 +91,8 @@ export class VoiceRelaySession {
   private playbackResets = 0;
   /** This call's entry in `:diagnostics voice`. */
   private readonly uplink = beginVoiceUplinkCall();
+  /** Whether the app itself kept running, from ready to retirement. */
+  private readonly pulse: VoiceAppPulse;
 
   /** `epoch` tags this call's playback across the bridge; completions from other calls are ignored. */
   /** `readyCue` is a PCM16 chunk played once per readiness, once captured speech is confirmed getting through, so the user hears the call is live. */
@@ -102,15 +110,17 @@ export class VoiceRelaySession {
       enqueuePlayback: (audioBase64: string, generation: number, sequence: number) => audio.enqueuePlayback(audioBase64, epoch, generation, sequence),
       flushPlayback: (generation: number) => audio.flushPlayback(epoch, generation),
     };
-    this.output = new VoiceOutputTurns(sink, markName => this.acknowledgeMark(markName), audible => { this.phase.setAudible(audible); if (!audible) this.cue.quiet(); }, {
+    this.output = new VoiceOutputTurns(sink, markName => this.acknowledgeMark(markName), audible => { this.phase.setAudible(audible); if (!audible) { this.cue.quiet(); this.host.heard(); } }, {
       overflowed: () => { this.uplink.call.replyOverflow(); this.host.publish({ notice: 'Reply audio overflowed, so that reply was cut short.' }); },
       recovered: () => this.uplink.call.replyRecovered(),
       skippedSilence: ms => this.uplink.call.silenceSkipped(ms),
       cuePlayed: () => this.cue.played(),
       cueRetired: () => this.cue.retired(),
     }, () => timers.now?.() ?? globalThis.performance?.now?.() ?? Date.now());
+    this.pulse = new VoiceAppPulse(timers, ms => this.uplink.call.appStalled(ms));
     this.input = new VoiceInputBudget({
       uplink: this.uplink,
+      stall: { stalled: () => this.pulse.stalled(), timers },
       append: (audioBase64, timestamp) => this.transport.request('talk.session.appendAudio', { sessionId: this.relaySessionId, audioBase64, timestamp }, APPEND_LIVENESS_MS),
       notice: notice => this.host.publish({ notice: notice === 'behind' ? 'Audio fell behind. Repeat the last part.' : 'Audio caught up. Repeat the last part if it was cut off.' }),
       failed: () => this.host.fail('append-failed', 'The voice connection stopped responding, so the call ended.'),
@@ -146,8 +156,10 @@ export class VoiceRelaySession {
     if (this.retired) return;
     this.retired = true;
     this.uplink.call.recordOutcome(outcome, phase);
+    this.pulse.stop();
     this.timers.clearTimeout(this.playbackCheck); this.playbackCheck = undefined;
     try {
+      recordVoiceDrop(this.uplink.call.counts);
       this.timers.clearTimeout(this.readyTimer);
       this.cue.cancel();
       this.input.retire();
@@ -188,7 +200,12 @@ export class VoiceRelaySession {
   }
 
   /** The call ran out of rejoin attempts after this relay; diagnostics only. */
-  rejoinGaveUp() { this.uplink.call.rejoinGaveUp(); }
+  rejoinGaveUp() { this.uplink.call.rejoinGaveUp(); recordVoiceGaveUp(); }
+
+  /** The call ended for silence with this relay already gone; diagnostics only. */
+  endedIdle() { this.uplink.call.endedIdle(); }
+
+  get awaitingReply() { return this.phase.awaitingReply; }
 
   recordEndCue(result: VoiceEndCueResult) { this.uplink.call.endCue(result); }
 
@@ -225,6 +242,7 @@ export class VoiceRelaySession {
     if (this.ready) return;
     this.ready = true;
     this.timers.clearTimeout(this.readyTimer);
+    this.pulse.start();
     this.cleanup.push(this.transport.subscribeConsultRuns(this.sessionKey, signal => this.consultRun(signal)));
     // Frames can arrive before the start answers; their acknowledgment counts, but the cue waits for the engine. A held call hears it when it resumes instead.
     if (!this.held) this.cue.begin(this.input.issued);
@@ -279,7 +297,7 @@ export class VoiceRelaySession {
     const heard = this.output.audibleSequence;
     this.output.audio(turnId, audioBase64);
     this.watchPlayback();
-    if (this.output.audibleSequence !== heard) this.phase.audibleQueued();
+    if (this.output.audibleSequence !== heard) { this.phase.audibleQueued(); this.host.heard(); }
   }
 
   /** Checks queued audio once a second while any is queued; the check stops itself when the queue drains. */
@@ -316,6 +334,7 @@ export class VoiceRelaySession {
     const current = this.host.captions();
     const caption = appendCaption(current[role], text, final);
     if (role === 'assistant') { this.host.publish({ assistant: caption }); return; }
+    if (this.words.heard(text, final)) this.host.heard();
     // A new utterance retires the previous reply's caption.
     const newUtterance = current.user.final || !current.user.text;
     this.host.publish({ user: caption, ...(newUtterance && !final ? { assistant: emptyCaption } : {}) });

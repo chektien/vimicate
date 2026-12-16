@@ -2,8 +2,8 @@ import type { VoiceAudio } from '../../modules/vimicate-voice';
 import type { TalkTransport } from './talkTransport';
 import type { VoiceRelayTransitions } from './voiceRelayTransitions';
 import { CLOSE_TIMEOUT_MS, VoiceRelayControl } from './voiceRelayControl';
-import { INITIAL_VOICE_CALL as INITIAL, isActiveVoicePhase, type VoiceCallState } from './voiceCallState';
-import { voiceEndMessage, type VoiceCallOutcome, type VoiceEndReason, type VoiceFailureCategory, type VoiceLossCause, type VoicePhase } from './voiceCallMessages';
+import { INITIAL_VOICE_CALL as INITIAL, isActiveVoicePhase, PREVIOUS_CALL_CLOSED, type VoiceCallState } from './voiceCallState';
+import { endOffersRestart, voiceEndMessage, type VoiceCallOutcome, type VoiceEndReason, type VoiceFailureCategory, type VoiceLossCause, type VoicePhase } from './voiceCallMessages';
 import { failureRejoins, lossOf, lossOutcome, VOICE_CONTINUITY, VoiceCallLine, type VoiceContinuity, type VoiceLineHost } from './voiceCallLine';
 import { VoiceRelaySession, type RelayPhasePatch, type VoiceTimers } from './voiceRelaySession';
 import { VoiceCallStore } from './voiceCallStore';
@@ -11,7 +11,7 @@ import { admitVoiceRelay, type VoiceAdmissionHost, type VoiceCallRelay } from '.
 import { voiceAudioEngine, type VoiceAudioEngine } from './voiceAudioEngine';
 
 export type { VoiceCallState, VoiceContinuity, VoiceEndReason, VoicePhase, VoiceTimers };
-export { GATEWAY_CLOSED_DRAINING, isActiveVoicePhase, PREVIOUS_CALL_CLOSING } from './voiceCallState';
+export { GATEWAY_FULL, isActiveVoicePhase, PREVIOUS_CALL_CLOSED, PREVIOUS_CALL_CLOSING } from './voiceCallState';
 export { VOICE_CONTINUITY } from './voiceCallLine';
 export { READY_TIMEOUT_MS } from './voiceRelaySession';
 export { ADMISSION_WAIT_MS, CLOSE_TIMEOUT_MS, CREATE_TIMEOUT_MS, LATE_CREATE_WINDOW_MS } from './voiceRelayControl';
@@ -35,7 +35,7 @@ export type VoiceCues = { ready?: string; end?: string };
  * the relay but keeps the engine and socket, and the call rejoins the same
  * thread through the same admission rules on a bounded schedule. Other audio
  * holds the call until the system says it ended. Hang-up, switch, removed
- * thread, refused route or permission, an expired hold and a spent budget stay final.
+ * thread, refused route or permission, an expired hold, a spent budget and the idle limit stay final.
  */
 export class VoiceCallOwner {
   /** What the UI reads (`VoiceCallStore`). */
@@ -111,9 +111,9 @@ export class VoiceCallOwner {
   }
 
   /**
-   * Rechecks the guard right before the shell reconnects: true only while an
-   * earlier relay transition is still unresolved. When it has settled since,
-   * the suggestion is retracted and nothing is reconnected.
+   * Rechecks the guard right before the shell restarts a call: true only while an
+   * earlier relay transition is still unresolved, or the Gateway last had no room,
+   * so the restart must reconnect first. When it has settled since, the call can start without a reconnect.
    */
   reconnectStillNeeded() {
     this.retractReconnectIfSettled();
@@ -138,8 +138,8 @@ export class VoiceCallOwner {
     this.engine.finish();
     const current = this.line;
     if (current && !current.ended && isActiveVoicePhase(this.state.phase)) {
-      // Same thread: the live call carries on (`start` gave it this intent).
-      if (current.sessionKey === sessionKey) { if (this.call) this.call.intent = intent; return; }
+      // Same thread: the live call carries on (`start` gave it this intent), and asking for it shows the user is there.
+      if (current.sessionKey === sessionKey) { if (this.call) this.call.intent = intent; current.idle.active(); return; }
       await this.closeCurrent('switched');
       if (intent !== this.intent) return;
     }
@@ -169,14 +169,19 @@ export class VoiceCallOwner {
     const call = this.call;
     if (!isActiveVoicePhase(this.state.phase)) return;
     // Between relays there is nothing to close: the call ends here.
-    if (!call || call.session.retired) { if (this.line && !this.line.ended) this.endLine(this.line, { phase: 'ended', message: voiceEndMessage(reason), endReason: reason }, { kind: reason }, cue); return; }
+    if (!call || call.session.retired) {
+      if (!this.line || this.line.ended) return;
+      if (reason === 'idle') call?.session.endedIdle();
+      this.endLine(this.line, { phase: 'ended', message: voiceEndMessage(reason), endReason: reason, restartOffered: endOffersRestart(reason) }, { kind: reason }, cue);
+      return;
+    }
     // Committed before 'ending' is published, so nothing a subscriber sets off can claim the call first.
     this.terminate(call, { kind: reason }, false, cue);
     this.publish({ phase: 'ending' });
     const relay = call.session.relaySessionId;
     // Bounded: an unanswered close stays tracked and keeps the next create waiting.
     if (relay && this.authorityHolds(call)) await this.relays.deadline(this.relays.closeRelay(relay), CLOSE_TIMEOUT_MS);
-    if (this.call === call) this.publish({ phase: 'ended', message: voiceEndMessage(reason), endReason: reason, notice: '' });
+    if (this.call === call) this.publish({ phase: 'ended', message: voiceEndMessage(reason), endReason: reason, restartOffered: endOffersRestart(reason), notice: '' });
   }
 
   /** A superseded start retires its own call; the newer intent publishes its own state. */
@@ -199,7 +204,7 @@ export class VoiceCallOwner {
     const relay = call.session.relaySessionId;
     if (relay && this.authorityHolds(call)) void this.relays.closeRelay(relay);
     if (rejoins) { call.line.lastFailure = { category, message }; this.continueCall(call.line); return; }
-    if (shows) this.publish({ phase: 'failed', message, permissionDenied, reconnectSuggested, notice: '' });
+    if (shows) this.publish({ phase: 'failed', message, permissionDenied, reconnectSuggested, restartOffered: reconnectSuggested, notice: '' });
   }
 
   /** Nothing can be closed on a lost connection, and no late answer arrives. A live call rejoins. */
@@ -240,8 +245,6 @@ export class VoiceCallOwner {
       if (this.line !== line || line.ended || line.held || (this.call && (!this.call.session.retired || this.call.intent !== this.intent)) || !isActiveVoicePhase(this.state.phase)) return;
       // No connection yet: the attempt is spent with no relay or row.
       if (!this.transport.connected()) { this.armRejoin(line); return; }
-      // Only a reconnect frees a connection full of draining relays: say so, adding no row.
-      if (this.transitions.blockedUntilRetired()) { line.giveUp(true); return; }
       await this.connectRelay(this.relay(line, this.intent));
     });
     this.starts = run.catch(() => undefined);
@@ -252,7 +255,7 @@ export class VoiceCallOwner {
     if (line.ended) return;
     this.endAudio(line, outcome, this.call?.line === line ? this.call : null, cue);
     line.end();
-    if (this.line === line) this.publish({ permissionDenied: false, reconnectSuggested: false, endReason: null, ...patch, notice: '' });
+    if (this.line === line) this.publish({ permissionDenied: false, reconnectSuggested: false, restartOffered: false, endReason: null, ...patch, notice: '' });
   }
 
   /** The owner's side of a call line's continuity (`VoiceLineHost`). */
@@ -270,7 +273,8 @@ export class VoiceCallOwner {
       publish: patch => this.publish(patch),
       armRejoin: () => this.armRejoin(line()),
       canResume: () => typeof this.audio.resumeAfterInterruption === 'function',
-      admitsCreate: () => this.transitions.admitsCreate(),
+      consultRuns: listener => this.transport.subscribeConsultRuns(line().sessionKey, listener),
+      needsReconnect: () => this.transitions.needsReconnect(),
       stopEngine: () => this.engine.stopFor(line().engineEpoch),
     };
   }
@@ -288,11 +292,10 @@ export class VoiceCallOwner {
       fail: (category: VoiceFailureCategory, message: string) => this.fail(call(), category, message),
       ready: () => { const current = call(); if (!this.owns(current)) return; current.line.ready(); current.line.releaseConnection(); },
       starting: (epoch: number) => { call().line.engineEpoch = epoch; },
+      heard: () => call().line.idle.active(),
       closedByGateway: (wasReady: boolean) => {
         const current = call();
         if (current.session.retired) return;
-        // The relay drains with no completion signal: the guard holds it unresolved until the connection retires.
-        if (current.session.relaySessionId) this.transitions.recordGatewayClose(current.session.relaySessionId);
         // What ended the call follows from the event alone; whether the bar shows it follows from ownership.
         const shows = this.owns(current);
         this.lose(current, 'gateway-closed', () => {
@@ -305,8 +308,8 @@ export class VoiceCallOwner {
   }
 
   private retractReconnectIfSettled() {
-    if (!this.state.reconnectSuggested || !this.transitions.admitsCreate()) return;
-    this.publish({ reconnectSuggested: false, message: 'The previous Live Voice call is out of the way. Try again.' });
+    if (!this.state.reconnectSuggested || this.transitions.needsReconnect()) return;
+    this.publish({ reconnectSuggested: false, message: PREVIOUS_CALL_CLOSED });
   }
 
   /**

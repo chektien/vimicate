@@ -1,7 +1,9 @@
 import type { VoiceAudio, VoiceInterruptionEvent } from '../../modules/vimicate-voice';
 import { voiceEndMessage, type VoiceCallOutcome, type VoiceFailureCategory, type VoiceLossCause } from './voiceCallMessages';
 import type { VoiceRelaySession, VoiceTimers } from './voiceRelaySession';
-import { errorText, GATEWAY_CLOSED_DRAINING, type VoiceCallState } from './voiceCallState';
+import { errorText, type VoiceCallState } from './voiceCallState';
+import type { ConsultRunSignal } from './talkTransport';
+import { VoiceIdleClock } from './voiceIdleClock';
 
 /** How a live call survives transient losses. */
 export type VoiceContinuity = {
@@ -13,6 +15,8 @@ export type VoiceContinuity = {
   holdMs: number;
   /** A rejoined relay that stays ready this long earns a fresh rejoin budget. */
   stableMs: number;
+  /** A call with no speech from either side for this long, and no work running, ends; 0 means never. */
+  idleMs: number;
 };
 
 /**
@@ -25,12 +29,15 @@ export type VoiceContinuity = {
  * relay earns a fresh budget only after 30 s ready (the reconnect ladder's
  * stable-connection window), so a relay that fails as soon as it is ready
  * cannot loop forever. Slow creates can stretch the attempts, so a 75 s window
- * from the loss bounds the whole rejoin (a hold pauses it).
+ * from the loss bounds the whole rejoin (a hold pauses it). Rejoins have no limit of
+ * their own, so 15 quiet minutes end a forgotten call (`VoiceIdleClock`).
  */
-export const VOICE_CONTINUITY: VoiceContinuity = { rejoinDelaysMs: [250, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000], rejoinWindowMs: 75_000, holdMs: 60_000, stableMs: 30_000 };
+export const VOICE_CONTINUITY: VoiceContinuity = { rejoinDelaysMs: [250, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000], rejoinWindowMs: 75_000, holdMs: 60_000, stableMs: 30_000, idleMs: 900_000 };
 
 /** Failures of a rejoin attempt (or of a live relay) that end the call for good rather than spending the budget. */
 const FINAL: ReadonlySet<VoiceFailureCategory> = new Set(['audio-unavailable', 'mic-permission', 'route-refused', 'mic-start', 'engine-stopped', 'playback-stalled']);
+/** Failures of a rejoin attempt that a reconnect clears, so giving up on one offers it. */
+const BLOCKED: ReadonlySet<VoiceFailureCategory> = new Set(['previous-call-closing', 'no-capacity']);
 export const failureRejoins = (category: VoiceFailureCategory) => !FINAL.has(category);
 /** Failures of a ready relay that count as losing it (the relay errored or stopped answering). */
 export const lossOf = (category: VoiceFailureCategory): VoiceLossCause | null => category === 'gateway-error' || category === 'append-failed' ? category : null;
@@ -39,10 +46,10 @@ export const lossOf = (category: VoiceFailureCategory): VoiceLossCause | null =>
 export const lossOutcome = (rejoins: boolean, cause: VoiceLossCause, earlyFailure?: VoiceFailureCategory): VoiceCallOutcome =>
   rejoins ? { kind: 'lost', cause } : earlyFailure ? { kind: 'failed', category: earlyFailure } : { kind: cause === 'disconnected' ? 'disconnected' : 'gateway-closed' };
 
-/** How a call that gave up rejoining ends: a failure offering Reconnect when `blocked` names what blocks admission, else `rejoin-failed`. */
+/** How a call that gave up rejoining ends: a failure needing a reconnect when `blocked` names what blocks admission, else `rejoin-failed`. Both offer a restart. */
 export const giveUpState = (blocked: string | null) => blocked !== null
-  ? { phase: 'failed' as const, message: blocked, reconnectSuggested: true }
-  : { phase: 'ended' as const, message: voiceEndMessage('rejoin-failed'), endReason: 'rejoin-failed' as const };
+  ? { phase: 'failed' as const, message: blocked, reconnectSuggested: true, restartOffered: true }
+  : { phase: 'ended' as const, message: voiceEndMessage('rejoin-failed'), endReason: 'rejoin-failed' as const, restartOffered: true };
 
 /** What a call line's continuity needs from the owner; every answer concerns this line's call only. */
 export type VoiceLineHost = {
@@ -52,7 +59,7 @@ export type VoiceLineHost = {
   /** The owner's latest relay of this line, retired or not, and whether it carries the newest intent. */
   relay(): { session: VoiceRelaySession; owned: boolean; admitting: boolean } | null;
   /** Ends this line's call without advancing the user's intent, so a start queued behind it still runs. */
-  end(reason: 'interrupted'): void;
+  end(reason: 'interrupted' | 'idle'): void;
   closeCurrent(reason: 'rejoin-failed'): void;
   /** Retires the line's current relay as `rejoin-failed`, leaving the call to end through `endLine`. */
   retire(): void;
@@ -64,7 +71,10 @@ export type VoiceLineHost = {
   armRejoin(): void;
   /** The native engine can resume after an interruption, so a live call may hold. */
   canResume(): boolean;
-  admitsCreate(): boolean;
+  /** Consult runs on the line's thread, with lost ends recovered, for the whole call rather than one relay. */
+  consultRuns(listener: (signal: ConsultRunSignal) => void): () => void;
+  /** A new relay needs the connection retired first (`VoiceRelayTransitions.needsReconnect`). */
+  needsReconnect(): boolean;
   /** Stops the engine if this call still owns it (no newer start claimed it), as a resume finishing after the end restarted it. */
   stopEngine(): void;
 };
@@ -72,7 +82,7 @@ export type VoiceLineHost = {
 /**
  * One user call across the relays it rejoins through: its thread, identity
  * and continuity state. It owns the call's timers (rejoin waits, the hold
- * window, the stability window), the connection hold that keeps the socket
+ * window, the stability window, the idle limit), the connection hold that keeps the socket
  * while no relay listens, and the interruption watch on the audio engine. Ending the line drops all of them.
  */
 export class VoiceCallLine {
@@ -103,9 +113,12 @@ export class VoiceCallLine {
   private stableTimer: unknown;
   private connectionHold: (() => void) | null = null;
   private readonly stopWatch: () => void;
+  readonly idle: VoiceIdleClock;
+  private stopWork: (() => void) | null = null;
 
   constructor(readonly callId: number, readonly sessionKey: string, readonly threadLabel: string, readonly expectedSessionId: string | undefined,
     private readonly policy: VoiceContinuity, private readonly timers: VoiceTimers, private readonly audio: VoiceAudio, private readonly host: VoiceLineHost) {
+    this.idle = new VoiceIdleClock(policy.idleMs, timers, () => host.relay()?.session.awaitingReply === true, () => host.end('idle'));
     // Interruptions alone where the bridge offers it, so the call does not carry a second frame stream.
     const heard = (event: VoiceInterruptionEvent) => { if (!this.ended) this.onInterruption(event); };
     this.stopWatch = audio.subscribeInterruptions?.(heard) ?? audio.subscribe(event => { if (event.type === 'interruption') heard(event); });
@@ -179,20 +192,20 @@ export class VoiceCallLine {
     this.host.armRejoin();
   }
 
-  /** Out of attempts or time: an attempt in flight is closed. `drained` names a connection full of draining relays. */
-  giveUp(drained = false) {
+  /** Out of attempts or time: an attempt in flight is closed. */
+  giveUp() {
     if (this.ended || !this.host.current()) return;
     const last = this.host.relay();
     last?.session.rejoinGaveUp();
     const inFlight = last && !last.session.retired ? last : null;
-    // The unfinished close blocks only an attempt really waiting for admission (or no attempt at all), not a sent create.
-    const blocked = this.lastFailure?.category === 'previous-call-closing' && (!inFlight || inFlight.admitting) && !this.host.admitsCreate() ? this.lastFailure.message : null;
+    // An unfinished close, or a Gateway with no room, blocks only an attempt really waiting for admission (or no attempt at all), not a sent create.
+    const blocked = this.lastFailure && BLOCKED.has(this.lastFailure.category) && (!inFlight || inFlight.admitting) && this.host.needsReconnect() ? this.lastFailure.message : null;
     if (inFlight) {
       // An attempt past admission is closed; one waiting for it keeps the blocked close's Reconnect offer.
       if (blocked === null) { this.host.closeCurrent('rejoin-failed'); return; }
       this.host.retire();
     }
-    this.host.endLine(giveUpState(drained ? GATEWAY_CLOSED_DRAINING : blocked));
+    this.host.endLine(giveUpState(blocked));
   }
 
   /** Starts the rejoin window, or carries on what a hold left of it, unless it is running (or the call is held); running out gives up. */
@@ -224,6 +237,7 @@ export class VoiceCallLine {
   /** A relay became ready: the call is live, and staying ready for the stability window refills the budget. */
   ready() {
     this.live = true;
+    this.stopWork ??= this.host.consultRuns(signal => { if (signal.sessionKey === this.sessionKey) this.idle.consult(signal); });
     this.lastFailure = null;
     this.stopWindow(true);
     this.timers.clearTimeout(this.stableTimer);
@@ -284,7 +298,7 @@ export class VoiceCallLine {
     return 'resumed';
   }
 
-  /** Terminal and idempotent: every timer, the connection hold and the interruption watch go. */
+  /** Terminal and idempotent: every timer, the connection hold and both watches go. */
   end() {
     if (this.ended) return;
     this.ended = true;
@@ -294,6 +308,8 @@ export class VoiceCallLine {
     this.heldOn = null;
     for (const timer of [this.tick, this.holdTimer, this.stableTimer, this.windowTimer]) this.timers.clearTimeout(timer);
     this.tick = this.holdTimer = this.stableTimer = this.windowTimer = undefined;
+    this.idle.stop();
+    this.stopWork?.();
     this.releaseConnection();
     this.stopWatch();
   }

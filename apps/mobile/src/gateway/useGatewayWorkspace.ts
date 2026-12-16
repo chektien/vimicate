@@ -161,7 +161,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
     try { await task; }
     finally { if (connectionTask.current === task) connectionTask.current = null; }
   }, [client, loadCommands, loadPendingApprovals, loadSessions, recoverActiveRuns, recoverPendingFinalAnswers]);
-  // Probe and hydrate on resume. Refs stabilize this subscription.
+  // Probe and hydrate on resume. Refs keep this stable.
   const hydrateQuestions = useRef(questions.hydrate); hydrateQuestions.current = questions.hydrate;
   const discoverQuestions = useRef(asyncQuestions.discover); discoverQuestions.current = asyncQuestions.discover;
   const resumeKeptConnection = useCallback(async () => {
@@ -277,5 +277,5 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
   const fileReads = useGatewayProjectFileReads(client);
   const refresh = useCallback(() => Promise.all([loadSessions(true, '', true), providerUsage.refresh()]).then(() => { discoverQuestions.current(); }), [loadSessions, providerUsage]);
   const resolveProjectImage = useGatewayProjectImage(client, projectsRef);
-  return { latestHistoryRecovery, resolveProjectImage, historyLoading, queuedPrompts, asyncQuestions, questions: questions.ui, questionNotice: questions.notice, ...fileLocations, hasNewerHistory, resolveArtifact: client.resolveArtifact, ...fileReads, profile, status, detail, projects: displayedProjects, projectsReady, selectedKey, voiceClient: client, latestMessages, messages: questions.messages, messageSessionKey, commands, modelChoices, sending, loadingOlder, canLoadOlder, historyProblem, providerUsage: providerUsage.state, refreshProviderUsage: providerUsage.refresh, hostHealth, pair, connect, forget, selectProject, toggleStar, submit, abort, decideApproval, recoverMessage, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refresh };
+  return { latestHistoryRecovery, resolveProjectImage, historyLoading, queuedPrompts, asyncQuestions, questions: questions.ui, questionNotice: questions.notice, ...fileLocations, hasNewerHistory, resolveArtifact: client.resolveArtifact, ...fileReads, profile, status, detail, projects: displayedProjects, projectsReady, selectedKey, voiceClient: client, latestMessages, messages: questions.messages, messageSessionKey, commands, modelChoices, sending, loadingOlder, canLoadOlder, historyProblem, providerUsage: providerUsage.state, refreshProviderUsage: providerUsage.refresh, hostHealth, pair, connect, reconnect, forget, selectProject, toggleStar, submit, abort, decideApproval, recoverMessage, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refresh };
 }

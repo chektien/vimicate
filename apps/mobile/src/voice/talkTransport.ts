@@ -71,6 +71,13 @@ export function talkOutcomeUnknown(error: unknown) {
 }
 
 /**
+ * The Gateway's explicit refusal of a create for want of room: the connection (two relays) or the whole Gateway holds
+ * all it may, draining relays included. OpenClaw 2026.12.11 checks this before it opens any provider session
+ * (`assertTalkRelaySessionCapacity`), so a refused create left nothing to close and may be sent again.
+ */
+export const talkCapacityRefused = (error: unknown) => error instanceof Error && (error as Error & { gatewayDetailCode?: unknown }).gatewayDetailCode === 'TALK_SESSION_CAPACITY';
+
+/**
  * The Gateway's explicit answer that a relay is no longer in its lookup: it is
  * closing or closed (OpenClaw 2026.11.11 removes it from lookup at the start of
  * its close), so it can stream no more audio, though it may still hold capacity

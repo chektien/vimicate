@@ -26,13 +26,14 @@ import { VoiceStatusSegment } from './VoiceStatusSegment';
 import { VOICE_CALL_NOTICE_MS, VOICE_ENDED_NOTICE_MS } from './useVoiceNoticeLifetime';
 import { elsewhereCompactFits, footerTextWidth, VOICE_BUSY_NOTE, voiceStatusSegment } from './voiceSegmentPresentation';
 import { voiceEndCue, voiceEndMessage } from './voiceCallMessages';
+import { GATEWAY_FULL, PREVIOUS_CALL_CLOSED } from './voiceCallState';
 import { useAppShellVoice } from './useAppShellVoice';
 import type { VoiceCallOwner, VoiceCallState } from './voiceCallOwner';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
 
 const A = 'agent:main:thread-a', B = 'agent:main:thread-b';
 const route = 'Work runs on claude-opus-5-5 · anthropic (claude-cli).';
-const live = { phase: 'listening', threadLabel: 'P › A', message: '', notice: '', workLine: route, delegates: true, reconnectSuggested: false, permissionDenied: false } as const;
+const live = { phase: 'listening', threadLabel: 'P › A', message: '', notice: '', workLine: route, delegates: true, reconnectSuggested: false, restartOffered: false, permissionDenied: false } as const;
 
 describe('voiceStatusSegment', () => {
   it('names the thread and status while a call is on, with route details to expand', () => {
@@ -63,21 +64,65 @@ describe('voiceStatusSegment', () => {
     const thread = 'marketing-site › launch website copy';
     expect(voiceStatusSegment({ ...live, threadLabel: thread, phase: 'failed', message: long, permissionDenied: true }))
       .toMatchObject({ thread, status: 'tap for Settings', confirm: 'tap again for Settings', message: long, action: 'settings', label: `Live Voice in ${thread}. ${long}` });
-    expect(voiceStatusSegment({ ...live, phase: 'failed', message: 'Stuck.', reconnectSuggested: true })).toMatchObject({ status: 'tap to reconnect', action: 'reconnect' });
     expect(voiceStatusSegment({ ...live, phase: 'failed', message: 'Connect first.' })).toMatchObject({ status: 'tap to dismiss', action: 'dismiss' });
     expect(voiceStatusSegment({ ...live, phase: 'ended', message: 'Live Voice ended.' })).toMatchObject({ thread: 'P › A', status: 'ended', message: 'Live Voice ended.', tone: 'muted', action: 'dismiss' });
+  });
+
+  it('offers one tap to restart, saying first and in the visible status when text chat reconnects too', () => {
+    const blocked = voiceStatusSegment({ ...live, phase: 'failed', message: GATEWAY_FULL, reconnectSuggested: true, restartOffered: true })!;
+    expect(blocked).toMatchObject({ thread: 'P › A', status: 'restart voice, reconnect chat', tone: 'warning', action: 'restart',
+      message: `Text chat reconnects too. Tap to start Live Voice in P › A. ${GATEWAY_FULL}` });
+    for (const state of [{ ...live, phase: 'failed', message: PREVIOUS_CALL_CLOSED, restartOffered: true },
+      { ...live, phase: 'ended', message: voiceEndMessage('rejoin-failed'), endReason: 'rejoin-failed', restartOffered: true }] as const) {
+      expect(voiceStatusSegment(state)).toMatchObject({ status: 'tap to restart voice', action: 'restart', message: `${state.message} Tap to start Live Voice in P › A.` });
+      expect(voiceStatusSegment(state, false, true)).toMatchObject({ compactStatus: 'restart voice' });
+    }
+    expect(blocked).not.toHaveProperty('confirm');
+    expect(`${blocked.status} ${blocked.message} ${blocked.hint}`).not.toMatch(/:reconnect|tap again|same thread/u);
+    expect(voiceEndMessage('rejoin-failed')).toMatch(/could not rejoin, so the call ended/u);
+    expect(voiceEndMessage('rejoin-failed')).not.toMatch(/minute/u);
+  });
+
+  it('says it is reconnecting, and offers no tap, while a restart waits for its connection', () => {
+    const segment = voiceStatusSegment({ ...live, phase: 'failed', message: PREVIOUS_CALL_CLOSED, restartOffered: true }, false, true, null, 1, true)!;
+    expect(segment).toMatchObject({ status: 'reconnecting', compactStatus: 'reconnecting', message: '', label: 'Live Voice in P › A. Reconnecting to OpenClaw.' });
+    expect(`${segment.status} ${segment.hint}`).not.toMatch(/tap|restart voice/u);
+  });
+
+  /** The restart cue each footer shows at a text size, longest that fits its usual width, else the shortest. */
+  it.each([[1, 'restart voice, reconnect chat', 'tap to restart voice', 'restart voice'], [1.4, 'restart voice', 'tap to restart voice', 'restart'], [2, 'restart voice', 'restart voice', 'restart'], [3.1, 'restart voice', 'restart voice', 'restart']] as const)(
+    'shortens the restart cue at %fx text instead of taking over the footer', (fontScale, reconnecting, regular, compact) => {
+      const state = { ...live, phase: 'failed', message: 'Stuck.', restartOffered: true } as const;
+      expect(voiceStatusSegment({ ...state, reconnectSuggested: true }, false, false, null, fontScale)!.status).toBe(reconnecting);
+      expect(voiceStatusSegment(state, false, false, null, fontScale)!.status).toBe(regular);
+      expect(voiceStatusSegment(state, false, true, null, fontScale)).toMatchObject({ compactStatus: compact, minBudget: footerTextWidth(`≋ ${compact}`, fontScale) });
+      // Never wider than the longest ended cue the compact chip already makes room for.
+      expect(voiceStatusSegment(state, false, true, null, fontScale)!.minBudget).toBeLessThanOrEqual(Math.max(116, footerTextWidth('≋ dropped', fontScale)));
+    });
+
+  it('a call ended for silence says so and offers the restart in its own thread', () => {
+    const message = 'Live Voice ended after 15 minutes with no speech.';
+    expect(voiceEndMessage('idle')).toBe(message);
+    expect(voiceStatusSegment({ ...live, phase: 'ended', message, endReason: 'idle', restartOffered: true }))
+      .toMatchObject({ status: 'tap to restart voice', message: `${message} Tap to start Live Voice in P › A.`, action: 'restart' });
+  });
+
+  it('a call the user hung up just reads as ended, with nothing to restart', () => {
+    expect(voiceStatusSegment({ ...live, phase: 'ended', message: voiceEndMessage('user'), endReason: 'user' }))
+      .toMatchObject({ status: 'ended · hung up', tone: 'muted', action: 'dismiss' });
   });
 
   it('shows why a call ended on the chip itself, with a short cue the compact footer keeps', () => {
     const lost = voiceEndMessage('disconnected');
     expect(voiceStatusSegment({ ...live, phase: 'ended', message: lost, endReason: 'disconnected' }))
       .toMatchObject({ status: 'ended · dropped', compactStatus: 'dropped', message: lost, details: lost, label: `Live Voice in P › A. ${lost}`, action: 'dismiss' });
-    for (const reason of ['user', 'switched', 'disconnected', 'thread-removed', 'interrupted', 'gateway-closed', 'rejoin-failed'] as const) {
+    for (const reason of ['user', 'switched', 'disconnected', 'thread-removed', 'interrupted', 'gateway-closed', 'rejoin-failed', 'idle'] as const) {
       const cue = voiceEndCue(reason);
       expect(cue.length, reason).toBeLessThanOrEqual(7);
       // Up to Larger Text (1.4x) the cue fits the compact chip's usual 116 pt, glyph and slack included.
       expect(footerTextWidth(`≋ ${cue}`, 1.4), reason).toBeLessThanOrEqual(116);
-      expect(voiceStatusSegment({ ...live, phase: 'ended', message: voiceEndMessage(reason), endReason: reason }, false, true)?.compactStatus).toBe(cue);
+      const restartOffered = reason === 'rejoin-failed' || reason === 'idle';
+      expect(voiceStatusSegment({ ...live, phase: 'ended', message: voiceEndMessage(reason), endReason: reason, restartOffered }, false, true)?.compactStatus).toBe(restartOffered ? 'restart voice' : cue);
     }
   });
 });
@@ -128,9 +173,9 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 const button = () => container.querySelector('button');
 
 describe('VoiceStatusSegment', () => {
-  const renderWith = (owner: ReturnType<typeof fakeOwner>, reconnect = vi.fn()) => act(async () => root.render(<VoiceStatusSegment owner={owner as unknown as VoiceCallOwner} busy={false} onReconnect={reconnect} onShowCall={vi.fn()} />));
+  const renderWith = (owner: ReturnType<typeof fakeOwner>, restart = vi.fn()) => act(async () => root.render(<VoiceStatusSegment owner={owner as unknown as VoiceCallOwner} busy={false} onRestart={restart} onShowCall={vi.fn()} />));
   const renderElsewhere = (owner: ReturnType<typeof fakeOwner>, elsewhere: string | null, show: (key: string) => void, compact = false) =>
-    act(async () => root.render(<VoiceStatusSegment owner={owner as unknown as VoiceCallOwner} busy={false} compact={compact} elsewhere={elsewhere} onReconnect={vi.fn()} onShowCall={show} />));
+    act(async () => root.render(<VoiceStatusSegment owner={owner as unknown as VoiceCallOwner} busy={false} compact={compact} elsewhere={elsewhere} onRestart={vi.fn()} onShowCall={show} />));
 
   it('keeps one pressable across phase changes of the same call, so a touch survives a reply starting', async () => {
     const owner = fakeOwner();
@@ -191,9 +236,12 @@ describe('VoiceStatusSegment', () => {
   it('keeps an ended call\'s cause whole at large text, widening the collapsed chip only when it must', async () => {
     for (const fontScale of [1, 1.4, 2, 3.1]) {
       native.fontScale = fontScale;
-      for (const reason of ['user', 'switched', 'disconnected', 'thread-removed', 'interrupted', 'gateway-closed', 'rejoin-failed'] as const) {
-        const cue = voiceEndCue(reason);
-        const owner = fakeOwner({ phase: 'ended', message: voiceEndMessage(reason), endReason: reason });
+      for (const reason of ['user', 'switched', 'disconnected', 'thread-removed', 'interrupted', 'gateway-closed', 'rejoin-failed', 'idle'] as const) {
+        // A lost call shows its restart cue there instead, shortened the same way at large text.
+        const restartOffered = reason === 'rejoin-failed' || reason === 'idle';
+        const cue = restartOffered ? fontScale === 1 ? 'restart voice' : 'restart' : voiceEndCue(reason);
+        const ended = restartOffered ? fontScale < 2 ? 'tap to restart voice' : 'restart voice' : `ended · ${cue}`;
+        const owner = fakeOwner({ phase: 'ended', message: voiceEndMessage(reason), endReason: reason, restartOffered });
         await renderElsewhere(owner, null, vi.fn(), true);
         const compactWidth = Number(button()!.dataset.maxWidth);
         expect(button()!.textContent, `${reason} ${fontScale}x`).toContain(`≋ ${cue}`);
@@ -202,8 +250,8 @@ describe('VoiceStatusSegment', () => {
         expect(compactWidth, `${reason} ${fontScale}x`).toBe(Math.max(116, footerTextWidth(`≋ ${cue}`, fontScale)));
         await renderElsewhere(owner, null, vi.fn());
         const regularWidth = Number(button()!.dataset.maxWidth);
-        expect(regularWidth, `${reason} ${fontScale}x`).toBeGreaterThanOrEqual(`≋ … · ended · ${cue}`.length * 6.02 * fontScale);
-        expect(regularWidth, `${reason} ${fontScale}x`).toBe(Math.max(230, footerTextWidth(`≋ … · ended · ${cue}`, fontScale)));
+        expect(regularWidth, `${reason} ${fontScale}x`).toBeGreaterThanOrEqual(`≋ … · ${ended}`.length * 6.02 * fontScale);
+        expect(regularWidth, `${reason} ${fontScale}x`).toBe(Math.max(230, footerTextWidth(`≋ … · ${ended}`, fontScale)));
       }
     }
     // A live call's chip keeps its usual budget at any size.
@@ -266,8 +314,8 @@ describe('VoiceStatusSegment', () => {
 
   it('shows a failure\'s full reason first, then acts and clears on the second tap', async () => {
     const owner = fakeOwner({ phase: 'failed', message: 'Microphone access is off.', permissionDenied: true });
-    const reconnect = vi.fn();
-    await renderWith(owner, reconnect);
+    const restart = vi.fn();
+    await renderWith(owner, restart);
     expect(button()!.textContent).toBe('≋ P › A · tap for Settings · Microphone access is off.');
     await act(async () => button()!.click());
     expect(native.openSettings).not.toHaveBeenCalled();
@@ -276,44 +324,46 @@ describe('VoiceStatusSegment', () => {
     expect(native.openSettings).toHaveBeenCalledTimes(1);
     expect(owner.dismiss).toHaveBeenCalledTimes(1);
     expect(button()).toBeNull();
-    await act(async () => owner.set({ phase: 'failed', message: 'Stuck.', permissionDenied: false, reconnectSuggested: true }));
+    await act(async () => owner.set({ phase: 'failed', message: 'Stuck.', permissionDenied: false, reconnectSuggested: true, restartOffered: true }));
+    // Restarting says what it does, so one tap does it, for the call's own thread.
     await act(async () => button()!.click());
-    await act(async () => button()!.click());
-    expect(reconnect).toHaveBeenCalledTimes(1);
-    expect(owner.dismiss).toHaveBeenCalledTimes(2);
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(restart).toHaveBeenCalledWith(A);
+    // The notice stays for the new call to replace, so a restart that fails can be tapped again.
+    expect(owner.dismiss).toHaveBeenCalledTimes(1);
+    expect(button()).not.toBeNull();
   });
 
   it('collapses to the glyph and a short status on the compact footer, keeping the thread in the label and the full text when expanded', async () => {
     const owner = fakeOwner();
-    await act(async () => root.render(<VoiceStatusSegment owner={owner as unknown as VoiceCallOwner} busy compact onReconnect={vi.fn()} onShowCall={vi.fn()} />));
+    await act(async () => root.render(<VoiceStatusSegment owner={owner as unknown as VoiceCallOwner} busy compact onRestart={vi.fn()} onShowCall={vi.fn()} />));
     expect(button()!.textContent).toBe('≋ busy');
     expect(button()!.getAttribute('aria-label')).toBe('Live Voice in P › A, listening to you, busy');
     await act(async () => button()!.click());
     expect(button()!.textContent).toBe(`≋ P › A · listening · busy · ${route} ${VOICE_BUSY_NOTE}`);
   });
 
-  it('a stale reconnect handler does nothing once the call has moved on', async () => {
-    const owner = fakeOwner({ phase: 'failed', message: 'Stuck.', reconnectSuggested: true });
-    const reconnect = vi.fn();
-    await renderWith(owner, reconnect);
-    await act(async () => button()!.click()); // reveal
+  it('a stale restart handler does nothing once the call has moved on', async () => {
+    const owner = fakeOwner({ phase: 'failed', message: 'Stuck.', reconnectSuggested: true, restartOffered: true });
+    const restart = vi.fn();
+    await renderWith(owner, restart);
     const stale = native.presses.at(-1)!;
-    owner.advanceUnseen({ callId: 2, phase: 'listening', message: '', reconnectSuggested: false });
+    owner.advanceUnseen({ callId: 2, phase: 'listening', message: '', reconnectSuggested: false, restartOffered: false });
     stale();
-    expect(reconnect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
     expect(owner.dismiss).not.toHaveBeenCalled();
   });
 
-  it('a stale handler neither opens Settings, reconnects nor clears once the call has moved on', async () => {
+  it('a stale handler neither opens Settings, restarts nor clears once the call has moved on', async () => {
     const owner = fakeOwner({ phase: 'failed', message: 'Microphone access is off.', permissionDenied: true });
-    const reconnect = vi.fn();
-    await renderWith(owner, reconnect);
+    const restart = vi.fn();
+    await renderWith(owner, restart);
     await act(async () => button()!.click()); // reveal
     const stale = native.presses.at(-1)!;
-    owner.advanceUnseen({ callId: 2, phase: 'failed', message: 'Stuck.', permissionDenied: false, reconnectSuggested: true });
+    owner.advanceUnseen({ callId: 2, phase: 'failed', message: 'Stuck.', permissionDenied: false, reconnectSuggested: true, restartOffered: true });
     stale();
     expect(native.openSettings).not.toHaveBeenCalled();
-    expect(reconnect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
     expect(owner.dismiss).not.toHaveBeenCalled();
   });
 
@@ -335,12 +385,16 @@ describe('the shell footer segment and notice lifetime', () => {
   const thread = (key: string, name: string) => ({ kind: 'thread', sessionKey: key, sessionId: key, name, projectName: 'P' }) as unknown as WorkspaceProject;
   let voice: ReturnType<typeof useAppShellVoice> | null = null;
   const submit = vi.fn(async () => undefined);
+  const reconnect = vi.fn(async () => undefined);
+  let threads = [thread(A, 'A'), thread(B, 'B')];
+  let connection = 'connected';
+  const client = { status: 'connected' };
   const show = vi.fn();
   const status = vi.fn();
   let shellRenders = 0;
   function Harness({ sending, selected, footer = true }: { sending: boolean; selected: string; footer?: boolean }) {
     shellRenders += 1;
-    voice = useAppShellVoice({ voiceClient: {}, status: 'connected', projects: [thread(A, 'A'), thread(B, 'B')], projectsReady: true, submit, sending } as never, thread(selected, selected === A ? 'A' : 'B'), status, { activate: show, orderedProjects: [thread(A, 'A'), thread(B, 'B')] });
+    voice = useAppShellVoice({ voiceClient: client, status: connection, projects: threads, projectsReady: true, submit, reconnect, sending } as never, thread(selected, selected === A ? 'A' : 'B'), status, { activate: show, orderedProjects: [thread(A, 'A'), thread(B, 'B')] });
     return <>{footer ? voice.segment?.(false) : null}</>;
   }
   const mount = (sending: boolean, selected = A, footer = true) => act(async () => root.render(<Harness sending={sending} selected={selected} footer={footer} />));
@@ -404,18 +458,199 @@ describe('the shell footer segment and notice lifetime', () => {
     expect(owner.dismiss).toHaveBeenCalledTimes(1); // B's own full time
   });
 
-  it('announces a failure once per call even when the footer remounts, and a settled reconnect sends nothing but still clears', async () => {
+  it('announces a failure once per call even when the footer remounts', async () => {
     const owner = fakeOwner(); call.owner = owner;
     await mount(false);
-    await act(async () => owner.set({ phase: 'failed', message: 'Stuck.', reconnectSuggested: true }));
+    await act(async () => owner.set({ phase: 'failed', message: 'Stuck.', reconnectSuggested: true, restartOffered: true }));
     await mount(false, A, false);
     await mount(false, A, true);
     expect(native.announce.mock.calls.filter(([message]) => message === 'Stuck.')).toHaveLength(1);
-    owner.reconnectStillNeeded.mockReturnValue(false);
-    await act(async () => button()!.click());
-    await act(async () => button()!.click());
-    expect(submit).not.toHaveBeenCalled();
-    expect(owner.dismiss).toHaveBeenCalledTimes(1);
+  });
+
+  describe('restarting a dropped call', () => {
+    const dropped = { phase: 'failed', message: 'Stuck.', reconnectSuggested: true, restartOffered: true } as const;
+    const starting = { phase: 'connecting', message: '', endReason: null, reconnectSuggested: false, restartOffered: false, callId: 2 } as const;
+    /** The dropped call's notice, with `selected` visible, and reconnects the test settles, newest last. */
+    const offer = async (selected = A, patch: Partial<VoiceCallState> = dropped) => {
+      status.mockClear(); submit.mockClear(); reconnect.mockReset(); threads = [thread(A, 'A'), thread(B, 'B')]; connection = 'connected'; client.status = 'connected';
+      const settles: { resolve: () => void; reject: (error: Error) => void }[] = [];
+      reconnect.mockImplementation(() => new Promise<undefined>((resolve, reject) => { settles.push({ resolve: () => resolve(undefined), reject }); }));
+      const owner = fakeOwner(); call.owner = owner;
+      // As the real owner does, a start replaces whatever notice is showing.
+      owner.start.mockImplementation(async () => { owner.set(starting); return undefined; });
+      await mount(false, selected);
+      await act(async () => owner.set(patch));
+      return { owner, settle: () => settles.at(-1)! };
+    };
+    const tap = () => act(async () => button()!.click());
+
+    it('reconnects first, says so, then starts in the call\'s own thread while another is visible, replacing the notice', async () => {
+      const { owner, settle } = await offer(B);
+      await tap();
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(status).toHaveBeenLastCalledWith('Reconnecting to OpenClaw, then starting Live Voice in P › A…');
+      expect(button()!.textContent).toBe('≋ P › A · reconnecting');
+      expect(owner.start).not.toHaveBeenCalled();
+      // The reconnect reloads the threads; the start uses the thread as it is now.
+      threads = [{ ...thread(A, 'A'), sessionId: 'next' } as WorkspaceProject, thread(B, 'B')];
+      await mount(false, B);
+      await act(async () => settle().resolve());
+      expect(owner.start).toHaveBeenCalledTimes(1);
+      expect(owner.start).toHaveBeenCalledWith(A, 'P › A', 'next');
+      expect(owner.dismiss).not.toHaveBeenCalled();
+      expect(owner.getSnapshot().restartOffered).toBe(false);
+      expect(status).toHaveBeenLastCalledWith('Starting Live Voice in P › A…');
+      // No command runs, so no `:reconnect` line reaches a transcript.
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('starts at once when the unfinished call has settled, with no reconnect', async () => {
+      const { owner } = await offer();
+      owner.reconnectStillNeeded.mockReturnValue(false);
+      await tap();
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(owner.start).toHaveBeenCalledWith(A, 'P › A', A);
+    });
+
+    it('reconnects first when the connection itself is down', async () => {
+      const { owner, settle } = await offer(A, { phase: 'ended', message: 'Lost.', endReason: 'rejoin-failed', restartOffered: true });
+      owner.reconnectStillNeeded.mockReturnValue(false);
+      client.status = 'disconnected'; connection = 'disconnected';
+      await mount(false);
+      await tap();
+      expect(owner.start).not.toHaveBeenCalled();
+      client.status = 'connected';
+      await act(async () => settle().resolve());
+      expect(owner.start).toHaveBeenCalledWith(A, 'P › A', A);
+    });
+
+    it('keeps the offer when the reconnect fails, ignores taps while it waits, and the same button then works', async () => {
+      const { owner, settle } = await offer();
+      await tap(); await tap(); await tap();
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      await act(async () => settle().reject(new Error('Gateway timed out.')));
+      expect(owner.start).not.toHaveBeenCalled();
+      expect(owner.dismiss).not.toHaveBeenCalled();
+      expect(status).toHaveBeenLastCalledWith('Live Voice did not start because OpenClaw did not reconnect. Gateway timed out.');
+      expect(button()!.textContent).toContain('restart voice, reconnect chat');
+      await tap();
+      expect(reconnect).toHaveBeenCalledTimes(2);
+      await act(async () => settle().resolve());
+      expect(owner.start).toHaveBeenCalledWith(A, 'P › A', A);
+    });
+
+    it('treats a reconnect that gave way without connecting, as when the app left the screen, as failed', async () => {
+      const { owner, settle } = await offer();
+      await tap();
+      client.status = 'disconnected';
+      await act(async () => settle().resolve());
+      expect(owner.start).not.toHaveBeenCalled();
+      expect(status).toHaveBeenLastCalledWith('Live Voice did not start because OpenClaw did not reconnect.');
+      expect(owner.getSnapshot().restartOffered).toBe(true);
+    });
+
+    it.each([['the voice button', () => voice!.prompt!.start()], [':voice', () => { voice!.command(':voice'); }]] as const)(
+      'a start from %s while it reconnects moves the restart to that thread, never starting on the dead connection', async (_what, begin) => {
+        const { owner, settle } = await offer(B);
+        await tap();
+        await act(async () => { begin(); });
+        expect(owner.start).not.toHaveBeenCalled();
+        expect(status).toHaveBeenLastCalledWith('Reconnecting to OpenClaw, then starting Live Voice in P › B…');
+        await act(async () => settle().resolve());
+        expect(reconnect).toHaveBeenCalledTimes(1);
+        expect(owner.start).toHaveBeenCalledTimes(1);
+        expect(owner.start).toHaveBeenCalledWith(B, 'P › B', B);
+      });
+
+    it(':voice end cancels a restart that is still reconnecting and keeps the offer', async () => {
+      const { owner, settle } = await offer(B);
+      await tap();
+      await act(async () => { voice!.command(':voice end'); });
+      expect(status).toHaveBeenLastCalledWith('Live Voice will not start.');
+      await act(async () => settle().resolve());
+      expect(owner.start).not.toHaveBeenCalled();
+      expect(button()!.textContent).toContain('restart voice');
+      await tap();
+      expect(reconnect).toHaveBeenCalledTimes(2);
+    });
+
+    it(':voice end clears a restart offer that is not wanted, starting nothing', async () => {
+      const { owner } = await offer(B);
+      await act(async () => { voice!.command(':voice end'); });
+      expect(status).toHaveBeenLastCalledWith('Live Voice notice cleared.');
+      expect(owner.dismiss).toHaveBeenCalledTimes(1);
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(owner.start).not.toHaveBeenCalled();
+    });
+
+    it(':voice end leaves a notice that offers no restart for its own tap to clear', async () => {
+      const { owner } = await offer(B);
+      await act(async () => owner.set({ restartOffered: false, reconnectSuggested: false, permissionDenied: true }));
+      await act(async () => { voice!.command(':voice end'); });
+      expect(status).toHaveBeenLastCalledWith('No Live Voice call is on.');
+      expect(owner.dismiss).not.toHaveBeenCalled();
+    });
+
+    it('a torn-down shell starts nothing once the reconnect finishes', async () => {
+      const { owner, settle } = await offer(B);
+      await tap();
+      await act(async () => root.render(null));
+      await act(async () => settle().resolve());
+      expect(owner.start).not.toHaveBeenCalled();
+    });
+
+    it('never reconnects for a thread that is already gone, and clears its notice', async () => {
+      const { owner } = await offer(B);
+      threads = [thread(B, 'B')];
+      await mount(false, B);
+      await tap();
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(owner.start).not.toHaveBeenCalled();
+      expect(owner.dismiss).toHaveBeenCalledTimes(1);
+      expect(status).toHaveBeenLastCalledWith('Live Voice did not start because its thread is no longer available.');
+    });
+
+    it('says so when the thread goes while it reconnects, instead of starting in another one', async () => {
+      const { owner, settle } = await offer(B);
+      await tap();
+      threads = [thread(B, 'B')];
+      await mount(false, B);
+      await act(async () => settle().resolve());
+      expect(owner.start).not.toHaveBeenCalled();
+      expect(owner.dismiss).toHaveBeenCalledTimes(1);
+      expect(status).toHaveBeenLastCalledWith('Live Voice did not start because its thread is no longer available.');
+    });
+
+    it('keeps a lost call\'s offer until it is tapped or replaced', async () => {
+      const { owner } = await offer(A, { phase: 'ended', message: 'Lost.', endReason: 'rejoin-failed', restartOffered: true });
+      await act(async () => { vi.advanceTimersByTime(60 * 60_000); });
+      expect(owner.dismiss).not.toHaveBeenCalled();
+      // A later call's plain ended notice still clears on its own time.
+      await act(async () => owner.set({ callId: 2, message: 'Call ended.', endReason: 'user', restartOffered: false }));
+      await act(async () => { vi.advanceTimersByTime(VOICE_ENDED_NOTICE_MS); });
+      expect(owner.dismiss).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('an idle end seen hours later, from another thread, still restarts in its own thread, or clears with :voice end', async () => {
+    const idle = { phase: 'ended', message: voiceEndMessage('idle'), endReason: 'idle', restartOffered: true } as const;
+    for (const way of ['tap', 'command'] as const) {
+      const owner = fakeOwner(idle); call.owner = owner;
+      owner.reconnectStillNeeded.mockReturnValue(false);
+      threads = [thread(A, 'A'), thread(B, 'B')]; connection = 'connected'; client.status = 'connected';
+      await mount(false, B);
+      await act(async () => { vi.advanceTimersByTime(8 * 60 * 60_000); });
+      expect(owner.dismiss).not.toHaveBeenCalled();
+      expect(button()!.textContent).toContain('restart voice');
+      if (way === 'tap') {
+        await act(async () => button()!.click());
+        expect(owner.start).toHaveBeenCalledWith(A, 'P › A', A);
+      } else {
+        await act(async () => { voice!.command(':voice end'); });
+        expect(owner.dismiss).toHaveBeenCalledTimes(1);
+        expect(owner.start).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it('tells VoiceOver once per call that Live Voice is listening, whatever its later phases or footer remounts', async () => {

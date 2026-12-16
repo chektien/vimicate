@@ -1,8 +1,6 @@
 import type { VoiceTimers } from './voiceRelaySession';
 
 export type CloseOutcome = 'confirmed' | 'draining' | 'unconfirmed';
-/** OpenClaw 2026.11.11 `MAX_RELAY_SESSIONS_PER_CONN`: relays one connection may hold, draining ones included. */
-export const MAX_RELAYS_PER_CONNECTION = 2;
 export type RelayConnection = { revision: number; live: boolean };
 
 /**
@@ -10,7 +8,7 @@ export type RelayConnection = { revision: number; live: boolean };
  * outcome is not yet known and relays whose close is not yet confirmed.
  * Another create is admitted only on terminal evidence for every one of them.
  *
- * What counts, from the installed OpenClaw 2026.11.7 dist:
+ * What counts, from the OpenClaw 2026.11.7 dist (line numbers), unchanged in 2026.12.11:
  * - A close RPC that succeeds. `talk.session.close` awaits the relay's whole
  *   close, drain included, before it answers (`handlers-CyY86NUR.mjs:7343-7364`,
  *   `closeRelaySession` 4409-4445). A retry that still finds the relay joins that
@@ -19,27 +17,32 @@ export type RelayConnection = { revision: number; live: boolean };
  *   close, before the provider bridge and transcript drain finish
  *   (`finishRelaySessionClose`, 4446-4475: lookup removed at 4452-4454), so a retry during the drain is told
  *   it is unknown while it still counts against capacity (6179). Such a relay is
- *   draining, like one the Gateway closed itself: never retried again.
- * - Not the `close` / `session.closed` talk event: it is broadcast once the
- *   bridge closes, while the relay is still draining (4457-4462, 3556-3565).
- * - Nothing ends a close the Gateway started itself (relay TTL, provider
- *   close): it drains like any other, two relays are allowed per connection
- *   (3374, 6179), and no talk event follows the drain. Such a relay stays
- *   unresolved, is never retried, and only connection retirement ends it.
- * Draining relays hold capacity but no longer stream, so a create is admitted
- * beside them while the connection still has room for one more
- * (`MAX_RELAYS_PER_CONNECTION`); any other unresolved transition blocks it.
+ *   draining: never retried again.
+ * - Not the `close` / `session.closed` talk event of a relay the app is closing: it
+ *   is broadcast once the bridge closes, while the relay is still draining
+ *   (4457-4462, 3556-3565).
  * - The owning connection retiring: socket close runs the Talk connection
  *   cleanup (`ws-connection-q_UTneGL.mjs:476`), which closes every relay of
  *   that connection, draining ones included (`handlers-CyY86NUR.mjs:4390`,
  *   4476-4485). A replaced connection, or one that is no longer live (socket
  *   error or close), therefore drops this state.
+ *
+ * A draining relay (told "Unknown Talk session", or closed by the Gateway itself:
+ * relay TTL, provider close) streams nothing more and cannot become a second live
+ * call, so it is not tracked and never blocks a create. It still holds one of the two
+ * relays a connection may have until its transcript is stored, and no event says when
+ * that is. Only the Gateway knows, so the create is sent and the Gateway decides. Its
+ * capacity refusal (`talkCapacityRefused`) opens nothing. The refusal is kept as
+ * `full`, which never blocks a create either: it only says that a reconnect would make
+ * room, until a create is accepted, a close is confirmed or the connection retires.
  */
 export class VoiceRelayTransitions {
   private revision: number | null = null;
   private creates = new Set<object>();
   /** Relays whose close is unconfirmed, with their close attempts still awaiting an answer. */
-  private relays = new Map<string, { pending: number; gatewayClosed?: true }>();
+  private relays = new Map<string, { pending: number }>();
+  /** The Gateway refused the latest create for want of room. */
+  private full = false;
   private waiters = new Set<() => void>();
 
   /** `changed` runs after every change, so the owner can retract a stale Reconnect suggestion. */
@@ -57,7 +60,19 @@ export class VoiceRelayTransitions {
     if (this.creates.delete(token)) this.notify();
   }
 
-  /** One close attempt for a relay. Any attempt that confirms resolves the relay; others leave it unconfirmed. */
+  /** The Gateway opened a relay for the create, so it has room. */
+  acceptCreate(token: object) {
+    if (this.creates.has(token)) this.full = false;
+    this.settleCreate(token);
+  }
+
+  /** The Gateway refused the create for want of room; nothing was opened. */
+  refuseCreate(token: object) {
+    if (this.creates.has(token)) this.full = true;
+    this.settleCreate(token);
+  }
+
+  /** One close attempt for a relay. Any attempt that confirms it, or finds it draining, resolves the relay; others leave it unconfirmed. */
   trackClose(relaySessionId: string, close: Promise<CloseOutcome>) {
     this.sync();
     const entry = this.relays.get(relaySessionId) ?? { pending: 0 };
@@ -65,66 +80,35 @@ export class VoiceRelayTransitions {
     entry.pending += 1;
     const revision = this.revision;
     void close.then(outcome => {
-      // An attempt of a retired connection, or of an already confirmed relay, no longer counts.
-      if (revision !== this.revision || this.relays.get(relaySessionId) !== entry) return;
-      entry.pending -= 1;
-      if (outcome === 'confirmed') this.relays.delete(relaySessionId);
-      else if (outcome === 'draining') entry.gatewayClosed = true;
+      // An attempt of a retired connection no longer counts.
+      if (revision !== this.revision) return;
+      // A finished close frees room even for a relay already known to be draining.
+      if (outcome === 'confirmed') this.full = false;
+      if (this.relays.get(relaySessionId) === entry) {
+        entry.pending -= 1;
+        if (outcome !== 'unconfirmed') this.relays.delete(relaySessionId);
+      }
       this.notify();
     });
   }
 
-  /** The Gateway closed this relay itself; it drains with no completion signal, so only retirement ends it. */
-  recordGatewayClose(relaySessionId: string) {
-    this.sync();
-    const entry = this.relays.get(relaySessionId) ?? { pending: 0 };
-    entry.gatewayClosed = true;
-    this.relays.set(relaySessionId, entry);
-    this.notify();
-  }
-
-  /** Relays whose app-sent close is not confirmed; a start may retry them once. Gateway-closed relays are never retried. */
+  /** Relays whose close is not confirmed; a start may retry them once. */
   unconfirmedRelays() {
     this.sync();
-    return [...this.relays].filter(([, entry]) => !entry.gatewayClosed).map(([relaySessionId]) => relaySessionId);
+    return [...this.relays.keys()];
   }
 
-  /** True while a relay the Gateway closed itself is unresolved; only retirement ends it. */
-  gatewayClosedPending() {
-    this.sync();
-    return [...this.relays.values()].some(entry => entry.gatewayClosed === true);
-  }
-
-  /**
-   * True when another create may be sent: no create is unresolved, every
-   * remaining relay is draining (a close attempt still awaiting its answer
-   * changes nothing for one), and the connection has room for one more relay
-   * beside them.
-   */
+  /** True when another create may be sent: no create and no close is unresolved. Room is the Gateway's to judge. */
   admitsCreate() {
-    this.sync();
-    const entries = [...this.relays.values()];
-    return this.creates.size === 0 && entries.every(entry => entry.gatewayClosed === true) && entries.length < MAX_RELAYS_PER_CONNECTION;
-  }
-
-  /**
-   * True when no create can be admitted until the connection retires: nothing is in flight and the
-   * relays filling it are all draining with no completion signal, so no retry or wait can free one.
-   */
-  blockedUntilRetired() {
-    this.sync();
-    const entries = [...this.relays.values()];
-    return this.creates.size === 0 && entries.length >= MAX_RELAYS_PER_CONNECTION && entries.every(entry => entry.gatewayClosed === true);
-  }
-
-  /** Notices a retired or replaced connection, which drops this state. */
-  refresh() { this.sync(); }
-
-  /** True when nothing is unresolved at all. */
-  settled() {
     this.sync();
     return this.creates.size === 0 && this.relays.size === 0;
   }
+
+  /** True when a new relay needs the connection retired first: something is unresolved, or the Gateway last had no room. */
+  needsReconnect() { return !this.admitsCreate() || this.full; }
+
+  /** Notices a retired or replaced connection, which drops this state. */
+  refresh() { this.sync(); }
 
   /**
    * Waits up to `ms` until no create or close attempt is awaiting an answer,
@@ -161,10 +145,11 @@ export class VoiceRelayTransitions {
   private sync() {
     const { revision, live } = this.connection();
     const current = live ? revision : null;
-    if (current === this.revision && (live || this.creates.size + this.relays.size === 0)) return;
+    if (current === this.revision && (live || (this.creates.size + this.relays.size === 0 && !this.full))) return;
     this.revision = current;
     this.creates.clear();
     this.relays.clear();
+    this.full = false;
     this.notify();
   }
 

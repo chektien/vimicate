@@ -13,6 +13,7 @@ export const CLOSE_TIMEOUT_MS = 30_000;
 /** How long a start waits for earlier relay transitions before it reports a retryable failure. */
 export const ADMISSION_WAIT_MS = 10_000;
 export const TIMED_OUT = Symbol('timed out');
+const ROUTE_READ_METHOD = 'vimicate.talk.route.read';
 
 /**
  * The Gateway controls around relays on one operator connection: the route
@@ -28,9 +29,18 @@ export class VoiceRelayControl {
     this.transitions = new VoiceRelayTransitions(() => ({ revision: transport.connectionRevision(), live: transport.connected() }), changed);
   }
 
-  async readRoute(sessionKey: string): Promise<VoiceRouteRead> {
-    try { return parseVoiceRouteRead(await this.transport.request('vimicate.talk.route.read', { sessionKey }, CONTROL_TIMEOUT_MS), sessionKey); }
-    catch { return { kind: 'unsupported' }; }
+  /**
+   * Only a reply or an explicit refusal decides the route. Any other failure (the deadline, the socket, the plugin's own
+   * UNAVAILABLE) says nothing about the thread or the plugin's version, so it is `unanswered`. `denied` is a refusal that
+   * waiting cannot change. A method no plugin registered needs admin, so without it that also reads as a missing scope.
+   */
+  async readRoute(sessionKey: string): Promise<VoiceRouteRead | { kind: 'unanswered' } | { kind: 'denied' }> {
+    try { return parseVoiceRouteRead(await this.transport.request(ROUTE_READ_METHOD, { sessionKey }, CONTROL_TIMEOUT_MS), sessionKey); }
+    catch (error) {
+      const refusal = talkRefusal(error);
+      if (refusal?.code === 'INVALID_REQUEST' && refusal.message.includes(`unknown method: ${ROUTE_READ_METHOD}`)) return { kind: 'unsupported' };
+      return refusal?.code === 'FORBIDDEN' || refusal?.code === 'INVALID_REQUEST' ? { kind: 'denied' } : { kind: 'unanswered' };
+    }
   }
 
   deadline<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
@@ -42,7 +52,7 @@ export class VoiceRelayControl {
 
   /**
    * Waits for earlier transitions and admits a create only when every one is
-   * terminal or draining. An unconfirmed close is retried once; its success
+   * settled (terminal, or a relay known to be draining). An unconfirmed close is retried once; its success
    * confirms it, and an "Unknown Talk session" answer marks it draining.
    */
   async prepareAdmission() {

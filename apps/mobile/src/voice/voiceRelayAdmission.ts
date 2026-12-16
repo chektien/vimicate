@@ -1,8 +1,8 @@
 import type { VoiceAudio } from '../../modules/vimicate-voice';
-import { parseTalkRelaySession, talkCreateParams, talkOutcomeUnknown, talkRelayIdentity, type TalkTransport } from './talkTransport';
+import { parseTalkRelaySession, talkCapacityRefused, talkCreateParams, talkOutcomeUnknown, talkRelayIdentity, type TalkTransport } from './talkTransport';
 import type { VoiceCallLine } from './voiceCallLine';
 import type { VoiceFailureCategory } from './voiceCallMessages';
-import { errorText, GATEWAY_CLOSED_DRAINING, PREVIOUS_CALL_CLOSING, type VoiceCallState } from './voiceCallState';
+import { errorText, GATEWAY_FULL, PREVIOUS_CALL_CLOSING, ROUTE_DENIED, ROUTE_UNANSWERED, type VoiceCallState } from './voiceCallState';
 import { CREATE_TIMEOUT_MS, LATE_CREATE_WINDOW_MS, TIMED_OUT, type VoiceRelayControl } from './voiceRelayControl';
 import type { VoiceRelaySession } from './voiceRelaySession';
 import { voiceStartDecision } from './voiceRoute';
@@ -44,6 +44,9 @@ export async function admitVoiceRelay(call: VoiceCallRelay, audio: VoiceAudio, t
   if (!call.line.live) host.publish({ phase: 'connecting' });
   const read = await relays.readRoute(sessionKey);
   if (!host.owns(call)) return host.abandon(call);
+  // Not a refusal: a live call tries again within its rejoin budget.
+  if (read.kind === 'unanswered') { host.fail(call, 'route-unanswered', ROUTE_UNANSWERED); return; }
+  if (read.kind === 'denied') { host.fail(call, 'route-refused', ROUTE_DENIED); return; }
   const decision = voiceStartDecision(read, expectedSessionId);
   if (!decision.allowed) { host.fail(call, 'route-refused', decision.message); return; }
   host.publish({ workLine: decision.workLine, delegates: decision.delegates });
@@ -53,7 +56,7 @@ export async function admitVoiceRelay(call: VoiceCallRelay, audio: VoiceAudio, t
   if (!host.owns(call)) return host.abandon(call);
   // Decided from the guard as it is now, after the await: a close confirmed meanwhile admits, and a
   // failure is never published with a Reconnect it no longer needs. Only terminal evidence admits.
-  if (!relays.transitions.admitsCreate()) { host.fail(call, 'previous-call-closing', relays.transitions.gatewayClosedPending() ? GATEWAY_CLOSED_DRAINING : PREVIOUS_CALL_CLOSING, false, true); return; }
+  if (!relays.transitions.admitsCreate()) { host.fail(call, 'previous-call-closing', PREVIOUS_CALL_CLOSING, false, true); return; }
   // Connection authority is rechecked immediately before the create leaves.
   if (!host.authorityHolds(call)) { host.connectionLost(call); return; }
   call.session.attach();
@@ -63,6 +66,12 @@ export async function admitVoiceRelay(call: VoiceCallRelay, audio: VoiceAudio, t
   try {
     payload = await relays.deadline(create, CREATE_TIMEOUT_MS);
   } catch (error) {
+    // No room yet: a live call tries again within its rejoin budget, and a fresh start offers the reconnect that makes room.
+    if (talkCapacityRefused(error)) {
+      relays.transitions.refuseCreate(token);
+      host.fail(call, 'no-capacity', GATEWAY_FULL, false, true);
+      return;
+    }
     // An unknown outcome stays unresolved until a late answer or the connection retires.
     if (!talkOutcomeUnknown(error)) relays.transitions.settleCreate(token);
     host.fail(call, 'create-failed', errorText(error, 'OpenClaw could not start Live Voice.'));
@@ -77,14 +86,14 @@ export async function admitVoiceRelay(call: VoiceCallRelay, audio: VoiceAudio, t
   if (!host.owns(call)) {
     // Ended or superseded while the relay was created: close it, keeping any accepted work.
     if (relaySessionId && host.authorityHolds(call)) void relays.closeRelay(relaySessionId);
-    if (relaySessionId) relays.transitions.settleCreate(token);
+    if (relaySessionId) relays.transitions.acceptCreate(token);
     return host.abandon(call);
   }
   if (!host.authorityHolds(call)) { host.connectionLost(call); return; }
   // A success without a usable relay id may still have opened a relay nobody can close: it stays
   // unresolved until the connection retires.
   if (!relaySessionId) { host.fail(call, 'relay-unusable', 'OpenClaw did not start a voice relay.'); return; }
-  relays.transitions.settleCreate(token);
+  relays.transitions.acceptCreate(token);
   // From here the call owns the relay; every way it ends closes it through the transitions.
   call.session.identify(relaySessionId);
   try { parseTalkRelaySession(payload); } catch (error) { host.fail(call, 'relay-unusable', errorText(error, 'OpenClaw started an unusable voice relay.')); return; }
