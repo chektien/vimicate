@@ -10,8 +10,8 @@ import { visibleSession } from './session-billing.mjs';
 
 /**
  * Read-only completeness proof for `chat.history` (BUG-337). For each visible,
- * idle session it answers an opaque digest over everything a 2026.12.7, 2026.12.10 or 2026.12.11
- * history read composes that can change a question, a final, an edit, a compaction or a
+ * idle session it answers an opaque digest over everything a 2026.12.7, 2026.12.10, 2026.12.11,
+ * 2026.12.13 or 2026.12.14 history read composes that can change a question, a final, an edit, a compaction or a
  * deletion: the stock transcript watermark (rewrite generation and newest
  * sequence), the session's transcript row count, its event identities, its
  * window row and transcript clocks, its retained pending inputs, the session
@@ -21,12 +21,21 @@ import { visibleSession } from './session-billing.mjs';
  * merges. Equal digests for one session generation mean a history read taken
  * after the first digest is still complete. No message body is read.
  *
- * Audited against OpenClaw 2026.12.7, 2026.12.10 and 2026.12.11. 12.10 keeps the agent
+ * Audited against OpenClaw 2026.12.7, 2026.12.10, 2026.12.11, 2026.12.13 and 2026.12.14. 12.10 keeps the agent
  * database schema byte for byte and the chat.history composition apart from one
  * new input, the withheld failure notice, which is covered below. 12.11 keeps
  * the 12.10 history handler, failure notice writer and withholding owners equal
- * apart from chunk names. Any other
- * runtime answers UNAVAILABLE until its history composition is audited and listed.
+ * apart from chunk names. 12.13 keeps the tables read here, the writers of the
+ * rewrite generation and the page composition. Its handler adds to a page only
+ * for a run in progress (the native reply prefix of the live snapshot,
+ * openclaw#211265), which gets no proof, and the withholding helpers move file
+ * with the same bytes. An ACP turn now stores its tool calls as transcript rows,
+ * which move the event count like any other row. 12.14 keeps the same tables,
+ * the history handler's statements and the withholding helpers' bytes. Its
+ * changes on this path page the startup session list, delete or reset only the
+ * exact key a caller names (openclaw#223781) and add one stored entry field
+ * (`ultrafastFallbackNotice`) that the proof does not read. Any other runtime answers
+ * UNAVAILABLE until its history composition is audited and listed.
  *
  * Any doubt answers no proof for that key, never a guess: a hidden, missing,
  * replaced or incognito session, a run in progress, a queued input (its queued
@@ -40,7 +49,7 @@ export const HISTORY_PROOF_SCHEMA = 1;
 export const HISTORY_PROOF_UNAVAILABLE = 'History proof unavailable.';
 export const MAX_PROOF_ROUTES = 32;
 /** Runtimes whose `chat.history` composition this proof was audited against. */
-export const HISTORY_PROOF_AUDITED_RUNTIMES = Object.freeze(['2026.12.7', '2026.12.10', '2026.12.11']);
+export const HISTORY_PROOF_AUDITED_RUNTIMES = Object.freeze(['2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14']);
 /** A failed load (unaudited runtime, closure or pin mismatch) is not retried for this long, so no call re-hashes the closure. */
 export const FAILED_LOAD_RETRY_MS = 60_000;
 const ROUTE = /^agent:([A-Za-z0-9_-]+):.+$/u;
@@ -225,13 +234,15 @@ export function sessionHistoryInputs(entry, described) {
 const FAILED_STATUSES = new Set(['failed', 'timeout']);
 
 /**
- * True while stock 2026.12.10 or 2026.12.11 withholds the last run's failure
- * notice. The described row carries the entry's `lastRunError` except during a
+ * True while stock 2026.12.10, 2026.12.11, 2026.12.13 or 2026.12.14 withholds the
+ * last run's failure notice. The described row carries the entry's `lastRunError` except during a
  * pending failure presentation, when it is blank. Held in memory, so no row
  * moves when it settles and the notice appears. Any mismatch answers no proof.
  * 12.11 passes a native harness's own failure reason as the public notice
  * (openclaw#217974), which becomes both the notice text and `lastRunError`, so
- * more failures carry a summary. The withholding itself is unchanged.
+ * more failures carry a summary. The withholding itself is unchanged there and in
+ * 2026.12.13, where a failure with an observed provider code or reason is also
+ * worded from it. 2026.12.14 keeps the 12.13 owners byte for byte.
  */
 export function failureNoticeWithheld(entry, described) {
   if (stableJson(entry?.lastRunError ?? null) !== stableJson(described?.lastRunError ?? null)) return true;

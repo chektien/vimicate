@@ -38,9 +38,10 @@ test('packaged integration explicitly activates at startup and excludes old JSON
   assert.equal(sqlitePluginManifest.activation.onStartup, true);
   assert.equal(result.runtime, '2026.11.7');
   assert.deepEqual(sqlitePluginManifest.contracts, { gatewayMethodDispatch: ['authenticated-request'] });
-  assert.equal(Object.keys(result.files).length, 184);
+  assert.equal(Object.keys(result.files).length, 227);
   for (const name of ['acp-identity.mjs', 'question-context-order.mjs', 'history-proof.mjs']) assert.ok(result.files[name], name);
-  for (const name of ['talk-consult-runtime-profiles.mjs', 'talk-consult-runtime-core-profiles.mjs']) assert.ok(result.files[name], name);
+  for (const name of ['talk-consult-runtime-profiles.mjs', 'talk-consult-runtime-core-profiles.mjs', 'talk-consult-profile-november7.mjs',
+    'talk-consult-profile-december13.mjs', 'talk-consult-profile-december14.mjs']) assert.ok(result.files[name], name);
   for (const name of ['runtime-closure-november11.mjs', 'sqlite-history-profiles-november11.mjs',
     ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map(part => `host-closure-november11-${part}.mjs`)]) assert.ok(result.files[name], name);
   for (const release of ['december3', 'december4', 'december5', 'december6', 'december7']) {
@@ -136,7 +137,7 @@ test('source archives build licensed hash-verified artifacts without borrowing e
   await assert.rejects(build(destination), /finalized project MIT license/);
   await fs.writeFile(path.join(archive, 'LICENSE'), license);
   const result = await build(destination), integrity = await verify(destination);
-  assert.equal(integrity.schemaVersion, 26);
+  assert.equal(integrity.schemaVersion, 28);
   assert.equal(integrity.sourceRevision, null);
   assert.equal(integrity.sourceDirty, null);
   assert.equal(integrity.files.LICENSE, crypto.createHash('sha256').update(license).digest('hex'));

@@ -71,9 +71,19 @@ const V24_PAYLOAD_FILES = Object.freeze([...V23_PAYLOAD_FILES, 'history-proof.mj
 // Frozen: the audited 2026.12.10 builds carry exactly this list.
 const V25_PAYLOAD_FILES = Object.freeze([...V24_PAYLOAD_FILES, ...releasePayload('december10')].sort());
 // v26 (184 files) adds the 2026.12.11 host read closure, history profile and stock Talk route closure.
-// Any further payload change starts a new schema.
-export const PLUGIN_PAYLOAD_FILES = Object.freeze([...V25_PAYLOAD_FILES, ...releasePayload('december11')].sort());
-export const PLUGIN_SCHEMA_VERSION = 26;
+// Frozen: the audited 2026.12.11 builds carry exactly this list.
+const V26_PAYLOAD_FILES = Object.freeze([...V25_PAYLOAD_FILES, ...releasePayload('december11')].sort());
+// v27 (200 files) adds the 2026.12.13 host read closure, history profile and stock Talk route closure.
+// Frozen: the audited 2026.12.13 builds carry exactly this list.
+const V27_PAYLOAD_FILES = Object.freeze([...V26_PAYLOAD_FILES, ...releasePayload('december13')].sort());
+// v28 (227 files) adds the 2026.12.14 host read closure, history profile and stock Talk route closure, and
+// one Talk profile file per release (11.7 to 12.14) split out of talk-consult-runtime-profiles.mjs, which
+// is now their index. Any further payload change starts a new schema.
+const TALK_PROFILE_RELEASES = ['november7', 'november11', 'december3', 'december4', 'december5', 'december6', 'december7',
+  'december10', 'december11', 'december13', 'december14'];
+export const PLUGIN_PAYLOAD_FILES = Object.freeze([...V27_PAYLOAD_FILES, ...releasePayload('december14'),
+  ...TALK_PROFILE_RELEASES.map(release => `talk-consult-profile-${release}.mjs`)].sort());
+export const PLUGIN_SCHEMA_VERSION = 28;
 // Every exact payload list each schema accepts. A manifest's keys must equal one of them.
 export const ACCEPTED_PAYLOAD_FILES = Object.freeze({
   1: Object.freeze([LEGACY_PAYLOAD_FILES]), 2: Object.freeze([V2_PAYLOAD_FILES]), 3: Object.freeze([V3_PAYLOAD_FILES]),
@@ -84,7 +94,8 @@ export const ACCEPTED_PAYLOAD_FILES = Object.freeze({
   16: Object.freeze([V16_PAYLOAD_FILES]), 17: Object.freeze([V17_PAYLOAD_FILES]), 18: Object.freeze([V18_PAYLOAD_FILES]),
   19: Object.freeze([V19_DECEMBER3_PAYLOAD_FILES, V19_DECEMBER4_PAYLOAD_FILES]), 20: Object.freeze([V20_PAYLOAD_FILES]),
   21: Object.freeze([V21_PAYLOAD_FILES]), 22: Object.freeze([V22_PAYLOAD_FILES]), 23: Object.freeze([V23_PAYLOAD_FILES]),
-  24: Object.freeze([V24_PAYLOAD_FILES]), 25: Object.freeze([V25_PAYLOAD_FILES]), 26: Object.freeze([PLUGIN_PAYLOAD_FILES]),
+  24: Object.freeze([V24_PAYLOAD_FILES]), 25: Object.freeze([V25_PAYLOAD_FILES]), 26: Object.freeze([V26_PAYLOAD_FILES]),
+  27: Object.freeze([V27_PAYLOAD_FILES]), 28: Object.freeze([PLUGIN_PAYLOAD_FILES]),
 });
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const buildId = files => digest(JSON.stringify(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))));

@@ -228,7 +228,7 @@ subscriptions, signing credentials, private conversations or the maintainer's
 original development history.
 
 Live Voice, a spoken call with the agent in a thread, can start on stock
-OpenClaw 2026.12.10, 2026.12.7 and 2026.12.11 with the included plugin. Spoken requests run
+OpenClaw 2026.12.10, 2026.12.7, 2026.12.11, 2026.12.13 and 2026.12.14 with the included plugin. Spoken requests run
 on the thread's own model, and the app refuses a call in a thread bound to an
 external ACP agent. It is built for a GPT-Live voice model on the Gateway.
 See [Live Voice](docs/CONTRIBUTOR_SETUP.md#live-voice).

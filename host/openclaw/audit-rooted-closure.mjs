@@ -8,6 +8,8 @@
 // node --experimental-vm-modules host/openclaw/audit-rooted-closure.mjs --host-2026.12.7 DIST
 // node --experimental-vm-modules host/openclaw/audit-rooted-closure.mjs --host-2026.12.10 DIST
 // node --experimental-vm-modules host/openclaw/audit-rooted-closure.mjs --host-2026.12.11 DIST
+// node --experimental-vm-modules host/openclaw/audit-rooted-closure.mjs --host-2026.12.13 DIST
+// node --experimental-vm-modules host/openclaw/audit-rooted-closure.mjs --host-2026.12.14 DIST
 // Follows static imports and re-exports (parser) and literal relative dynamic
 // imports from every root. Worker entries are templated in 11.11, so callers
 // name them as roots.
@@ -29,6 +31,10 @@ import { HOST_CLOSURE_DECEMBER_10_ROOTS, HOST_CLOSURE_DECEMBER_10_DYNAMIC, HOST_
   HOST_CLOSURE_DECEMBER_10_TABLES } from './runtime-closure-december10.mjs';
 import { HOST_CLOSURE_DECEMBER_11_ROOTS, HOST_CLOSURE_DECEMBER_11_DYNAMIC, HOST_CLOSURE_DECEMBER_11_BUNDLES,
   HOST_CLOSURE_DECEMBER_11_TABLES } from './runtime-closure-december11.mjs';
+import { HOST_CLOSURE_DECEMBER_13_ROOTS, HOST_CLOSURE_DECEMBER_13_DYNAMIC, HOST_CLOSURE_DECEMBER_13_BUNDLES,
+  HOST_CLOSURE_DECEMBER_13_TABLES } from './runtime-closure-december13.mjs';
+import { HOST_CLOSURE_DECEMBER_14_ROOTS, HOST_CLOSURE_DECEMBER_14_DYNAMIC, HOST_CLOSURE_DECEMBER_14_BUNDLES,
+  HOST_CLOSURE_DECEMBER_14_TABLES } from './runtime-closure-december14.mjs';
 
 const MANAGED = {
   '--host-2026.11.11': { roots: HOST_CLOSURE_ROOTS, dynamic: HOST_CLOSURE_DYNAMIC, bundles: HOST_CLOSURE_BUNDLES, tables: HOST_CLOSURE_TABLES },
@@ -46,6 +52,10 @@ const MANAGED = {
     bundles: HOST_CLOSURE_DECEMBER_10_BUNDLES, tables: HOST_CLOSURE_DECEMBER_10_TABLES },
   '--host-2026.12.11': { roots: HOST_CLOSURE_DECEMBER_11_ROOTS, dynamic: HOST_CLOSURE_DECEMBER_11_DYNAMIC,
     bundles: HOST_CLOSURE_DECEMBER_11_BUNDLES, tables: HOST_CLOSURE_DECEMBER_11_TABLES },
+  '--host-2026.12.13': { roots: HOST_CLOSURE_DECEMBER_13_ROOTS, dynamic: HOST_CLOSURE_DECEMBER_13_DYNAMIC,
+    bundles: HOST_CLOSURE_DECEMBER_13_BUNDLES, tables: HOST_CLOSURE_DECEMBER_13_TABLES },
+  '--host-2026.12.14': { roots: HOST_CLOSURE_DECEMBER_14_ROOTS, dynamic: HOST_CLOSURE_DECEMBER_14_DYNAMIC,
+    bundles: HOST_CLOSURE_DECEMBER_14_BUNDLES, tables: HOST_CLOSURE_DECEMBER_14_TABLES },
 };
 const DYNAMIC = /\bimport\(\s*(["'`])(\.\.?\/[^"'`$\\]+)\1\s*\)/gu;
 const input = process.argv.slice(2);

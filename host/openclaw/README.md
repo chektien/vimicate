@@ -131,7 +131,7 @@ restart the Gateway or prove that the target package will work.
 
 The checker first decides whether OpenClaw would load the plugin at all, using
 the loader's own activation rules (read from `config-state` in 2026.11.7,
-2026.11.11, 2026.12.3 to 2026.12.7, 2026.12.10 and 2026.12.11, where they are the same). In
+2026.11.11, 2026.12.3 to 2026.12.7, 2026.12.10, 2026.12.11, 2026.12.13 and 2026.12.14, where they are the same). In
 order, `plugins.enabled: false`, the ID in `plugins.deny`, the entry's `enabled: false` and a nonempty
 `plugins.allow` without the ID each stop it from loading. Otherwise a build on
 `plugins.load.paths` loads, with or without an entry. IDs are compared trimmed
@@ -203,7 +203,7 @@ installed 2026.11.7.
 
 Stock 2026.11.11 to 2026.12.6 report `Live Voice blocked: core-route-unverified`.
 Stock 2026.12.7 and 2026.12.10, the setup guide's releases, and stock
-2026.12.11 report `Live Voice admitted: stock-session-route`. See
+2026.12.11, 2026.12.13 and 2026.12.14 report `Live Voice admitted: stock-session-route`. See
 [stock session route](#stock-session-route) and
 [core-route compositions](#core-route-compositions).
 
@@ -258,7 +258,8 @@ The Gateway calls its agent command inside that session's turn with
 `allowModelOverride: false`, so the consult uses the thread's provider, model,
 runtime, pinned auth profile and fallback chain. On 13 December 2026 the
 shipped consult code of the registry-verified stock npm 2026.12.7 and
-2026.12.10 packages, and on 14 December of 2026.12.11, was run in a sandbox
+2026.12.10 packages, on 14 December of 2026.12.11, on 17 December of
+2026.12.13 and on 18 December of 2026.12.14, was run in a sandbox
 against stand-in providers, through
 both the session runtime and the host consult runner. The default, pinned
 embedded, auth-pinned, Claude CLI and Codex-runtime threads each ran on their
@@ -441,6 +442,36 @@ Stock 12.11 keeps the 12.10 GPT-Live delegation controller and capability
 catalog byte for byte, so its Talk publisher carries the launch acknowledgment
 layer. The 12.11 composed step accepts only those two outputs, the ones without
 the spoken launch note, one hash each. Plugin schema 26 adds it.
+
+2026.12.13 (4,326 paths, Talk 2,022) maps the 12.11 roots one to one, with its
+review in `runtime-closure-december13.mjs`. It is cut from newer main than 12.11,
+so 753 of its paths hold changed statements, and the owners that history, run
+truth, billing, the history proof and the Talk route depend on were read for
+meaning. Stock, the 12.13 core publisher's tree and core plus its Talk publisher
+are accepted, and core plus Talk carries the 12.13 core route
+(`core-session-route`). Stock and core only report
+`Live Voice admitted: stock-session-route`. The 12.13 composed step pins all five
+Talk outputs, one hash each. Plugin schema 27 adds it and keeps every earlier
+release's files, so one build serves 2026.12.11, 2026.12.13 and a rollback.
+
+On 2026.12.13 a native ACP thread stores the tool calls and results of a
+completed turn in the transcript, so history shows them as tool activity.
+
+2026.12.14 (4,338 paths, Talk 2,027) maps the 12.13 roots one to one, with its
+review in `runtime-closure-december14.mjs`. Of the 12.13 paths 2,004 keep their
+bytes, 2,147 are equal apart from chunk names and 175 changed, and 83 of those
+hold changed statements once moved code is set aside. The owners that history,
+run truth, billing, the history proof and the Talk route depend on were read for
+meaning. The history handler, the failure notice helpers and the four Talk entry
+functions are unchanged. The stock session route probe passed on stock 12.14
+with its route owner `handlers-Dzn8Ye2M.mjs`. The 12.14 composed step pins all
+five Talk outputs, one hash each. Plugin schema 28 adds 12.14 and the per-release
+Talk profile files, and keeps every earlier release's files, so one build serves
+2026.12.13, 2026.12.14 and a rollback.
+
+`talk-consult-runtime-profiles.mjs` is an index. Each release's Talk route
+profile and its review notes are in `talk-consult-profile-<release>.mjs`, and
+`audit-composed-release.mjs --apply` writes a release's Talk digests there.
 
 `run-composed-check.mjs` is the final composed step of a release. It clones the
 stock, core and core plus Talk trees into an empty scratch directory, runs

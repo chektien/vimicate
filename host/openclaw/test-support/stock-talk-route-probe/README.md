@@ -72,4 +72,6 @@ core-only build each reported `stockSessionRoute: true`. On 14 December a fresh
 stock 2026.12.10 tree, prepared exactly as above with npm 12.2.1 and Node
 26.12.1, gave the same result. Stock 2026.12.11, prepared the same way, reported
 `stockSessionRoute: true` with no deviations on 14 December 2026, its route
-owner `handlers-DztDytir.mjs`.
+owner `handlers-DztDytir.mjs`. Stock 2026.12.13 did the same on 17 December 2026
+with `handlers-DO5mAKKc.mjs`, and stock 2026.12.14 on 18 December 2026 with
+`handlers-Dzn8Ye2M.mjs`.

@@ -97,7 +97,7 @@ test('the route read gives the runtime a reader of the parent entry', async () =
 
 // Opt-in: the pinned Talk loader and the stock session-row reader that sessions.describe uses, on the same child.
 const supplied = [...new Set([process.env.OPENCLAW_PROFILE_BYTES, process.env.OPENCLAW_TALK_PROFILE_BYTES].filter(Boolean))];
-for (const version of ['2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11']) {
+for (const version of ['2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14']) {
   const roots = [];
   for (const dir of supplied) {
     const metadata = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8').catch(() => '{}'));

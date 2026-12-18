@@ -120,6 +120,26 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': '3303bcbfce72e15dafff612f1486f7b32b733559d7cf97273d9354408f057234',
     'agent-command-pBLkHEgY.mjs': 'b9a61cea2a20e52cfe5c5277edb90d63640ffb9d261edfb2a149ba3e0494b2d3',
   }),
+  // The 5 owners of the 2026.12.13 Talk publisher (`after`) and the core-owned agent-command-DFHEyEPh.mjs. All must match for the core route.
+  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists 2026.12.13.
+  '2026.12.13': Object.freeze({
+    'agent-consult-tool-BQkI9mvM.mjs': '434ae0bb098a0c4ca61f3c2de9652e07af00a05bb02dbca64f948cc6bb5581ae',
+    'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+    'handlers-DO5mAKKc.mjs': '34dcef8daa5f5cda6e2d376c5d2e7c306a5316971dc428b014de1580ca1b1d88',
+    'plugin-sdk/realtime-voice-provider.js': '67e8fb117fd208ca1d2ea443ebead043c0cad3efad0c6a7d11a23350249ecdc0',
+    'realtime-quicksilver-delegation-controller-CtnM4q_y.mjs': '3a6286ab46b9059f80104475e67e51a64cffed20905061a37cea6531cb91632f',
+    'agent-command-DFHEyEPh.mjs': 'ff09f2abb8d400565e252b88cd1bf80b0a4a526c4968d833c4dfbc1ea2cde8c8',
+  }),
+  // The 5 owners of the 2026.12.14 Talk publisher (`after`) and the core-owned agent-command-lvLGo6WX.mjs. All must match for the core route.
+  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists 2026.12.14.
+  '2026.12.14': Object.freeze({
+    'agent-consult-tool-BQkI9mvM.mjs': '434ae0bb098a0c4ca61f3c2de9652e07af00a05bb02dbca64f948cc6bb5581ae',
+    'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+    'handlers-Dzn8Ye2M.mjs': '96225053c31fc6cc44bb6126ce96adcb97d97fed41cba4acc390956717a918e9',
+    'plugin-sdk/realtime-voice-provider.js': '67e8fb117fd208ca1d2ea443ebead043c0cad3efad0c6a7d11a23350249ecdc0',
+    'realtime-quicksilver-delegation-controller-CtnM4q_y.mjs': '3a6286ab46b9059f80104475e67e51a64cffed20905061a37cea6531cb91632f',
+    'agent-command-lvLGo6WX.mjs': '6f15d6f9c3c1f839f62a229131dde582c5def3c87a422704be9932114e8f1ad5',
+  }),
 });
 
 /**
@@ -127,8 +147,8 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
  * (openclaw#199379, whose merge is an ancestor of the v2026.12.7 and later tags). The consult goes through
  * `agentCommandFromGatewayIngress` with `allowModelOverride: false` inside the session's own turn, so
  * it uses the thread's provider, model, runtime and pinned auth profile as a typed message would. A
- * behavioural probe of the stock npm packages on 13 December 2026 (2026.12.7 and 2026.12.10) and 14 December
- * (2026.12.11) confirmed that for embedded, Claude CLI, Codex-runtime and auth-pinned threads, through both the
+ * behavioural probe of the stock npm packages on 13 December 2026 (2026.12.7 and 2026.12.10), 14 December
+ * (2026.12.11), 17 December (2026.12.13) and 18 December (2026.12.14) confirmed that for embedded, Claude CLI, Codex-runtime and auth-pinned threads, through both the
  * session runtime and the host consult runner. The plugin reports an ACP-bound thread on these releases as `acp-session`, and the app
  * refuses Live Voice there.
  *
@@ -141,4 +161,6 @@ export const TALK_CONSULT_STOCK_ROUTE_PROFILES = Object.freeze({
   '2026.12.7': Object.freeze({ owner: 'handlers-BxGKYs_M.mjs' }),
   '2026.12.10': Object.freeze({ owner: 'handlers-DCAI00R7.mjs' }),
   '2026.12.11': Object.freeze({ owner: 'handlers-DztDytir.mjs' }),
+  '2026.12.13': Object.freeze({ owner: 'handlers-DO5mAKKc.mjs' }),
+  '2026.12.14': Object.freeze({ owner: 'handlers-Dzn8Ye2M.mjs' }),
 });

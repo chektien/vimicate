@@ -11,6 +11,8 @@ import { HOST_CLOSURE_DECEMBER_6 } from './runtime-closure-december6.mjs';
 import { HOST_CLOSURE_DECEMBER_7 } from './runtime-closure-december7.mjs';
 import { HOST_CLOSURE_DECEMBER_10 } from './runtime-closure-december10.mjs';
 import { HOST_CLOSURE_DECEMBER_11 } from './runtime-closure-december11.mjs';
+import { HOST_CLOSURE_DECEMBER_13 } from './runtime-closure-december13.mjs';
+import { HOST_CLOSURE_DECEMBER_14 } from './runtime-closure-december14.mjs';
 
 /**
  * From 2026.11.5 (#175837) plugin RPC handlers no longer see the native run
@@ -67,6 +69,14 @@ export const DISPATCH_PROFILES = {
   // 12.11 keeps the dispatch SDK and `sessions-read` equal to 12.10 apart from chunk names. In-process dispatch
   // only extends the created-input source check to the `wake` method, which reads never call.
   '2026.12.11': { pins: {}, closure: HOST_CLOSURE_DECEMBER_11 },
+  // 12.13 keeps the dispatch SDK equal to 12.11 apart from chunk names. In-process dispatch only names a session a
+  // mutation did not find, which reads never reach. In `sessions-read` describe is unchanged: `sessions.get` gained input
+  // receipts and search errors are worded in one place. Visibility is still the caller's.
+  '2026.12.13': { pins: {}, closure: HOST_CLOSURE_DECEMBER_13 },
+  // 12.14 keeps the dispatch SDK, in-process dispatch and the describe handler in `sessions-read` equal to 12.13 apart
+  // from chunk names and moved code. Visibility is still the caller's, and session membership facts are now read in
+  // pages of 128 keys with the same rows.
+  '2026.12.14': { pins: {}, closure: HOST_CLOSURE_DECEMBER_14 },
 };
 
 /** Native describe hides a session it will not show this caller with this error. */

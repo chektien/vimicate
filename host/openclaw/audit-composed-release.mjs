@@ -2,6 +2,7 @@
 // without evaluating any of their modules. Runs the host and Talk closure audits on each, finds the Talk
 // publisher's owners as the files core plus Talk changes, and prints what to append. With --apply it writes
 // the digests, the core-route owner hashes and the profile test's PUBLISHED block into this checkout.
+// When this checkout already records exactly these two compositions and this core route, it verifies them and writes nothing.
 // node --experimental-vm-modules host/openclaw/audit-composed-release.mjs [--apply] [--talk-patch FILE] CORE CORE_TALK
 // run-composed-check.mjs runs this and every check that follows it in one step.
 import { distHashes, isDigest, sha256 } from './composed-release-pins.mjs';
@@ -13,6 +14,8 @@ import { HOST_CLOSURE_DECEMBER_6 } from './runtime-closure-december6.mjs';
 import { HOST_CLOSURE_DECEMBER_7 } from './runtime-closure-december7.mjs';
 import { HOST_CLOSURE_DECEMBER_10 } from './runtime-closure-december10.mjs';
 import { HOST_CLOSURE_DECEMBER_11 } from './runtime-closure-december11.mjs';
+import { HOST_CLOSURE_DECEMBER_13 } from './runtime-closure-december13.mjs';
+import { HOST_CLOSURE_DECEMBER_14 } from './runtime-closure-december14.mjs';
 import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES } from './talk-consult-runtime.mjs';
 
 const HERE = import.meta.dirname;
@@ -40,6 +43,28 @@ const RELEASES = {
       'realtime-quicksilver-delegation-controller-CsG1umTh.mjs': '3303bcbfce72e15dafff612f1486f7b32b733559d7cf97273d9354408f057234',
       'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
     } },
+  // 12.13 renames the other four Talk publisher owners and keeps the capability catalog's output. All five reviewed
+  // outputs are pinned, so any other output refuses.
+  '2026.12.13': { flag: '--host-2026.12.13', host: HOST_CLOSURE_DECEMBER_13, closureFile: 'runtime-closure-december13.mjs',
+    test: 'runtime-20261213-profile.test.mjs', owners: 5, coreOwners: ['agent-command-DFHEyEPh.mjs'],
+    talkOutputs: {
+      'agent-consult-tool-BQkI9mvM.mjs': '434ae0bb098a0c4ca61f3c2de9652e07af00a05bb02dbca64f948cc6bb5581ae',
+      'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+      'handlers-DO5mAKKc.mjs': '34dcef8daa5f5cda6e2d376c5d2e7c306a5316971dc428b014de1580ca1b1d88',
+      'plugin-sdk/realtime-voice-provider.js': '67e8fb117fd208ca1d2ea443ebead043c0cad3efad0c6a7d11a23350249ecdc0',
+      'realtime-quicksilver-delegation-controller-CtnM4q_y.mjs': '3a6286ab46b9059f80104475e67e51a64cffed20905061a37cea6531cb91632f',
+    } },
+  // 12.14 keeps four Talk publisher owners byte for byte from stock 12.13, so they keep their 12.13 outputs. Only the
+  // handlers owner is renamed, with a new output. All five reviewed outputs are pinned, so any other output refuses.
+  '2026.12.14': { flag: '--host-2026.12.14', host: HOST_CLOSURE_DECEMBER_14, closureFile: 'runtime-closure-december14.mjs',
+    test: 'runtime-20261214-profile.test.mjs', owners: 5, coreOwners: ['agent-command-lvLGo6WX.mjs'],
+    talkOutputs: {
+      'agent-consult-tool-BQkI9mvM.mjs': '434ae0bb098a0c4ca61f3c2de9652e07af00a05bb02dbca64f948cc6bb5581ae',
+      'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+      'handlers-Dzn8Ye2M.mjs': '96225053c31fc6cc44bb6126ce96adcb97d97fed41cba4acc390956717a918e9',
+      'plugin-sdk/realtime-voice-provider.js': '67e8fb117fd208ca1d2ea443ebead043c0cad3efad0c6a7d11a23350249ecdc0',
+      'realtime-quicksilver-delegation-controller-CtnM4q_y.mjs': '3a6286ab46b9059f80104475e67e51a64cffed20905061a37cea6531cb91632f',
+    } },
 };
 const sorted = list => [...list].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
@@ -62,6 +87,8 @@ const version = versions[0].version;
 const release = RELEASES[version];
 if (!release) usage(`No composed step is prepared for ${version}.`);
 const talkProfile = TALK_CONSULT_RUNTIME_PROFILES[version];
+// Each release's Talk profile is its own file, named like its host closure file.
+const talkFile = release.closureFile.replace(/^runtime-closure-/u, 'talk-consult-profile-');
 
 async function audit(script, args) {
   const { stdout } = await promisify(execFile)(process.execPath, ['--experimental-vm-modules', path.join(HERE, script), ...args],
@@ -117,8 +144,14 @@ if (patchFile) {
 for (const [name, hash] of Object.entries(release.talkOutputs ?? {})) {
   if (owners[name] !== hash) problems.push(`Talk owner ${name} is not its audited ${version} output`);
 }
+// Both compositions and the whole core route are already in this checkout, so this run only verifies them.
+const recordedRoute = TALK_CONSULT_CORE_ROUTE_PROFILES[version];
+const recorded = [core, coreTalk].every(tree => tree.host.status === 'accepted' && tree.talk.status === 'accepted')
+  && same(Object.entries(recordedRoute ?? {}).map(([name, hash]) => `${name} ${hash}`), Object.entries(coreRoute).map(([name, hash]) => `${name} ${hash}`));
+// A recorded release is only ever verified. New digests need the old record removed first.
+if (recordedRoute && !recorded) problems.push(`this checkout records another ${version} composition, so these trees are not the recorded ones`);
 if (core.host.digest === coreTalk.host.digest) problems.push('core and core plus Talk have the same host digest');
-if (release.host.accepted.some(entry => entry.digest === core.host.digest)) problems.push('the core tree has an already accepted host digest');
+if (!recorded && release.host.accepted.some(entry => entry.digest === core.host.digest)) problems.push('the core tree has an already accepted host digest');
 if (!changed.some(name => talkProfile.closure.paths.includes(name))) problems.push('no Talk owner inside the Talk closure, so its digests cannot differ');
 const published = {
   core: core.host.digest, coreTalk: coreTalk.host.digest, talkCore: core.talk.digest, talkCoreTalk: coreTalk.talk.digest, coreRoute,
@@ -128,18 +161,22 @@ const pin = (files, digest) => `Object.freeze({ files: ${files}, digest: '${dige
 // A core that changes nothing in the Talk closure keeps an accepted Talk digest, which is not appended again.
 const talkPins = [[core.talk, `The ${version} core publisher on stock.`], [coreTalk.talk, `Core plus the ${version} Talk publisher.`]]
   .filter(([tree], index, all) => tree.status === 'new' && all.findIndex(([other]) => other.digest === tree.digest) === index)
-  .flatMap(([tree, note]) => [`        // ${note}`, `        ${pin(tree.files, tree.digest)}`]);
+  .flatMap(([tree, note]) => [`      // ${note}`, `      ${pin(tree.files, tree.digest)}`]);
 const ownerLines = Object.entries(coreRoute).map(([name, hash]) => `    '${name}': '${hash}',`);
 const snippets = {
   [release.closureFile]: [`    // The ${version} core publisher on stock.`, `    ${pin(core.host.files, core.host.digest)}`,
     `    // Core plus the ${version} Talk publisher.`, `    ${pin(coreTalk.host.files, coreTalk.host.digest)}`],
-  'talk-consult-runtime-profiles.mjs': talkPins,
+  [talkFile]: talkPins,
   'talk-consult-runtime-core-profiles.mjs': [`  // The ${changed.length} owners of the ${version} Talk publisher (\`after\`)${release.coreOwners ? ` and the core-owned ${release.coreOwners.join(', ')}` : ''}. All must match for the core route.`,
     `  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists ${version}.`,
     `  '${version}': Object.freeze({`, ...ownerLines, '  }),'],
   [release.test]: [`const PUBLISHED = Object.freeze(${JSON.stringify(published, null, 2).replace(/"/gu, '\'')});`],
 };
-console.log(JSON.stringify({ version, core, coreTalk, talkOwners: owners, coreRoute, problems }, null, 2));
+console.log(JSON.stringify({ version, core, coreTalk, talkOwners: owners, coreRoute, recorded, problems }, null, 2));
+if (recorded && !problems.length) {
+  console.error('\nVerified: this checkout already records both compositions and the core route. Nothing to write.');
+  process.exit(0);
+}
 for (const [file, lines] of Object.entries(snippets)) console.log(`\n// ${file}\n${lines.join('\n')}`);
 console.log(`\n// Composed-case tests, after applying:\n// env -i HOME=<scratch>/home TMPDIR=<scratch>/tmp PATH=/opt/homebrew/bin:/usr/bin:/bin \\
 //   OPENCLAW_PROFILE_BYTES=<stock> OPENCLAW_PROFILE_COMPOSED_BYTES=${talkRoot} OPENCLAW_TALK_PROFILE_BYTES=${talkRoot} \\
@@ -166,7 +203,7 @@ const after = (accepted, lines) => {
   return [line, `${line}${lines.join('\n')}\n`];
 };
 await replaceOnce(release.closureFile, ...after(release.host.accepted, snippets[release.closureFile]));
-if (talkPins.length) await replaceOnce('talk-consult-runtime-profiles.mjs', ...after(talkProfile.closure.accepted, talkPins));
+if (talkPins.length) await replaceOnce(talkFile, ...after(talkProfile.closure.accepted, talkPins));
 await replaceOnce('talk-consult-runtime-core-profiles.mjs', '  }),\n});\n', `  }),\n${snippets['talk-consult-runtime-core-profiles.mjs'].join('\n')}\n});\n`);
 await replaceOnce(release.test, 'const PUBLISHED = undefined;\n', `// Written by audit-composed-release.mjs --apply.\n${snippets[release.test][0]}\n`);
-console.error(`\nApplied to ${release.closureFile}, talk-consult-runtime-profiles.mjs, talk-consult-runtime-core-profiles.mjs and ${release.test}.`);
+console.error(`\nApplied to ${release.closureFile}, ${talkFile}, talk-consult-runtime-core-profiles.mjs and ${release.test}.`);

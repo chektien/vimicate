@@ -25,6 +25,9 @@ const listDigest = list => `${list.length}:${sha256(JSON.stringify(list))}`;
 // Schema 24 is the 152-file list that adds history-proof.mjs, the read-only history completeness proof.
 // Schema 25 is the 168-file list that adds the 2026.12.10 host closure, history profile and stock Talk closure.
 // Schema 26 is the 184-file list that adds the 2026.12.11 host closure, history profile and stock Talk closure.
+// Schema 27 is the 200-file list that adds the 2026.12.13 host closure, history profile and stock Talk closure.
+// Schema 28 is the 227-file list that adds the 2026.12.14 host closure, history profile and stock Talk closure, and the
+// eleven per-release Talk profile files split out of talk-consult-runtime-profiles.mjs.
 const PINNED = {
   1: ['23:cb17aa69a200ac6501db58f69b1acb123ee840fb0ed53ffed2b26abf1bb3ce65'],
   2: ['25:8a9451a201b3208fe516cd69396b8a294a136cfb7967404166b45a32b788d57a'],
@@ -53,6 +56,8 @@ const PINNED = {
   24: ['152:fac3fdf6cb84f64ba45b666ea69de61bc213bd1299e59e7b953f205f6e1ec693'],
   25: ['168:4def370eeb4466f315fab780ce87e2a427723f68e21dbe60563cfae7b7e3b664'],
   26: ['184:47c063b01c92c97bb1e2fd91bcdd6016035dd5292b3c0635901a8bc95e29f0ce'],
+  27: ['200:582aba16d65bdf27993353f9a9ef3585813d757515fa7de42108dafdfbbce649'],
+  28: ['227:32e0d6f812b32fe9ebad2cee4590e76397ed5f752c21b02894266afec7bbaaf1'],
 };
 const [V19_83, V19_99] = ACCEPTED_PAYLOAD_FILES[19];
 const [V20_115] = ACCEPTED_PAYLOAD_FILES[20];
@@ -62,12 +67,16 @@ const [V23_151] = ACCEPTED_PAYLOAD_FILES[23];
 const [V24_152] = ACCEPTED_PAYLOAD_FILES[24];
 const [V25_168] = ACCEPTED_PAYLOAD_FILES[25];
 const [V26_184] = ACCEPTED_PAYLOAD_FILES[26];
+const [V27_200] = ACCEPTED_PAYLOAD_FILES[27];
+const [V28_227] = ACCEPTED_PAYLOAD_FILES[28];
 const DECEMBER4 = V19_99.filter(name => !V19_83.includes(name));
 const DECEMBER5 = V20_115.filter(name => !V19_99.includes(name));
 const DECEMBER6 = V21_133.filter(name => !V20_115.includes(name));
 const DECEMBER7 = V22_149.filter(name => !V21_133.includes(name));
 const DECEMBER10 = V25_168.filter(name => !V24_152.includes(name));
 const DECEMBER11 = V26_184.filter(name => !V25_168.includes(name));
+const DECEMBER13 = V27_200.filter(name => !V26_184.includes(name));
+const DECEMBER14 = V28_227.filter(name => !V27_200.includes(name));
 
 test('every accepted payload list is pinned and the current list is the newest list of the current schema', () => {
   const actual = Object.fromEntries(Object.entries(ACCEPTED_PAYLOAD_FILES).map(([schema, lists]) => [schema, lists.map(listDigest)]));
@@ -105,11 +114,19 @@ test('every accepted payload list is pinned and the current list is the newest l
   assert.equal(DECEMBER11.length, 16);
   assert.ok(DECEMBER11.every(name => name.includes('december11')));
   assert.ok(V25_168.every(name => V26_184.includes(name)));
+  assert.equal(DECEMBER13.length, 16);
+  assert.ok(DECEMBER13.every(name => name.includes('december13')));
+  assert.ok(V26_184.every(name => V27_200.includes(name)));
+  assert.equal(DECEMBER14.length, 27);
+  assert.equal(DECEMBER14.filter(name => name.includes('december14')).length, 17);
+  assert.deepEqual(DECEMBER14.filter(name => !name.includes('december14')).map(name => /^talk-consult-profile-(?:november|december)\d+\.mjs$/u.test(name)),
+    Array(10).fill(true));
+  assert.ok(V27_200.every(name => V28_227.includes(name)));
 });
 
 async function fixture(t, names, overrides = {}) {
   const exact = list => names.length === list.length && names.every(name => list.includes(name));
-  const schemaVersion = exact(V26_184) ? 26 : exact(V25_168) ? 25 : exact(V24_152) ? 24 : exact(V23_151) ? 23 : exact(V22_149) ? 22 : exact(V21_133) ? 21 : exact(V20_115) ? 20 : 19;
+  const schemaVersion = exact(V28_227) ? 28 : exact(V27_200) ? 27 : exact(V26_184) ? 26 : exact(V25_168) ? 25 : exact(V24_152) ? 24 : exact(V23_151) ? 23 : exact(V22_149) ? 22 : exact(V21_133) ? 21 : exact(V20_115) ? 20 : 19;
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-s19-integrity-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const files = {};
@@ -225,11 +242,33 @@ test('schema 26 accepts its own list, refuses it without one 12.11 file or with 
   }
 });
 
-test('the v19 to v26 lists are not accepted under another or a malformed schema version', async t => {
+test('schema 27 accepts its own list, refuses it without one 12.13 file or with an unknown file, and refuses the v26 list', async t => {
+  const { root: current } = await fixture(t, V27_200, { schemaVersion: 27 });
+  assert.equal((await verifyArtifactIntegrity(current)).schemaVersion, 27);
+  for (const names of [V27_200.filter(name => name !== 'host-closure-december13-i.mjs'), V27_200.filter(name => name !== 'talk-closure-december13-e.mjs'),
+    V27_200.filter(name => name !== 'sqlite-history-profiles-december13.mjs'), [...V27_200, 'unlisted.mjs'], V26_184]) {
+    const { root } = await fixture(t, names, { schemaVersion: 27 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+});
+
+test('schema 28 accepts its own list, refuses it without one 12.14 or Talk profile file or with an unknown file, and refuses the v27 list', async t => {
+  const { root: current } = await fixture(t, V28_227, { schemaVersion: 28 });
+  assert.equal((await verifyArtifactIntegrity(current)).schemaVersion, 28);
+  for (const names of [V28_227.filter(name => name !== 'host-closure-december14-i.mjs'), V28_227.filter(name => name !== 'talk-closure-december14-e.mjs'),
+    V28_227.filter(name => name !== 'sqlite-history-profiles-december14.mjs'), V28_227.filter(name => name !== 'talk-consult-profile-november7.mjs'),
+    [...V28_227, 'unlisted.mjs'], V27_200]) {
+    const { root } = await fixture(t, names, { schemaVersion: 28 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+});
+
+test('the v19 to v28 lists are not accepted under another or a malformed schema version', async t => {
   for (const [names, versions] of [[V19_83, [18, 20, '19', 19.5, null]], [V19_99, [18, 20, '19', 19.5, null]], [V20_115, [19, 21, '20', 20.5, null]],
     [V21_133, [20, 22, '21', 21.5, null]], [V22_149, [21, 23, '22', 22.5, null]],
     [V23_151, [22, 24, '23', 23.5, null]], [V24_152, [23, 25, '24', 24.5, null]],
-    [V25_168, [24, 26, '25', 25.5, null]], [V26_184, [25, 27, '26', 26.5, null]]]) {
+    [V25_168, [24, 26, '25', 25.5, null]], [V26_184, [25, 27, '26', 26.5, null]],
+    [V27_200, [26, 28, '27', 27.5, null]], [V28_227, [27, 29, '28', 28.5, null]]]) {
     for (const schemaVersion of versions) {
       const { root } = await fixture(t, names, { schemaVersion });
       await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
