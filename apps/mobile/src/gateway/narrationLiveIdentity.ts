@@ -27,3 +27,22 @@ export function identifyCanonicalNarrationAliases(messages: WorkspaceMessage[]) 
   });
   return changed ? identified : messages;
 }
+
+/** Unique row IDs rule out same-ID enrichment and conflicts. Complete
+ * narration already has both coordinates that a live alias could supply.
+ * For partial rows, ask the canonical owner rather than guessing from an ID.
+ * Publication identities also cover questions and submission receipts. */
+export function distinctTranscriptRows(messages: WorkspaceMessage[], publicationKey: (row: WorkspaceMessage) => string) {
+  const ids = new Set<string>();
+  const keys = new Set<string>();
+  let checkAliases = false;
+  for (const row of messages) {
+    if (ids.has(row.id)) return false;
+    ids.add(row.id);
+    if (row.role === 'narration' && (!row.transcriptSessionId || !row.narrationItemId)) checkAliases = true;
+    const key = publicationKey(row);
+    if (keys.has(key)) return false;
+    keys.add(key);
+  }
+  return !checkAliases || identifyCanonicalNarrationAliases(messages) === messages;
+}

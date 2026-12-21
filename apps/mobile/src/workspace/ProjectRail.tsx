@@ -4,7 +4,7 @@ import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View, type 
 import { colors, type } from '../theme/tokens';
 import type { WorkspaceProject } from './workspaceTypes';
 import { tintForWorkspaceGroup, workspaceGroupTintMap } from './workspaceGroupTint';
-import { projectRunGlyph } from './runProjectPresentation';
+import { projectCardGlyph } from './runProjectPresentation';
 import { projectRevealPosition, shouldRevealProjectIndex, type ProjectRailVisibleRange } from './projectRailViewport';
 import { workspaceFontMetrics } from '../ui/workspaceTypography';
 import { projectHierarchyMeta, projectParentLabel } from './projectHierarchyPresentation';
@@ -48,7 +48,7 @@ export const ProjectRail = memo(function ProjectRail({ projects, emptyLabel, act
   const { fontScale: systemFontScale, scale: pixelScale } = useWindowDimensions();
   const visibleRange = useRef<ProjectRailVisibleRange>(null);
   const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(new Set());
-  const pulse = useProjectRunPulse(visible && projects.some(project => visibleKeys.has(project.sessionKey) && projectRunGlyph(project.runPhase)?.tone === 'running'));
+  const pulse = useProjectRunPulse(visible && projects.some(project => visibleKeys.has(project.sessionKey) && projectCardGlyph(project)?.tone === 'running'));
   const onViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<WorkspaceProject>[] }) => {
     const items = viewableItems.filter(item => item.isViewable);
     const indices = items.flatMap(item => item.index === null ? [] : [item.index]);

@@ -1,12 +1,12 @@
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { colors, type } from '../theme/tokens';
-import { projectRunGlyph } from './runProjectPresentation';
+import { projectCardGlyph } from './runProjectPresentation';
 import type { WorkspaceProject } from './workspaceTypes';
 
 export function ProjectRunDot({ project, opacity }: {
   project: WorkspaceProject; opacity: Animated.Value;
 }) {
-  const glyph = projectRunGlyph(project.runPhase);
+  const glyph = projectCardGlyph(project);
   // Draw circular states geometrically so their centres do not depend on a
   // font's baseline. The slot stays transparent on every card background.
   if (glyph) return <View style={styles.slot}>

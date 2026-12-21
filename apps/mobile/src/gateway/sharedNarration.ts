@@ -153,10 +153,22 @@ export function mergeSharedNarration(messages: WorkspaceMessage[], narration: Wo
  * narration. Correlate only an exact, timestamp-near, one-to-one pair. Equal
  * text in multiple turns remains deliberately ambiguous and is never merged. */
 function nativeNarrationMatches(messages: WorkspaceMessage[], narration: WorkspaceMessage[]) {
+  // Exact text is necessary but never sufficient. Only narrow the search,
+  // leaving every ownership, time and ambiguity check below intact.
+  const byText = new Map<string, WorkspaceMessage[]>();
+  for (const message of messages) {
+    if (message.role !== 'assistant' || message.source !== 'history') continue;
+    const matching = byText.get(message.text);
+    if (matching) matching.push(message);
+    else byText.set(message.text, [message]);
+  }
+  if (!byText.size) return new Map<string, WorkspaceMessage>();
   const candidates = new Map<string, WorkspaceMessage[]>();
   for (const shared of narration) {
     if (!shared.transcriptSessionId || !shared.narrationItemId) continue;
-    const compatible = messages.filter((message) => nativeNarrationCandidate(message, shared));
+    const possible = byText.get(shared.text);
+    if (!possible) continue;
+    const compatible = possible.filter(message => nativeNarrationCandidate(message, shared));
     const exact = compatible.filter(message => message.id === shared.id
       || message.cliProvenance?.kind === 'claude-native' && message.cliProvenance.externalId === shared.id
       || message.narrationItemId === shared.narrationItemId);
@@ -252,7 +264,9 @@ function opaqueID(value: unknown, label: string) {
 }
 function boundedText(value: unknown) {
   const parsed = text(value);
-  if (!parsed || utf8ByteLength(parsed) > MAX_TEXT_BYTES) throw new Error('Shared narration text is invalid.');
+  // Three UTF-8 bytes per UTF-16 code unit is a safe upper bound, even
+  // for unpaired surrogates. Only walk text that could exceed the cap.
+  if (!parsed || (parsed.length * 3 > MAX_TEXT_BYTES && utf8ByteLength(parsed) > MAX_TEXT_BYTES)) throw new Error('Shared narration text is invalid.');
   return parsed;
 }
 function utf8ByteLength(value: string) {

@@ -13,6 +13,7 @@ import { HOST_CLOSURE_DECEMBER_10 } from './runtime-closure-december10.mjs';
 import { HOST_CLOSURE_DECEMBER_11 } from './runtime-closure-december11.mjs';
 import { HOST_CLOSURE_DECEMBER_13 } from './runtime-closure-december13.mjs';
 import { HOST_CLOSURE_DECEMBER_14 } from './runtime-closure-december14.mjs';
+import { HOST_CLOSURE_DECEMBER_15 } from './runtime-closure-december15.mjs';
 
 /**
  * From 2026.11.5 (#175837) plugin RPC handlers no longer see the native run
@@ -77,6 +78,10 @@ export const DISPATCH_PROFILES = {
   // from chunk names and moved code. Visibility is still the caller's, and session membership facts are now read in
   // pages of 128 keys with the same rows.
   '2026.12.14': { pins: {}, closure: HOST_CLOSURE_DECEMBER_14 },
+  // 12.15 keeps the dispatch SDK, in-process dispatch and the describe handler in `sessions-read` equal to 12.14 apart
+  // from chunk names. The only change in `sessions-read` is detached-archive timing on cold-storage status, which
+  // `sessions.describe` does not call. Visibility is still the caller's.
+  '2026.12.15': { pins: {}, closure: HOST_CLOSURE_DECEMBER_15 },
 };
 
 /** Native describe hides a session it will not show this caller with this error. */

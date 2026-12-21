@@ -45,7 +45,7 @@ async function resolveAuditedRuntime(target) {
 
 // The checkout's audited runtime boundary. A candidate is checked with these only when the selected
 // build carries the same bytes, so the result describes the plugin that will run.
-const BOUNDARY_SOURCE = /^(?:sqlite-history-profiles.*|runtime-closure-.*|host-closure-.*|session-run-truth-dispatch|session-run-truth-profiles-.*|talk-consult-runtime(?:-profiles|-core-profiles)?|talk-closure-.*)\.mjs$/u;
+const BOUNDARY_SOURCE = /^(?:sqlite-history-profiles.*|runtime-closure-.*|host-closure-.*|session-run-truth-dispatch|session-run-truth-profiles-.*|talk-consult-runtime(?:-profiles|-core-profiles)?|talk-consult-profile-.*|talk-closure-.*)\.mjs$/u;
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
 /** The candidate must be an existing unpacked OpenClaw package of exactly `auditedRuntime`. */
@@ -94,7 +94,7 @@ async function verifyCandidatePackage(root, auditedRuntime, build, grant) {
  * How the selected build will treat Live Voice on this candidate, by reading files only. `admitted` needs
  * the audited Talk route closure. A release that requires its core route then needs every core-route
  * owner, or a listed release whose route owner keeps the stock session-route shape (2026.12.7,
- * 2026.12.10, 2026.12.11, 2026.12.13 and 2026.12.14), where ACP-bound threads are still refused per thread. Otherwise (2026.11.7) the exact
+ * 2026.12.10, 2026.12.11, 2026.12.13, 2026.12.14 and 2026.12.15), where ACP-bound threads are still refused per thread. Otherwise (2026.11.7) the exact
  * core owners still give the native route, and stock bytes leave the plugin's own hook guard, which
  * OpenClaw runs only with the conversation-access grant. Without admission the plugin blocks every
  * consult fail-closed and the rest of it is unaffected.

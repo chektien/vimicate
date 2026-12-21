@@ -230,11 +230,11 @@ export async function runChecks({ report, pass, expected, dirs, password, model,
   // Attribution itself works only if the calls known to read through the transcript worker show it.
   // 12.13 authorizes describe from its prepared session rows with the same sharing policy, so an absent session named
   // only inside `routes` opens no worker there. `runs.read` names it as a session field, and the Gateway still looks it up.
-  const transcriptReads = ['billing.read untouched', ...(['2026.12.13', '2026.12.14'].includes(report.version) ? [] : ['billing.read absent']), 'runs.read absent', 'history.family page', 'registry.read'];
+  const transcriptReads = ['billing.read untouched', ...(['2026.12.13', '2026.12.14', '2026.12.15'].includes(report.version) ? [] : ['billing.read absent']), 'runs.read absent', 'history.family page', 'registry.read'];
   for (const rpc of transcriptReads) assert.ok(report.reach[rpc].workers['config/sessions/session-transcript.worker.js']?.length > 20, `${rpc} worker attribution`);
   for (const rpc of ['billing.read untouched', 'runs.read untouched']) assert.ok(report.reach[rpc].workers['state/openclaw-state-read.worker.js']?.length > 10, `${rpc} state worker attribution`);
   // 12.10, 12.11 and 12.13 read a cold row's facts without storing them, so their unindexed reads run in the state reader, as untouched ones do.
-  const rowWriter = ['2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14'].includes(report.version) ? ['state/openclaw-state-read.worker.js', 10] : ['infra/sqlite-store.worker.js', 40];
+  const rowWriter = ['2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15'].includes(report.version) ? ['state/openclaw-state-read.worker.js', 10] : ['infra/sqlite-store.worker.js', 40];
   for (const rpc of ['billing.read unindexed', 'runs.read unindexed']) assert.ok(report.reach[rpc].workers[rowWriter[0]]?.length > rowWriter[1], `${rpc} row backfill attribution`);
   if (report.version !== '2026.11.6') assert.deepEqual(unpinned, {}, 'every module an RPC repeatably executes is pinned by its own loader');
   pass(report.version === '2026.11.6' ? 'reach measured per RPC, 11.6 pins are not a measured boundary' : 'every module an RPC repeatably executes is pinned by the loader that serves it');

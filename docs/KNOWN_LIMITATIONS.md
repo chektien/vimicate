@@ -19,8 +19,9 @@ or a supported production deployment.
   need your own Apple development signing and a reachable, authenticated host.
 - Contributor builds have OTA updates disabled. Native changes require a new
   app build even when using your own OTA configuration.
-- Live Voice can start on stock OpenClaw 2026.12.10, 2026.12.7, 2026.12.11, 2026.12.13 and 2026.12.14. Spoken
-  requests run on the thread's own model. The app refuses a call in a thread
+- Live Voice can start on stock OpenClaw 2026.12.7, 2026.12.10, 2026.12.11,
+  2026.12.13, 2026.12.14 and 2026.12.15. Spoken requests run on the thread's
+  own model. The app refuses a call in a thread
   bound to an external ACP agent, in a thread whose model selection is locked
   and in a thread whose model the plugin cannot confirm. That check runs once,
   when a call starts. The routing was checked by running

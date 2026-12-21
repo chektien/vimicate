@@ -99,7 +99,7 @@ test('12.14 binds native history and authorized dispatch to the same complete pi
     assert.ok(SQLITE_HISTORY_SUPPORTED_RUNTIMES.includes(rollback), rollback);
   }
   assert.ok(SQLITE_HISTORY_SUPPORTED_RUNTIMES.includes(version));
-  for (const unaudited of ['2026.12.12', '2026.12.15', '2026.12.14-1', '2026.12.14-beta.1', '2026.12.15-beta.1']) {
+  for (const unaudited of ['2026.12.12', '2026.12.16', '2026.12.14-1', '2026.12.14-beta.1', '2026.12.15-beta.1']) {
     assert.equal(Object.hasOwn(PROFILES, unaudited) || Object.hasOwn(DISPATCH_PROFILES, unaudited), false, unaudited);
   }
   const paths = HOST_CLOSURE_DECEMBER_14.paths, names = new Set(paths);

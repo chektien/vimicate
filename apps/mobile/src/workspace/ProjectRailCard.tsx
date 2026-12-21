@@ -6,7 +6,7 @@ import { questionDeliveryMarker, pendingQuestionLabel } from '../questions/pendi
 import { workspaceFontMetrics } from '../ui/workspaceTypography';
 import { ProjectRunDot } from './ProjectRunDot';
 import { projectRailVoiceLabel } from './projectRailVoice';
-import { projectRunFailureMeta, projectRunGlyph, projectRunLabel } from './runProjectPresentation';
+import { projectCardGlyph, projectRunFailureMeta } from './runProjectPresentation';
 import type { WorkspaceProject } from './workspaceTypes';
 
 export type ProjectRailCardProps = {
@@ -36,6 +36,7 @@ export type ProjectRailCardProps = {
 
 /** Compared by its props, so every input is a scalar, the project or a stable callback. */
 export const ProjectRailCard = memo(function ProjectRailCard({ project, index, sortMode, active, activeFamily, cursor, collapsed, threadsFolded, voice, parentLabel, hierarchyMeta, tint, age, fontScale, systemFontScale, pixelScale, pulse, onSelect, onToggleFold, onToggleStar }: ProjectRailCardProps) {
+  const glyph = projectCardGlyph(project);
   const questionLabel = pendingQuestionLabel(project, threadsFolded);
   const { label: deliveryLabel, failed: deliveryFailed } = questionDeliveryMarker(project, threadsFolded);
   const voiceLabel = projectRailVoiceLabel(voice);
@@ -44,7 +45,7 @@ export const ProjectRailCard = memo(function ProjectRailCard({ project, index, s
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected: active }}
-        accessibilityLabel={`${project.name}, ${parentLabel ? `thread in ${parentLabel}` : 'project'}, ${projectRunLabel(project.runPhase)}${!projectRunGlyph(project.runPhase) && project.unread ? ', unread output' : ''}${questionLabel ? `, ${questionLabel}` : ''}${deliveryLabel ? `, ${deliveryLabel}` : ''}${voiceLabel ? `, ${voiceLabel}` : ''}`}
+        accessibilityLabel={`${project.name}, ${parentLabel ? `thread in ${parentLabel}` : 'project'}, ${glyph?.label ?? 'idle'}${!glyph && project.unread ? ', unread output' : ''}${questionLabel ? `, ${questionLabel}` : ''}${deliveryLabel ? `, ${deliveryLabel}` : ''}${voiceLabel ? `, ${voiceLabel}` : ''}`}
         onPress={() => onSelect(project.sessionKey)}
         style={[styles.rowSelect, { paddingRight: projectCardRightInset(project.kind === 'thread') }, sortMode === 'manual' && project.kind === 'thread' && styles.threadRowSelect]}
       >

@@ -9,6 +9,7 @@ import { TALK_CONSULT_PROFILE_DECEMBER_10 } from './talk-consult-profile-decembe
 import { TALK_CONSULT_PROFILE_DECEMBER_11 } from './talk-consult-profile-december11.mjs';
 import { TALK_CONSULT_PROFILE_DECEMBER_13 } from './talk-consult-profile-december13.mjs';
 import { TALK_CONSULT_PROFILE_DECEMBER_14 } from './talk-consult-profile-december14.mjs';
+import { TALK_CONSULT_PROFILE_DECEMBER_15 } from './talk-consult-profile-december15.mjs';
 
 /**
  * The exact owners `sessions.describe` uses to report a session's model and
@@ -54,4 +55,5 @@ export const TALK_CONSULT_RUNTIME_PROFILES = Object.freeze({
   '2026.12.11': TALK_CONSULT_PROFILE_DECEMBER_11,
   '2026.12.13': TALK_CONSULT_PROFILE_DECEMBER_13,
   '2026.12.14': TALK_CONSULT_PROFILE_DECEMBER_14,
+  '2026.12.15': TALK_CONSULT_PROFILE_DECEMBER_15,
 });

@@ -300,10 +300,11 @@ voice model on the Gateway talks with you and hands spoken requests to the
 thread's own model as ordinary work. The call can continue in the background
 and with the screen locked.
 
-**Live Voice can start on stock OpenClaw 2026.12.10, 2026.12.7, 2026.12.11,
-2026.12.13 and 2026.12.14.** On these releases OpenClaw runs a spoken request as an ordinary turn of the thread. It
-uses the thread's own provider, model, runtime and pinned auth profile, as a
-typed message would. The included plugin recognises this route, and the
+**Live Voice can start on stock OpenClaw 2026.12.7, 2026.12.10, 2026.12.11,
+2026.12.13, 2026.12.14 and 2026.12.15.** On these releases OpenClaw runs a
+spoken request as an ordinary turn of the thread. It uses the thread's
+own provider, model, runtime and pinned auth profile, as a typed message
+would. The included plugin recognises this route, and the
 compatibility checker reports `Live Voice admitted: stock-session-route`. A plugin
 built from an earlier revision of this source refuses the call instead. The
 routing was checked by running OpenClaw's own Talk code against stand-in
@@ -351,7 +352,7 @@ an automatic OpenClaw updater.
 | A setup code fails or has already been used | Generate a fresh code for the same Gateway and complete device approval. |
 | A new thread cannot be created | Send the first prompt in its parent project to initialize the Gateway session. |
 | The agent replies in text instead of showing a question card | Check that the provider and harness support structured questions. |
-| Live Voice says the Gateway can't keep voice work on the thread's model | Read the reason it gives. A locked model selection, a model the plugin cannot confirm, an older plugin build or an OpenClaw release other than 2026.12.10, 2026.12.7, 2026.12.11, 2026.12.13 or 2026.12.14 refuses the call. An ACP-bound thread gets its own message. See [Live Voice](#live-voice). |
+| Live Voice says the Gateway can't keep voice work on the thread's model | Read the reason it gives. A locked model selection, a model the plugin cannot confirm, an older plugin build or an OpenClaw release other than 2026.12.7, 2026.12.10, 2026.12.11, 2026.12.13, 2026.12.14 or 2026.12.15 refuses the call. An ACP-bound thread gets its own message. See [Live Voice](#live-voice). |
 | Shared iCloud Downloads is unavailable | This optional feature needs an iCloud directory on the host. Registered project files work without it. |
 
 For bug reports and source checks, see [Contributing](../CONTRIBUTING.md).

@@ -140,6 +140,16 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
     'realtime-quicksilver-delegation-controller-CtnM4q_y.mjs': '3a6286ab46b9059f80104475e67e51a64cffed20905061a37cea6531cb91632f',
     'agent-command-lvLGo6WX.mjs': '6f15d6f9c3c1f839f62a229131dde582c5def3c87a422704be9932114e8f1ad5',
   }),
+  // The 5 owners of the 2026.12.15 Talk publisher (`after`) and the core-owned agent-command-ClyjM7q8.mjs. All must match for the core route.
+  // Stock, core only or any mix is not the core route. It gets Live Voice only if TALK_CONSULT_STOCK_ROUTE_PROFILES lists 2026.12.15.
+  '2026.12.15': Object.freeze({
+    'agent-consult-tool-BQkI9mvM.mjs': '434ae0bb098a0c4ca61f3c2de9652e07af00a05bb02dbca64f948cc6bb5581ae',
+    'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+    'handlers-BTy0oT0k.mjs': 'd92e4977daf2b44fc65d7f55afa2258096c41931e6a00765c51a360a72e9cb1c',
+    'plugin-sdk/realtime-voice-provider.js': '6f643caa6ba2f9a498ef4ea84747a402a14330cf520f3772a708538b8f0b90a2',
+    'realtime-quicksilver-delegation-controller-R73f9W5u.mjs': '15c4d7def90209c61167dddaf98a5d0a5a8fbefc21276840ba6901151f2b47dc',
+    'agent-command-ClyjM7q8.mjs': 'bb3d98c48a40b6337eedf0e318021acc88b3686ea2dac0ce68ef297f6a85f285',
+  }),
 });
 
 /**
@@ -148,7 +158,7 @@ export const TALK_CONSULT_CORE_ROUTE_PROFILES = Object.freeze({
  * `agentCommandFromGatewayIngress` with `allowModelOverride: false` inside the session's own turn, so
  * it uses the thread's provider, model, runtime and pinned auth profile as a typed message would. A
  * behavioural probe of the stock npm packages on 13 December 2026 (2026.12.7 and 2026.12.10), 14 December
- * (2026.12.11), 17 December (2026.12.13) and 18 December (2026.12.14) confirmed that for embedded, Claude CLI, Codex-runtime and auth-pinned threads, through both the
+ * (2026.12.11), 17 December (2026.12.13), 18 December (2026.12.14) and 19 December (2026.12.15) confirmed that for embedded, Claude CLI, Codex-runtime and auth-pinned threads, through both the
  * session runtime and the host consult runner. The plugin reports an ACP-bound thread on these releases as `acp-session`, and the app
  * refuses Live Voice there.
  *
@@ -163,4 +173,5 @@ export const TALK_CONSULT_STOCK_ROUTE_PROFILES = Object.freeze({
   '2026.12.11': Object.freeze({ owner: 'handlers-DztDytir.mjs' }),
   '2026.12.13': Object.freeze({ owner: 'handlers-DO5mAKKc.mjs' }),
   '2026.12.14': Object.freeze({ owner: 'handlers-Dzn8Ye2M.mjs' }),
+  '2026.12.15': Object.freeze({ owner: 'handlers-BTy0oT0k.mjs' }),
 });

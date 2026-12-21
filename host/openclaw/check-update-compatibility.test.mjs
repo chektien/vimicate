@@ -48,7 +48,8 @@ test('preflight blocks unaudited runtimes and duplicate discovery before lifecyc
   await checkUpdateCompatibility(config, '2026.12.11');
   await checkUpdateCompatibility(config, '2026.12.13');
   await checkUpdateCompatibility(config, '2026.12.14');
-  for (const unaudited of ['2026.12.1', '2026.12.2', '2026.12.8', '2026.12.9', '2026.12.12', '2026.12.3-1', '2026.12.4-1', '2026.12.5-1', '2026.12.6-1', '2026.12.7-1', '2026.12.10-1', '2026.12.11-1', '2026.12.13-1', '2026.12.14-1']) {
+  await checkUpdateCompatibility(config, '2026.12.15');
+  for (const unaudited of ['2026.12.1', '2026.12.2', '2026.12.8', '2026.12.9', '2026.12.12', '2026.12.3-1', '2026.12.4-1', '2026.12.5-1', '2026.12.6-1', '2026.12.7-1', '2026.12.10-1', '2026.12.11-1', '2026.12.13-1', '2026.12.14-1', '2026.12.15-1']) {
     await assert.rejects(checkUpdateCompatibility(config, unaudited), /no audited compatibility/);
   }
   await assert.rejects(checkUpdateCompatibility(config, '2026.11.5'), /no audited compatibility/);
@@ -71,7 +72,7 @@ test('preflight blocks unaudited runtimes and duplicate discovery before lifecyc
   await checkUpdateCompatibility({}, undefined);
 });
 
-// The 12.3 to 12.14 boundary owner a one-byte variant changes is the Claude CLI session history index the rows patch.
+// The 12.3 to 12.15 boundary owner a one-byte variant changes is the Claude CLI session history index the rows patch.
 const CANDIDATE_RELEASES = {
   '2026.12.3': { closure: 'runtime-closure-december3.mjs', name: 'HOST_CLOSURE_DECEMBER_3', owner: 'infra/shared-worker-host-cli-session-history-C7XozC0W.mjs' },
   '2026.12.4': { closure: 'runtime-closure-december4.mjs', name: 'HOST_CLOSURE_DECEMBER_4', owner: 'infra/shared-worker-host-cli-session-history-Bww0uBv2.mjs' },
@@ -88,6 +89,8 @@ const CANDIDATE_RELEASES = {
     stub: 'session-row-projection-CzwBsfCN.mjs' },
   '2026.12.14': { closure: 'runtime-closure-december14.mjs', name: 'HOST_CLOSURE_DECEMBER_14', owner: 'infra/shared-worker-host-cli-session-history-7xwq1AZl.mjs',
     stub: 'session-row-projection-Dn1m0sQY.mjs' },
+  '2026.12.15': { closure: 'runtime-closure-december15.mjs', name: 'HOST_CLOSURE_DECEMBER_15', owner: 'infra/shared-worker-host-cli-session-history-KUcyElso.mjs',
+    stub: 'session-row-projection-DJfkkIez.mjs' },
 };
 const candidateRoots = await Promise.all(['OPENCLAW_PROFILE_BYTES', 'OPENCLAW_PROFILE_COMPOSED_BYTES'].map(async name => {
   const supplied = process.env[name];
@@ -165,6 +168,13 @@ test('a candidate package must be the audited composition of the exact target be
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.14', { packageRoot: fake1214 }),
     /not an audited 2026\.12\.14 composition: closure: missing module: /u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.14', { packageRoot: fake1213 }), /Candidate OpenClaw package is not 2026\.12\.14/u);
+  const fake1215 = path.join(root, 'openclaw-1215');
+  await fs.mkdir(path.join(fake1215, 'dist'), { recursive: true });
+  await fs.writeFile(path.join(fake1215, 'package.json'), JSON.stringify({ name: 'openclaw', version: '2026.12.15' }));
+  await fs.writeFile(path.join(fake1215, 'dist', 'chat-history-pages-FFjtXt6B.mjs'), 'throw new Error("imported");');
+  await assert.rejects(checkUpdateCompatibility(config, '2026.12.15', { packageRoot: fake1215 }),
+    /not an audited 2026\.12\.15 composition: closure: missing module: /u);
+  await assert.rejects(checkUpdateCompatibility(config, '2026.12.15', { packageRoot: fake1214 }), /Candidate OpenClaw package is not 2026\.12\.15/u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { packageRoot: 'relative' }), /absolute directory/u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { requireLiveVoice: true }), /only be required of an unpacked candidate/u);
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { packageRoot: path.join(root, 'missing') }), /does not exist/u);
@@ -197,13 +207,18 @@ test('a candidate package must be the audited composition of the exact target be
   const skipped = await execFileAsync(process.execPath, [cli, disabledPath, '--tag', '2026.12.3', '--package', fake]);
   assert.match(skipped.stdout, /would not load the Vimicate plugin \(not configured\); the candidate package exists but its boundary was NOT checked/u);
   assert.doesNotMatch(skipped.stdout, /boundary passed/u);
-  // A build whose boundary differs from this checkout cannot vouch for a candidate.
+  // A self-consistent artifact with a different per-release Talk profile cannot vouch for this checkout.
+  await fs.appendFile(path.join(selected, 'talk-consult-profile-december15.mjs'), '\n');
+  await fs.rm(path.join(selected, 'vimicate-build.json'));
+  await writeArtifactIntegrity(selected);
+  await assert.rejects(checkUpdateCompatibility(config, '2026.12.15', { packageRoot: fake1215 }), /audited runtime boundary/u);
+  // An unsealed change fails the integrity check first.
   const profile = path.join(selected, 'sqlite-history-profiles-december3.mjs');
   await fs.appendFile(profile, '\n// different audit\n');
   await assert.rejects(checkUpdateCompatibility(config, '2026.12.3', { packageRoot: fake }), /integrity mismatch/u);
 });
 
-test('the 12.3 to 12.14 stock and composed candidates pass and a one-byte variant is refused', { skip: !candidateRoots.some(Boolean) }, async t => {
+test('the 12.3 to 12.15 stock and composed candidates pass and a one-byte variant is refused', { skip: !candidateRoots.some(Boolean) }, async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-update-package-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const selected = path.join(root, 'current');
@@ -347,7 +362,7 @@ test('a plugin OpenClaw would not load is never checked and cannot satisfy a Liv
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const selected = path.join(root, 'current');
   await buildSqlitePlugin(selected);
-  for (const version of ['2026.12.14', '2026.12.13', '2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
+  for (const version of ['2026.12.15', '2026.12.14', '2026.12.13', '2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
     const fake = await emptyCandidate(root, version);
     const load = config => ({ plugins: { ...config.plugins, load: { paths: [selected] } } });
     for (const [reason, config] of NOT_LOADING) await assertRefused(root, load(config), version, fake, reason);
@@ -366,7 +381,7 @@ test('an entry the loader or the plugin would refuse before registration never p
   const selected = path.join(root, 'current');
   await buildSqlitePlugin(selected);
   const cases = await unregistrable(root);
-  for (const version of ['2026.12.14', '2026.12.13', '2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
+  for (const version of ['2026.12.15', '2026.12.14', '2026.12.13', '2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
     const fake = await emptyCandidate(root, version);
     for (const [, entry, reason] of cases) await assertRefused(root, withEntry(selected, entry), version, fake, reason);
     // Positive controls: a complete entry reaches the candidate boundary with or without `enabled`.
@@ -499,7 +514,7 @@ test('only the canonical entry the loader would resolve can satisfy a Live Voice
   // Each build is moved alone, and its `../outside.mjs` still exists there.
   await fs.mkdir(path.join(root, 'alone'));
   await fs.copyFile(path.join(builds, 'outside.mjs'), path.join(root, 'alone', 'outside.mjs'));
-  for (const version of ['2026.12.14', '2026.12.13', '2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
+  for (const version of ['2026.12.15', '2026.12.14', '2026.12.13', '2026.12.11', '2026.12.10', '2026.12.7', '2026.12.6', '2026.12.5', '2026.12.4', '2026.12.3', '2026.11.11']) {
     const fake = await emptyCandidate(root, version);
     for (const { label, directory, reason, admitted } of entries) {
       // Each build is checked alone, so a sibling never stands in for it.
@@ -541,12 +556,12 @@ test('only the canonical entry the loader would resolve can satisfy a Live Voice
     /registers with different code \(index\.mjs\)/u);
 });
 
-// Real 11.7, 11.11 and 12.3 to 12.14 trees (stock or composed) named by the profile variables.
+// Real 11.7, 11.11 and 12.3 to 12.15 trees (stock or composed) named by the profile variables.
 const releaseRoots = (await Promise.all(['OPENCLAW_PROFILE_BYTES', 'OPENCLAW_PROFILE_COMPOSED_BYTES', 'OPENCLAW_TALK_PROFILE_BYTES'].map(async name => {
   const supplied = process.env[name];
   if (!supplied) return undefined;
   const { version } = JSON.parse(await fs.readFile(path.join(supplied, 'package.json'), 'utf8'));
-  return ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14'].includes(version) ? { root: await fs.realpath(supplied), version } : undefined;
+  return ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15'].includes(version) ? { root: await fs.realpath(supplied), version } : undefined;
 }))).filter(Boolean).filter((item, index, all) => all.findIndex(other => other.root === item.root) === index);
 
 test('on a real candidate only a configuration that loads the plugin is checked or admitted', { skip: releaseRoots.length === 0 }, async t => {

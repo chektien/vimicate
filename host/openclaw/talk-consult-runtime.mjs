@@ -7,7 +7,7 @@ import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_STOCK_ROUTE_PROFILES } f
 
 /**
  * Loads the Talk consult route owners. The audited route profiles live in
- * `talk-consult-runtime-profiles.mjs` (an index of one file per release) and the core-route owner profiles in
+ * `talk-consult-runtime-profiles.mjs` (an index of one file per release) and both the core and stock route owners in
  * `talk-consult-runtime-core-profiles.mjs`. Both are re-exported here under
  * their original names.
  */

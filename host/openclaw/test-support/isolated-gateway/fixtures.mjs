@@ -1,5 +1,7 @@
 /** The fixture owners of each audited release, used by run.mjs, one entry per release. */
 export const FIXTURES = {
+  // 12.15 renames the 12.14 fixture owners and keeps their exports.
+  '2026.12.15': { io: 'io.runtime-BCxZjSsg.mjs', accessor: 'session-accessor-jNOF1aNv.mjs', events: 'agent-events-C2qYxkS1.mjs', drift: 'transcript-payload-read-fZhooXTJ.mjs', shareReset: true },
   // 12.14 renames the 12.13 fixture owners and keeps their exports.
   '2026.12.14': { io: 'io.runtime-t6Lf3OBy.mjs', accessor: 'session-accessor-CpQuiIBP.mjs', events: 'agent-events-BWATZ47K.mjs', drift: 'transcript-payload-read-DQ16ttQA.mjs', shareReset: true },
   // 12.13 renames the 12.11 fixture owners, keeps their exports and has no fresh-worker case either.

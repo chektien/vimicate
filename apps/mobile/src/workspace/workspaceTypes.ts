@@ -26,6 +26,8 @@ export type WorkspaceProject = {
   rootSessionKey?: string;
   projectName?: string;
   unread?: boolean;
+  /** Card only. A yielded command wait is not a controllable model run. */
+  waitingForBackgroundProcess?: boolean;
   /** Derived broker/observed-async presentation, never persisted or run authority. `threads` counts child threads per state. */
   questionDelivery?: Record<'own' | 'total' | 'threads', { sending: number; unconfirmed: number; failed: number }>;
   pendingQuestions?: { own: number; total: number; threads: number };
@@ -139,6 +141,7 @@ export function sessionEntriesFromPayload(payload: Record<string, unknown>, acti
       ...(group ? { group } : {}),
       ...(updatedAt !== undefined && (updatedAt > 0 || activityClock === 'explicit') ? { updatedAt } : {}),
       ...(parentSessionKey ? { parentSessionKey } : {}),
+      ...(raw.waitingForBackgroundProcess === true ? { waitingForBackgroundProcess: true } : {}),
       ...(raw.unread === true ? { unread: true } : {}),
       ...(typeof raw.markedUnreadAt === 'number' && Number.isFinite(raw.markedUnreadAt) && raw.markedUnreadAt >= 0 ? { markedUnreadAt: raw.markedUnreadAt } : {}),
       ...identity,

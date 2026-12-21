@@ -24,6 +24,7 @@ function composeSharedNarration<T extends Positioned>(messages: T[], orderBase: 
     && (row.role !== 'user' || messages.some(candidate => candidate.displayPosition
       && candidate.transcriptSessionId === row.transcriptSessionId && candidate.sessionKey === row.sessionKey))));
   const canonical = orderBase(messages);
+  if (!shared.size) return canonical;
   const attachments = new Map<T, T[]>();
   const attached = new Set<T>();
   for (const row of shared) {
@@ -38,12 +39,14 @@ function composeSharedNarration<T extends Positioned>(messages: T[], orderBase: 
     }
     attachments.set(row, bundle);
   }
-  const output = canonical.filter(row => !shared.has(row) && !attached.has(row));
+  let output = canonical.filter(row => !shared.has(row) && !attached.has(row));
   // Shared narration and accepted inputs own host-timed gaps. Delayed input
   // ingestion must not move an already-visible prompt behind later output.
   // Keep remaining native rows in their authoritative relative order, without
   // inventing rawSeq. Recompute from the canonical base after every page merge.
-  for (const row of [...shared].sort((a, b) => placementTime(a)! - placementTime(b)!)) {
+  const ordered = [...shared].map(row => ({ row, time: placementTime(row)! })).sort((a, b) => a.time - b.time);
+  for (let i = 0; i < ordered.length; i++) {
+    const { row, time } = ordered[i]!;
     const slot = canonical.indexOf(row);
     const anchor = row.displayPosition ? slot : canonical.findLastIndex(candidate => candidate.displayPosition && samePartition(candidate, row));
     const nativeSource = canonical[anchor]?.displayPosition?.source;
@@ -64,9 +67,42 @@ function composeSharedNarration<T extends Positioned>(messages: T[], orderBase: 
     const floor = prior ? output.indexOf(prior) + 1 : barrierRow ? output.indexOf(barrierRow) + 1 : 0;
     const owned = output.map((candidate, index) => ({ candidate, index })).filter(({ candidate, index }) => index >= floor && interval.has(candidate) && (
       samePartition(candidate, row) || localPromptInNativeTail(output, index, row)));
+    // Adjacent progress rows in the same interval have identical anchors,
+    // barriers and owned base rows. They have no attachments or display
+    // positions, so inserting them does not change native-tail membership.
+    // Never batch across an accepted input, a partition or an interval edge.
+    let stop = i + 1;
+    if (row.role === 'narration' && interval.has(row)) {
+      while (stop < ordered.length) {
+        const other = ordered[stop]!.row;
+        if (other.role !== 'narration' || !samePartition(row, other) || !interval.has(other)) break;
+        stop++;
+      }
+    }
+    if (stop > i + 1) {
+      const merged: T[] = [];
+      let cursor = 0, next = 0;
+      for (; i < stop; i++) {
+        const item = ordered[i]!;
+        // The first strictly later base timestamp can only move forward,
+        // even with native clock skew. Ties stay in insertion order.
+        while (next < owned.length) {
+          const candidate = owned[next]!.candidate;
+          if (timestampMilliseconds(candidate.timestamp) !== null && placementTime(candidate)! > item.time) break;
+          next++;
+        }
+        const gap = owned[next]?.index ?? (owned.length ? owned[owned.length - 1]!.index + 1 : floor);
+        while (cursor < gap) merged.push(output[cursor++]!);
+        merged.push(item.row);
+      }
+      while (cursor < output.length) merged.push(output[cursor++]!);
+      output = merged;
+      i--;
+      continue;
+    }
     const next = owned.find(({ candidate }) => timestampMilliseconds(candidate.timestamp) !== null
-      && placementTime(candidate)! > placementTime(row)!);
-    const at = next?.index ?? (owned.at(-1)?.index !== undefined ? owned.at(-1)!.index + 1 : floor);
+      && placementTime(candidate)! > time);
+    const at = next?.index ?? (owned.length ? owned[owned.length - 1]!.index + 1 : floor);
     output.splice(at, 0, row, ...(attachments.get(row) ?? []));
   }
   return output.every((message, index) => message === messages[index]) ? messages : output;

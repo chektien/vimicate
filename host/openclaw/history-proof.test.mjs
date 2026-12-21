@@ -338,7 +338,7 @@ test('registration is read-scoped and a load failure answers one fixed message, 
 });
 
 test('only an audited runtime loads the proof; any other answers UNAVAILABLE without loading (Fable S3)', async t => {
-  assert.deepEqual(HISTORY_PROOF_AUDITED_RUNTIMES, ['2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14']);
+  assert.deepEqual(HISTORY_PROOF_AUDITED_RUNTIMES, ['2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15']);
   for (const version of ['2026.12.6', '2026.11.7', '2026.12.8']) {
     let loads = 0;
     const { call } = registration({ packageRoot: packageRoot(t, version), loadRunTruth: async () => { loads += 1; return { describe: () => undefined }; } });

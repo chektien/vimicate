@@ -131,7 +131,7 @@ restart the Gateway or prove that the target package will work.
 
 The checker first decides whether OpenClaw would load the plugin at all, using
 the loader's own activation rules (read from `config-state` in 2026.11.7,
-2026.11.11, 2026.12.3 to 2026.12.7, 2026.12.10, 2026.12.11, 2026.12.13 and 2026.12.14, where they are the same). In
+2026.11.11, 2026.12.3 to 2026.12.7, 2026.12.10, 2026.12.11, 2026.12.13, 2026.12.14 and 2026.12.15, where they are the same). In
 order, `plugins.enabled: false`, the ID in `plugins.deny`, the entry's `enabled: false` and a nonempty
 `plugins.allow` without the ID each stop it from loading. Otherwise a build on
 `plugins.load.paths` loads, with or without an entry. IDs are compared trimmed
@@ -203,7 +203,7 @@ installed 2026.11.7.
 
 Stock 2026.11.11 to 2026.12.6 report `Live Voice blocked: core-route-unverified`.
 Stock 2026.12.7 and 2026.12.10, the setup guide's releases, and stock
-2026.12.11, 2026.12.13 and 2026.12.14 report `Live Voice admitted: stock-session-route`. See
+2026.12.11, 2026.12.13, 2026.12.14 and 2026.12.15 report `Live Voice admitted: stock-session-route`. See
 [stock session route](#stock-session-route) and
 [core-route compositions](#core-route-compositions).
 
@@ -256,12 +256,12 @@ Since openclaw/openclaw#199379, whose merge is an ancestor of the v2026.12.7
 tag, stock OpenClaw runs a Talk consult as a typed turn of the bound session.
 The Gateway calls its agent command inside that session's turn with
 `allowModelOverride: false`, so the consult uses the thread's provider, model,
-runtime, pinned auth profile and fallback chain. On 13 December 2026 the
-shipped consult code of the registry-verified stock npm 2026.12.7 and
-2026.12.10 packages, on 14 December of 2026.12.11, on 17 December of
-2026.12.13 and on 18 December of 2026.12.14, was run in a sandbox
-against stand-in providers, through
-both the session runtime and the host consult runner. The default, pinned
+runtime, pinned auth profile and fallback chain. The stock route probe ran
+the shipped Talk code in a sandbox against stand-in providers through both
+the session runtime and the host consult runner. It covered stock 2026.12.7
+and 2026.12.10 on 13 December, 2026.12.11 on 14 December, 2026.12.13 on
+17 December, 2026.12.14 on 18 December and 2026.12.15 on 19 December 2026.
+The default, pinned
 embedded, auth-pinned, Claude CLI and Codex-runtime threads each ran on their
 own route, and nothing fell back to the agent default. The Codex case checked
 runtime selection only, with no Codex app-server loaded. The probe does not
@@ -468,6 +468,18 @@ with its route owner `handlers-Dzn8Ye2M.mjs`. The 12.14 composed step pins all
 five Talk outputs, one hash each. Plugin schema 28 adds 12.14 and the per-release
 Talk profile files, and keeps every earlier release's files, so one build serves
 2026.12.13, 2026.12.14 and a rollback.
+
+OpenClaw 2026.12.15 has 4,397 paths in the host closure and 2,051 in the
+Talk closure. Schema 29 adds these profiles and keeps the 2026.12.14
+profiles for rollback. The history reader still uses the same seven
+functions. When reading a retained transcript, OpenClaw now leaves out
+pending input and in-flight snapshots from the current session.
+
+The stock Talk probe passed with `handlers-BTy0oT0k.mjs`. Stock and core
+alone use the stock session route. The core route requires all five Talk
+outputs and the matching agent command. Selecting an `acp-antigravity`
+model directly on a regular chat leaves that chat eligible for Live Voice.
+A thread bound to an ACP agent remains ineligible.
 
 `talk-consult-runtime-profiles.mjs` is an index. Each release's Talk route
 profile and its review notes are in `talk-consult-profile-<release>.mjs`, and

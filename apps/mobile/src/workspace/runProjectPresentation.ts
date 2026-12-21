@@ -37,6 +37,12 @@ export function projectRunFailureMeta(phase: WorkspaceRunPhase | undefined) {
   return phase === 'background-failed' ? 'background delivery failed' : phase === 'failed' ? 'last run failed' : '';
 }
 
+// A yielded turn can have no active run while its command is still pending.
+// Keep the wait out of run ownership, history freshness and unread receipts.
+export function projectCardGlyph(project: WorkspaceProject) {
+  return projectRunGlyph(project.runPhase) ?? (project.waitingForBackgroundProcess ? projectRunGlyph('waiting') : null);
+}
+
 export function projectRunLabel(phase: WorkspaceRunPhase | undefined) {
   return projectRunGlyph(phase)?.label ?? 'idle';
 }

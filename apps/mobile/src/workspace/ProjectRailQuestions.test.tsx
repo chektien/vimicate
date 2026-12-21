@@ -3,7 +3,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { ProjectRail } from './ProjectRail';
-import type { WorkspaceProject, WorkspaceRunPhase } from './workspaceTypes';
+import { SessionRunRegistry } from '../gateway/sessionRunRegistry';
+import { projectsWithRunPhases } from './runProjectPresentation';
+import { retainEqualProjects } from './projectPublicationEquality';
+import { projectsFromPayload, type WorkspaceProject, type WorkspaceRunPhase } from './workspaceTypes';
 import { colors } from '../theme/tokens';
 import { projectsWithPendingQuestions, projectsWithQuestionDelivery, type QuestionDeliveryCounts } from '../questions/pendingQuestionPresentation';
 import { presentWorkspaceProjects, visibleWorkspaceProjects } from './workspacePresentation';
@@ -18,6 +21,10 @@ vi.mock('react-native', async () => {
 
 function render(runPhase?: WorkspaceRunPhase, unread = false, pending = true, fontScale = 1, compactDrawer = false, focused = true, focusedKey = 'root') {
   const project: WorkspaceProject = { id: 'root', sessionKey: 'root', name: 'A long project name', path: '', branch: '', starred: true, threadCount: 1, state: 'idle', unread, ...(runPhase ? { runPhase } : {}), ...(pending ? { pendingQuestions: { own: 1, total: 1, threads: 0 } } : {}) };
+  return renderCard(project, fontScale, compactDrawer, focused, focusedKey);
+}
+
+function renderCard(project: WorkspaceProject, fontScale = 1, compactDrawer = false, focused = true, focusedKey = 'root') {
   const noop = () => {};
   const markup = renderToStaticMarkup(<ProjectRail projects={[project]} emptyLabel="empty" activeKey="root" focusedKey={focusedKey} focused={focused} fontScale={fontScale} reflowSuppressed={false} sortMode="manual" collapsedRootKeys={new Set()} onToggleSort={noop} onSelect={noop} onToggleFold={noop} onToggleStar={noop} onRefresh={noop} compactDrawer={compactDrawer} />);
   const dom = document.createElement('div'); dom.innerHTML = markup; return dom;
@@ -168,4 +175,29 @@ it('rolls a folded subthread delivery up to its parent as thread state without o
   expect(unconfirmed.label).toMatch(/, Answer awaiting confirmation in 1 thread$/);
   const mixed = renderFamily(new Map(), 'manual', new Set(['root']), new Map([['root', delivery(1, 0, 0)], ['child', delivery(0, 0, 1)]])).parent;
   expect(mixed).toEqual({ label: expect.stringMatching(/, Sending answer, Answer not confirmed in 1 thread$/), marked: false, failed: true });
+});
+
+it('shows progress instead of unread while a yielded turn waits for a background command', () => {
+  const registry = new SessionRunRegistry();
+  registry.registerRun('root', 'r1');
+  registry.finishRun('root', 'r1');
+  const projectRows = (wait?: unknown) => projectsWithRunPhases(projectsFromPayload({ sessions: [{
+    key: 'root', label: 'Worker', hasActiveRun: false, activeRunIds: [], backgroundProcessCount: 1,
+    ...(wait === undefined ? {} : { waitingForBackgroundProcess: wait }),
+  }] }).map(row => ({ ...row, unread: true })), registry);
+  const idle = projectRows();
+  const waiting = retainEqualProjects(idle, projectRows(true));
+  const card = renderCard(waiting[0]!);
+  expect(card.querySelector('[aria-label="Unread output"]')).toBeNull();
+  expect(card.querySelector('[aria-label="running"]')?.getAttribute('data-style')).toContain(colors.orange);
+  expect(card.querySelector('button[aria-label^="Worker"]')?.getAttribute('aria-label')).toContain(', running');
+  expect(registry.isBusy('root')).toBe(false);
+  expect(waiting[0]).toMatchObject({ state: 'idle', runPhase: 'completed', unread: true });
+  for (const wait of [false, undefined, 'true']) {
+    const cleared = retainEqualProjects(waiting, projectRows(wait));
+    expect(renderCard(cleared[0]!).querySelector('[aria-label="Unread output"]')).not.toBeNull();
+  }
+  for (const runPhase of ['failed', 'needs-user', 'uncertain'] as const) {
+    expect(renderCard({ ...waiting[0]!, runPhase }).querySelector('[aria-label="running"]')).toBeNull();
+  }
 });

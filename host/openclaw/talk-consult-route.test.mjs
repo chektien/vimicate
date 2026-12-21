@@ -373,9 +373,9 @@ test('the core route is recognised only by its exact audited owner bytes', async
 });
 
 test('the shipped core route pin names the exact 2026.11.7 backport owners', () => {
-  // 12.6, 12.7, 12.10, 12.11, 12.13 and 12.14 have their Talk publishers recorded, and their profile tests pin the owners.
+  // 12.6, 12.7, 12.10, 12.11, 12.13, 12.14 and 12.15 have their Talk publishers recorded, and their profile tests pin the owners.
   assert.deepEqual(Object.keys(TALK_CONSULT_CORE_ROUTE_PROFILES),
-    ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14']);
+    ['2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15']);
   const owners = TALK_CONSULT_CORE_ROUTE_PROFILES['2026.11.7'];
   assert.equal(Object.keys(owners).length, 7);
   for (const hash of Object.values(owners)) assert.match(hash, /^[0-9a-f]{64}$/u);
@@ -420,7 +420,7 @@ test('a release that requires its core route admits Live Voice on its exact core
 });
 
 // The stock session route (openclaw#199379). A probe of stock npm 2026.12.7 and 2026.12.10 on 13 December 2026, and of
-// 2026.12.11 on 14 December, 2026.12.13 on 17 December and 2026.12.14 on 18 December, ran a Talk consult on its thread's own provider, model, runtime and pinned auth profile. The plugin refuses ACP-bound
+// 2026.12.11 on 14 December, 2026.12.13 on 17 December, 2026.12.14 on 18 December and 2026.12.15 on 19 December, ran a Talk consult on its thread's own provider, model, runtime and pinned auth profile. The plugin refuses ACP-bound
 // threads itself. See TALK_CONSULT_STOCK_ROUTE_PROFILES.
 test('a stock session route admits embedded, Claude CLI and Codex threads without the grant and never overrides', async () => {
   const { hooks, read, state, calls } = harness({ guard: false, stock: true, coreRouteRequired: true });
@@ -473,6 +473,12 @@ test('the stock route policy differs from the core policy only for ACP-bound thr
   assert.deepEqual(talkConsultStockRoute({ ...routes[OPUS], acp: true }, {}), { ...routes[OPUS], delegation: { available: false, reason: 'acp-session' } });
   // A lock is reported before the ACP binding, as on the core route.
   assert.deepEqual(talkConsultStockRoute({ ...routes[OPUS], acp: true }, { modelSelectionLocked: true }).delegation, { available: false, reason: 'model-selection-locked' });
+  // Direct acp-antigravity model chats (not ACP-bound sessions) are admitted on both stock and core session routes.
+  const directAcpModel = { provider: 'acp-antigravity', model: 'gemini-4-neon', runtime: 'openclaw', acp: false };
+  assert.deepEqual(talkConsultStockRoute(directAcpModel, entry), { provider: 'acp-antigravity', model: 'gemini-4-neon', runtime: 'openclaw', delegation: { available: true } });
+  assert.deepEqual(talkConsultCoreRoute(directAcpModel, entry), { provider: 'acp-antigravity', model: 'gemini-4-neon', runtime: 'openclaw', delegation: { available: true } });
+  assert.deepEqual(talkConsultStockRoute({ ...directAcpModel, acp: true }, entry).delegation, { available: false, reason: 'acp-session' });
+  assert.deepEqual(talkConsultCoreRoute({ ...directAcpModel, acp: true }, entry).delegation, { available: false, reason: 'runtime-unsupported' });
 });
 
 /** A minimal owner with the module layout and minified shape of the stock 12.7 and 12.10 handlers. */
@@ -605,7 +611,7 @@ test('a stock route is detected only for a listed release whose real owner file 
   await fs.writeFile(path.join(dist, owner), STOCK_OWNER);
   assert.equal(await detectTalkConsultStockRoute(dist, '2026.12.10', stockProfiles), true);
   // Unlisted, older and newer releases, a profile without a safe owner and the shipped table (other names) refuse.
-  for (const version of ['2026.12.6', '2026.12.8', '2026.12.11', '2026.12.13', '2026.12.14', '2026.11.11']) assert.equal(await detectTalkConsultStockRoute(dist, version, stockProfiles), false, version);
+  for (const version of ['2026.12.6', '2026.12.8', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15', '2026.11.11']) assert.equal(await detectTalkConsultStockRoute(dist, version, stockProfiles), false, version);
   for (const profile of [{}, { owner: '' }, { owner: '../handlers-fixture.mjs' }, { owner: path.join(dist, owner) }, { owner: 'a//b.mjs' }, true]) {
     assert.equal(await detectTalkConsultStockRoute(dist, '2026.12.10', { '2026.12.10': profile }), false, JSON.stringify(profile));
   }
@@ -630,14 +636,14 @@ test('a stock route is detected only for a listed release whose real owner file 
   await assert.rejects(loadTalkConsultRuntime(root, { profiles: { '2026.12.10': profiles['2026.11.7'] }, stockProfiles, requireFrom }), /import closure integrity mismatch/u);
 });
 
-test('the shipped stock route table lists exactly 2026.12.7, 2026.12.10, 2026.12.11, 2026.12.13 and 2026.12.14 with their Talk handlers', () => {
-  assert.deepEqual(Object.keys(TALK_CONSULT_STOCK_ROUTE_PROFILES), ['2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14']);
+test('the shipped stock route table lists exactly 2026.12.7, 2026.12.10, 2026.12.11, 2026.12.13, 2026.12.14 and 2026.12.15 with their Talk handlers', () => {
+  assert.deepEqual(Object.keys(TALK_CONSULT_STOCK_ROUTE_PROFILES), ['2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15']);
   const handlers = { '2026.12.7': 'handlers-BxGKYs_M.mjs', '2026.12.10': 'handlers-DCAI00R7.mjs', '2026.12.11': 'handlers-DztDytir.mjs',
-    '2026.12.13': 'handlers-DO5mAKKc.mjs', '2026.12.14': 'handlers-Dzn8Ye2M.mjs' };
+    '2026.12.13': 'handlers-DO5mAKKc.mjs', '2026.12.14': 'handlers-Dzn8Ye2M.mjs', '2026.12.15': 'handlers-BTy0oT0k.mjs' };
   for (const [version, { owner }] of Object.entries(TALK_CONSULT_STOCK_ROUTE_PROFILES)) {
     assert.equal(owner, handlers[version], version);
     assert.equal(TALK_CONSULT_RUNTIME_PROFILES[version]?.coreRouteRequired, true, version);
-    // The publisher rewrites the same owner, so the core route pin names it too. Every listed release has its core route.
+    // The publisher rewrites the same owner, so the core route pin names it too.
     assert.ok(Object.hasOwn(TALK_CONSULT_CORE_ROUTE_PROFILES, version), version);
     assert.ok(Object.hasOwn(TALK_CONSULT_CORE_ROUTE_PROFILES[version], owner), version);
   }
@@ -767,8 +773,20 @@ test('an accepted closure list admits only its exact digests over the pinned pat
   await assert.rejects(load([{ files: closure.files, digest: closure.digest }]), /import closure integrity mismatch/u);
 });
 
-// Point OPENCLAW_TALK_PROFILE_BYTES at an installed-layout 2026.11.11 or 2026.12.3 to 2026.12.14 tree (stock or composed) to run the parser audit.
+// Point OPENCLAW_TALK_PROFILE_BYTES at an installed-layout 2026.11.11 or 2026.12.3 to 2026.12.15 tree (stock or composed) to run the parser audit.
 const talkBytes = process.env.OPENCLAW_TALK_PROFILE_BYTES;
+test('12.15 resolves a direct acp-antigravity model without an ACP binding', { skip: !talkBytes }, async t => {
+  const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
+  if (version !== '2026.12.15') return t.skip('12.15 only');
+  const runtime = await loadTalkConsultRuntime(talkBytes);
+  const cfg = { agents: { defaults: { model: { primary: 'openai/gpt-4.1' } } } };
+  const entry = { sessionId: 'direct-1', updatedAt: 1, providerOverride: 'acp-antigravity', modelOverride: 'gemini-4-neon' };
+  const route = await runtime.resolveSessionRoute({ cfg, agentId: 'main', sessionKey: GLM, entry });
+  assert.deepEqual(route, { provider: 'acp-antigravity', model: 'gemini-4-neon', runtime: 'openclaw', acp: false });
+  const resolve = runtime.coreSessionRoute ? talkConsultCoreRoute : talkConsultStockRoute;
+  assert.deepEqual(resolve(route, entry).delegation, { available: true });
+});
+
 test('the Talk closure of the supplied tree\'s release matches a parser audit of it', { skip: !talkBytes }, async () => {
   const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
   const profile = TALK_CONSULT_RUNTIME_PROFILES[version];
@@ -779,15 +797,15 @@ test('the Talk closure of the supplied tree\'s release matches a parser audit of
   assert.deepEqual(audited.paths, profile.closure.paths);
   assert.ok(profile.closure.accepted.some(pin => pin.files === audited.files && pin.digest === audited.digest), `unaccepted digest ${audited.digest}`);
   const core = await detectTalkConsultCoreRoute(path.join(talkBytes, 'dist'), version);
-  // A stock or composed 12.7, 12.10, 12.11, 12.13 or 12.14 tree keeps the stock session route. Earlier releases have none.
+  // A stock or composed 12.7, 12.10, 12.11, 12.13, 12.14 or 12.15 tree keeps the stock session route. Earlier releases have none.
   const stock = await detectTalkConsultStockRoute(path.join(talkBytes, 'dist'), version);
   assert.equal(stock, Object.hasOwn(TALK_CONSULT_STOCK_ROUTE_PROFILES, version));
   console.log(JSON.stringify({ version, files: audited.files, digest: audited.digest, coreSessionRoute: core, stockSessionRoute: stock }));
 });
 
-test('the real 12.7, 12.10, 12.11, 12.13 or 12.14 Talk owner of the supplied tree refuses every edit that moves the work', { skip: !talkBytes }, async t => {
+test('the real 12.7, 12.10, 12.11, 12.13, 12.14 or 12.15 Talk owner of the supplied tree refuses every edit that moves the work', { skip: !talkBytes }, async t => {
   const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
-  if (!Object.hasOwn(TALK_CONSULT_STOCK_ROUTE_PROFILES, version)) return t.skip('12.7, 12.10, 12.11, 12.13 and 12.14 only');
+  if (!Object.hasOwn(TALK_CONSULT_STOCK_ROUTE_PROFILES, version)) return t.skip('12.7, 12.10, 12.11, 12.13, 12.14 and 12.15 only');
   const owner = await fs.readFile(path.join(talkBytes, 'dist', TALK_CONSULT_STOCK_ROUTE_PROFILES[version].owner), 'utf8');
   const started = performance.now();
   assert.equal(talkConsultStockRouteShape(owner), true);
@@ -803,18 +821,18 @@ test('the real 12.7, 12.10, 12.11, 12.13 or 12.14 Talk owner of the supplied tre
 // core plus Talk keeps that policy, and the consult route the plugin resolves is a separate path. 12.5 keeps it in its
 // renamed handlers owner. 12.6 inlines the helper, so its handlers call admitOperatorTurnModel directly at the
 // browser, relay and transcription sites, each behind the operator authority's model policy. 12.7 keeps those three sites
-// and only lets realtime config resolution fall back when a secret input is unresolved. 12.10, 12.11, 12.13 and 12.14 keep the same three sites.
+// and only lets realtime config resolution fall back when a secret input is unresolved. 12.10, 12.11, 12.13, 12.14 and 12.15 keep the same three sites.
 const TALK_HANDLERS = { '2026.12.4': 'handlers-M3tgXhcE.mjs', '2026.12.5': 'handlers-ajCY8bPK.mjs', '2026.12.6': 'handlers-D1LH5QH5.mjs',
   '2026.12.7': 'handlers-BxGKYs_M.mjs', '2026.12.10': 'handlers-DCAI00R7.mjs', '2026.12.11': 'handlers-DztDytir.mjs',
-    '2026.12.13': 'handlers-DO5mAKKc.mjs', '2026.12.14': 'handlers-Dzn8Ye2M.mjs' };
-test('the 12.4 to 12.14 Talk handlers keep the operator model admission in stock and in the pinned core route', { skip: !talkBytes }, async t => {
+    '2026.12.13': 'handlers-DO5mAKKc.mjs', '2026.12.14': 'handlers-Dzn8Ye2M.mjs', '2026.12.15': 'handlers-BTy0oT0k.mjs' };
+test('the 12.4 to 12.15 Talk handlers keep the operator model admission in stock and in the pinned core route', { skip: !talkBytes }, async t => {
   const { version } = JSON.parse(await fs.readFile(path.join(talkBytes, 'package.json'), 'utf8'));
-  if (!Object.hasOwn(TALK_HANDLERS, version)) return t.skip('12.4 to 12.14 only');
+  if (!Object.hasOwn(TALK_HANDLERS, version)) return t.skip('12.4 to 12.15 only');
   const name = TALK_HANDLERS[version], text = await fs.readFile(path.join(talkBytes, 'dist', name), 'utf8');
-  if (['2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14'].includes(version)) {
+  if (['2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15'].includes(version)) {
     assert.equal(text.match(/admitOperatorTurnModel\(/gu)?.length, 3);
     assert.equal(text.match(/operatorAuthority\?\.modelPolicy\)\{?(?:const \w=[^;]+;)?admitOperatorTurnModel\(/gu)?.length, 3);
-    // 12.10, 12.11, 12.13 and 12.14 import it under another letter.
+    // 12.10, 12.11, 12.13, 12.14 and 12.15 import it under another letter.
     assert.match(text, /import\{[^}]*\b\w as admitOperatorTurnModel\b[^}]*\}from"\.\/operator-admission-[A-Za-z0-9_-]{8}\.mjs"/u);
   } else {
     // One definition and the browser, relay and transcription admission sites.

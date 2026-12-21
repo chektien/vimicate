@@ -28,6 +28,7 @@ const listDigest = list => `${list.length}:${sha256(JSON.stringify(list))}`;
 // Schema 27 is the 200-file list that adds the 2026.12.13 host closure, history profile and stock Talk closure.
 // Schema 28 is the 227-file list that adds the 2026.12.14 host closure, history profile and stock Talk closure, and the
 // eleven per-release Talk profile files split out of talk-consult-runtime-profiles.mjs.
+// Schema 29 is the 244-file list that adds the 2026.12.15 host closure, history profile, stock Talk closure and Talk profile file.
 const PINNED = {
   1: ['23:cb17aa69a200ac6501db58f69b1acb123ee840fb0ed53ffed2b26abf1bb3ce65'],
   2: ['25:8a9451a201b3208fe516cd69396b8a294a136cfb7967404166b45a32b788d57a'],
@@ -58,6 +59,7 @@ const PINNED = {
   26: ['184:47c063b01c92c97bb1e2fd91bcdd6016035dd5292b3c0635901a8bc95e29f0ce'],
   27: ['200:582aba16d65bdf27993353f9a9ef3585813d757515fa7de42108dafdfbbce649'],
   28: ['227:32e0d6f812b32fe9ebad2cee4590e76397ed5f752c21b02894266afec7bbaaf1'],
+  29: ['244:f2244de2c1b7b4331c4fe85c796ab04f5b94214843f90e435ca75cfff80c156c'],
 };
 const [V19_83, V19_99] = ACCEPTED_PAYLOAD_FILES[19];
 const [V20_115] = ACCEPTED_PAYLOAD_FILES[20];
@@ -69,6 +71,7 @@ const [V25_168] = ACCEPTED_PAYLOAD_FILES[25];
 const [V26_184] = ACCEPTED_PAYLOAD_FILES[26];
 const [V27_200] = ACCEPTED_PAYLOAD_FILES[27];
 const [V28_227] = ACCEPTED_PAYLOAD_FILES[28];
+const [V29_244] = ACCEPTED_PAYLOAD_FILES[29];
 const DECEMBER4 = V19_99.filter(name => !V19_83.includes(name));
 const DECEMBER5 = V20_115.filter(name => !V19_99.includes(name));
 const DECEMBER6 = V21_133.filter(name => !V20_115.includes(name));
@@ -77,6 +80,7 @@ const DECEMBER10 = V25_168.filter(name => !V24_152.includes(name));
 const DECEMBER11 = V26_184.filter(name => !V25_168.includes(name));
 const DECEMBER13 = V27_200.filter(name => !V26_184.includes(name));
 const DECEMBER14 = V28_227.filter(name => !V27_200.includes(name));
+const DECEMBER15 = V29_244.filter(name => !V28_227.includes(name));
 
 test('every accepted payload list is pinned and the current list is the newest list of the current schema', () => {
   const actual = Object.fromEntries(Object.entries(ACCEPTED_PAYLOAD_FILES).map(([schema, lists]) => [schema, lists.map(listDigest)]));
@@ -122,11 +126,14 @@ test('every accepted payload list is pinned and the current list is the newest l
   assert.deepEqual(DECEMBER14.filter(name => !name.includes('december14')).map(name => /^talk-consult-profile-(?:november|december)\d+\.mjs$/u.test(name)),
     Array(10).fill(true));
   assert.ok(V27_200.every(name => V28_227.includes(name)));
+  assert.equal(DECEMBER15.length, 17);
+  assert.ok(DECEMBER15.every(name => name.includes('december15')));
+  assert.ok(V28_227.every(name => V29_244.includes(name)));
 });
 
 async function fixture(t, names, overrides = {}) {
   const exact = list => names.length === list.length && names.every(name => list.includes(name));
-  const schemaVersion = exact(V28_227) ? 28 : exact(V27_200) ? 27 : exact(V26_184) ? 26 : exact(V25_168) ? 25 : exact(V24_152) ? 24 : exact(V23_151) ? 23 : exact(V22_149) ? 22 : exact(V21_133) ? 21 : exact(V20_115) ? 20 : 19;
+  const schemaVersion = exact(V29_244) ? 29 : exact(V28_227) ? 28 : exact(V27_200) ? 27 : exact(V26_184) ? 26 : exact(V25_168) ? 25 : exact(V24_152) ? 24 : exact(V23_151) ? 23 : exact(V22_149) ? 22 : exact(V21_133) ? 21 : exact(V20_115) ? 20 : 19;
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vimicate-s19-integrity-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const files = {};
@@ -263,12 +270,23 @@ test('schema 28 accepts its own list, refuses it without one 12.14 or Talk profi
   }
 });
 
-test('the v19 to v28 lists are not accepted under another or a malformed schema version', async t => {
+test('schema 29 accepts its own list, refuses it without one 12.15 file or with an unknown file, and refuses the v28 list', async t => {
+  const { root: current } = await fixture(t, V29_244, { schemaVersion: 29 });
+  assert.equal((await verifyArtifactIntegrity(current)).schemaVersion, 29);
+  for (const names of [V29_244.filter(name => name !== 'host-closure-december15-i.mjs'), V29_244.filter(name => name !== 'talk-closure-december15-e.mjs'),
+    V29_244.filter(name => name !== 'sqlite-history-profiles-december15.mjs'), V29_244.filter(name => name !== 'talk-consult-profile-december15.mjs'),
+    [...V29_244, 'unlisted.mjs'], V28_227]) {
+    const { root } = await fixture(t, names, { schemaVersion: 29 });
+    await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);
+  }
+});
+
+test('the v19 to v29 lists are not accepted under another or a malformed schema version', async t => {
   for (const [names, versions] of [[V19_83, [18, 20, '19', 19.5, null]], [V19_99, [18, 20, '19', 19.5, null]], [V20_115, [19, 21, '20', 20.5, null]],
     [V21_133, [20, 22, '21', 21.5, null]], [V22_149, [21, 23, '22', 22.5, null]],
     [V23_151, [22, 24, '23', 23.5, null]], [V24_152, [23, 25, '24', 24.5, null]],
     [V25_168, [24, 26, '25', 25.5, null]], [V26_184, [25, 27, '26', 26.5, null]],
-    [V27_200, [26, 28, '27', 27.5, null]], [V28_227, [27, 29, '28', 28.5, null]]]) {
+    [V27_200, [26, 28, '27', 27.5, null]], [V28_227, [27, 29, '28', 28.5, null]], [V29_244, [28, 30, '29', 29.5, null]]]) {
     for (const schemaVersion of versions) {
       const { root } = await fixture(t, names, { schemaVersion });
       await assert.rejects(verifyArtifactIntegrity(root), /invalid plugin build manifest/);

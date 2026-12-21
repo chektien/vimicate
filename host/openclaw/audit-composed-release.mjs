@@ -16,6 +16,7 @@ import { HOST_CLOSURE_DECEMBER_10 } from './runtime-closure-december10.mjs';
 import { HOST_CLOSURE_DECEMBER_11 } from './runtime-closure-december11.mjs';
 import { HOST_CLOSURE_DECEMBER_13 } from './runtime-closure-december13.mjs';
 import { HOST_CLOSURE_DECEMBER_14 } from './runtime-closure-december14.mjs';
+import { HOST_CLOSURE_DECEMBER_15 } from './runtime-closure-december15.mjs';
 import { TALK_CONSULT_CORE_ROUTE_PROFILES, TALK_CONSULT_RUNTIME_PROFILES } from './talk-consult-runtime.mjs';
 
 const HERE = import.meta.dirname;
@@ -64,6 +65,17 @@ const RELEASES = {
       'handlers-Dzn8Ye2M.mjs': '96225053c31fc6cc44bb6126ce96adcb97d97fed41cba4acc390956717a918e9',
       'plugin-sdk/realtime-voice-provider.js': '67e8fb117fd208ca1d2ea443ebead043c0cad3efad0c6a7d11a23350249ecdc0',
       'realtime-quicksilver-delegation-controller-CtnM4q_y.mjs': '3a6286ab46b9059f80104475e67e51a64cffed20905061a37cea6531cb91632f',
+    } },
+  // 12.15 keeps two Talk publisher owners byte for byte from stock 12.14, so they keep their 12.14 outputs.
+  // Pin the other three outputs too, so even without a manifest only the reviewed Talk patch passes.
+  '2026.12.15': { flag: '--host-2026.12.15', host: HOST_CLOSURE_DECEMBER_15, closureFile: 'runtime-closure-december15.mjs',
+    test: 'runtime-20261215-profile.test.mjs', owners: 5, coreOwners: ['agent-command-ClyjM7q8.mjs'],
+    talkOutputs: {
+      'agent-consult-tool-BQkI9mvM.mjs': '434ae0bb098a0c4ca61f3c2de9652e07af00a05bb02dbca64f948cc6bb5581ae',
+      'extensions/openai/capability-catalog.js': 'c2a25121c021a0344fdb7f463a7a8f48f9fa467e00bd1c1e0aa224e52002ce13',
+      'handlers-BTy0oT0k.mjs': 'd92e4977daf2b44fc65d7f55afa2258096c41931e6a00765c51a360a72e9cb1c',
+      'plugin-sdk/realtime-voice-provider.js': '6f643caa6ba2f9a498ef4ea84747a402a14330cf520f3772a708538b8f0b90a2',
+      'realtime-quicksilver-delegation-controller-R73f9W5u.mjs': '15c4d7def90209c61167dddaf98a5d0a5a8fbefc21276840ba6901151f2b47dc',
     } },
 };
 const sorted = list => [...list].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

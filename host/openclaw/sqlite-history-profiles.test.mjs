@@ -14,9 +14,9 @@ test('profile partitioning preserves every audited fingerprint, binding and runt
   assert.deepEqual(Object.keys(PROFILES), [
     '2026.8.1', '2026.9.1', '2026.9.2', '2026.9.4', '2026.9.5', '2026.9.6',
     '2026.9.7', '2026.9.8', '2026.9.9', '2026.10.2', '2026.10.4', '2026.10.5',
-    '2026.10.6', '2026.10.7', '2026.10.8', '2026.10.10', '2026.11.1', '2026.11.3', '2026.11.4', '2026.11.6', '2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14',
+    '2026.10.6', '2026.10.7', '2026.10.8', '2026.10.10', '2026.11.1', '2026.11.3', '2026.11.4', '2026.11.6', '2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15',
   ]);
-  const accepted = Object.fromEntries(Object.entries(PROFILES).filter(([runtime]) => !['2026.11.3', '2026.11.4', '2026.11.6', '2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14'].includes(runtime)));
+  const accepted = Object.fromEntries(Object.entries(PROFILES).filter(([runtime]) => !['2026.11.3', '2026.11.4', '2026.11.6', '2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15'].includes(runtime)));
   assert.equal(crypto.createHash('sha256').update(JSON.stringify(canonical(accepted))).digest('hex'),
     '8e587ee226829fbd2cf8fa8822bc88545dd548e7fe774b94d703cd8780f2e157');
   // Audited 2026.11.3 owners, added without altering the accepted pins above.
@@ -32,7 +32,7 @@ test('profile partitioning preserves every audited fingerprint, binding and runt
   assert.equal(crypto.createHash('sha256').update(JSON.stringify(canonical(PROFILES['2026.11.7']))).digest('hex'),
     'beb9d5ce074351e1e3473570c0845f2a581673e1119b70675d1e2526e37b964a');
   // Dispatch pins are admitted the same way. 11.6 keeps exactly what it was audited with.
-  assert.deepEqual(Object.keys(DISPATCH_PROFILES), ['2026.11.6', '2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14']);
+  assert.deepEqual(Object.keys(DISPATCH_PROFILES), ['2026.11.6', '2026.11.7', '2026.11.11', '2026.12.3', '2026.12.4', '2026.12.5', '2026.12.6', '2026.12.7', '2026.12.10', '2026.12.11', '2026.12.13', '2026.12.14', '2026.12.15']);
   assert.equal(crypto.createHash('sha256').update(JSON.stringify(canonical(DISPATCH_PROFILES['2026.11.6']))).digest('hex'),
     'cbda6a4fa605f0092a6e4dea68631d3de31cc973b62aa99c0fc93ae89185afa0');
   assert.equal(crypto.createHash('sha256').update(JSON.stringify(canonical(DISPATCH_PROFILES['2026.11.7']))).digest('hex'),

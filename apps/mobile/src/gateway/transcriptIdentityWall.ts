@@ -4,7 +4,7 @@ import { assistantTextIsGatewayTruncated } from './messageCompleteness';
 import { preferredToolSummary } from '../tooling/toolActivity';
 import { assistantAttachmentSnapshot } from './assistantAttachmentSnapshot';
 import { cumulativeNarrationText, identifyNarrationMessageOwners, narrationMessageIdentity, rejectConflictingNarrationIDs } from './narrationTextConvergence';
-import { identifyCanonicalNarrationAliases } from './narrationLiveIdentity';
+import { distinctTranscriptRows, identifyCanonicalNarrationAliases } from './narrationLiveIdentity';
 import { sharedNarrationDisplayOrder } from '../workspace/historyDisplayOrder';
 import { isPendingInputCustodyRow } from './pendingInputSnapshot';
 import { restoreObservedTokenRedaction } from './observedTokenRedaction';
@@ -22,8 +22,9 @@ export function coalesceTranscriptIdentities(messages: WorkspaceMessage[]) {
   // identity. That identity is an alias, not a replacement for its message ID:
   // delayed live rows and persisted older copies may still know only the ID.
   // Join exact IDs first so a metadata-bearing copy also bridges native aliases.
-  const identified = coalesceByIdentity(
-    coalesceByIdentity(identifyCanonicalNarrationAliases(identifyNarrationMessageOwners(rejectConflictingNarrationIDs(reconcilePendingInputAliases(messages)))), messageIdentity),
+  const rows = reconcilePendingInputAliases(messages);
+  const identified = distinctTranscriptRows(rows, transcriptPublicationIdentity) ? rows : coalesceByIdentity(
+    coalesceByIdentity(identifyCanonicalNarrationAliases(identifyNarrationMessageOwners(rejectConflictingNarrationIDs(rows))), messageIdentity),
     transcriptPublicationIdentity,
   );
   return withoutRedundantStagedImagePlaceholders(reconcilePendingInputAliases(identified));

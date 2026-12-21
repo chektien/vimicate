@@ -27,10 +27,17 @@ export function latestPresentationWindow(messages: WorkspaceMessage[], limit = M
   return boundedPresentationWindow(messages, 'latest', limit);
 }
 
+// Live updates normally replace just one row. Keep derived text costs only
+// while the owning row survives, never the transcript or a session lookup.
+const textCosts = new WeakMap<WorkspaceMessage, Pick<WorkspaceMessage, 'role' | 'text'> & { rows: number }>();
+
 export function transcriptPresentationRowCost(message: WorkspaceMessage) {
+  const mediaRows = message.attachments?.length ? Math.ceil(message.attachments.length / 3) * 6 : 0;
+  const cached = textCosts.get(message);
+  if (cached && cached.role === message.role && cached.text === message.text) return cached.rows + mediaRows;
   const machineFolded = message.role === 'tool' || oversizedConversationMessage(message) || (!['user', 'assistant', 'narration'].includes(message.role) && message.text.length > 1200);
   const textRows = machineFolded ? 1 : Math.max(1, message.text.split('\n').filter((line) => line.trim()).length);
-  const mediaRows = message.attachments?.length ? Math.ceil(message.attachments.length / 3) * 6 : 0;
+  textCosts.set(message, { role: message.role, text: message.text, rows: textRows });
   return textRows + mediaRows;
 }
 
