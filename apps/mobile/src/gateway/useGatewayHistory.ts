@@ -349,13 +349,12 @@ export function useGatewayHistory(client: OpenClawClient, selectedRef: { current
   const sessionMessages = useCallback((sessionKey: string) => latestTailCache.current.restore(sessionKey) ?? historyCache.current.restore(sessionKey) ?? [], []);
   const visibleSessionMessages = useCallback((sessionKey: string) => historyCache.current.restore(sessionKey) ?? [], []);
 
-  // The transport carries its caller's origin. A joined flight counts once, for
-  // its initiator, and a trailing read for the caller that created it.
+  // A joined read counts for its initiator's origin, a trailing one for its creator's.
   const hydrateSharedNarration = useCallback(async (sessionKey: string, isCurrent: () => boolean, origin: HistoryReadOrigin) => {
     const state = sharedNarration.current;
-    if (!state || state.sessionKey !== sessionKey) return [] as WorkspaceMessage[];
-    return narrationHydration.current.hydrate({ sharedNarrationRequest: params => client.sharedNarrationRequest(params, origin) }, state, isCurrent, onDetail);
-  }, [client, onDetail]);
+    if (!state || state.sessionKey !== sessionKey) return [];
+    return narrationHydration.current.hydrate({ sharedNarrationRequest: params => client.sharedNarrationRequest(params, origin) }, state, isCurrent, onDetail, origin === 'narration' ? sessionMessages(sessionKey) : undefined);
+  }, [client, onDetail, sessionMessages]);
 
   const refreshSharedNarration = useCallback(async (sessionKey: string) => {
     if (!publicationAuthority.current?.isActive) return;

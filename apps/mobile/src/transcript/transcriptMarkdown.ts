@@ -29,11 +29,30 @@ const MAX_CACHEABLE_SOURCE_BYTES = 64_000;
 const cache = new Map<string, { compiled: CompiledMarkdownLine[]; sourceBytes: number }>();
 let cacheSourceBytes = 0;
 
+/** A compiled source an answer may still be growing from. `fences` is the open fence after each line. */
+type GrowingSource = { source: string; compiled: CompiledMarkdownLine[]; fences: string[]; separators: number[] };
+const MAX_GROWING_SOURCES = 4;
+let growing: GrowingSource[] = [];
+
 export function compileTranscriptMarkdown(source: string) {
   const existing = cache.get(source); if (existing) return existing.compiled;
   const lines = source.split('\n'); let fence = '';
   const tables = tableLayouts(lines);
+  // A streaming answer arrives as ever longer copies of itself. Its finished
+  // lines keep their compiled objects. Only the last line of the shorter copy
+  // can still grow, and only a table lets a later line change an earlier one.
+  const earlier = growing.reduce<GrowingSource | undefined>((longest, entry) => entry.source.length < source.length
+    && entry.source.length > (longest?.source.length ?? 0) && source.startsWith(entry.source) ? entry : longest, undefined);
+  const finished = earlier ? earlier.compiled.length - 1 : 0;
+  const fences: string[] = [];
   const compiled = lines.map((line, index) => {
+    const reused = earlier && index < finished && earlier.separators[index] === -1 && tables.separatorByLine[index] === -1;
+    if (reused) fence = earlier.fences[index]!;
+    const result = reused ? earlier.compiled[index]! : compileLine(line, index);
+    fences.push(fence);
+    return result;
+  });
+  function compileLine(line: string, index: number): CompiledMarkdownLine {
     const trimmed = line.trim();
     if (fence) {
       if (trimmed.startsWith(fence)) { fence = ''; return lineResult(line, 'fence', []); }
@@ -82,9 +101,16 @@ export function compileTranscriptMarkdown(source: string) {
     const quote = line.match(/^(\s*)>\s?(.*)$/);
     if (quote?.[2] !== undefined) return { ...lineResult(line, 'quote', inlineGlyphs(quote[2], line.lastIndexOf(quote[2]))), indent: quote[1]?.length ?? 0 };
     return lineResult(line, 'paragraph', inlineGlyphs(line, 0));
-  });
+  }
   const sourceBytes = approximateSourceBytes(source);
+  if (earlier) {
+    // The longer copy replaces the shorter one, so one long answer cannot evict other messages.
+    growing = growing.filter(entry => entry !== earlier);
+    const superseded = cache.get(earlier.source);
+    if (superseded) { cache.delete(earlier.source); cacheSourceBytes -= superseded.sourceBytes; }
+  }
   if (sourceBytes <= MAX_CACHEABLE_SOURCE_BYTES) {
+    growing = [{ source, compiled, fences, separators: tables.separatorByLine }, ...growing].slice(0, MAX_GROWING_SOURCES);
     cache.set(source, { compiled, sourceBytes }); cacheSourceBytes += sourceBytes;
     while (cache.size > MAX_CACHE_ENTRIES || cacheSourceBytes > MAX_CACHE_SOURCE_BYTES) {
       const oldest = cache.keys().next().value;
@@ -100,7 +126,7 @@ export function transcriptMarkdownCacheSnapshot() {
 }
 
 export function resetTranscriptMarkdownCache() {
-  cache.clear(); cacheSourceBytes = 0;
+  cache.clear(); cacheSourceBytes = 0; growing = [];
 }
 
 function approximateSourceBytes(value: string) { return value.length * 2; }
@@ -248,12 +274,17 @@ function tableCells(line: string) {
   return cells;
 }
 
+/** The only characters that can open a pattern below. Any other character is literal text. */
+const INLINE_OPENERS = new Set(['\\', '!', '[', '`', '<', ':', '*', '_', '~', 'h']);
+
 function inlineGlyphs(text: string, sourceOffset: number, inherited: MarkdownMark[] = [], citationBudget = { remaining: Math.min(text.length * 4, 256_000) }): MarkdownGlyph[] {
   const glyphs: MarkdownGlyph[] = []; let index = 0;
   const append = (value: string, at: number, marks = inherited, link: TranscriptLinkTarget | null = null) => {
     [...value].forEach((char, offset) => glyphs.push({ char, sourceIndex: sourceOffset + at + offset, marks, ...(link ? { link } : {}) }));
   };
   while (index < text.length) {
+    const literal = text[index]!;
+    if (!INLINE_OPENERS.has(literal)) { glyphs.push({ char: literal, sourceIndex: sourceOffset + index, marks: inherited }); index += 1; continue; }
     if (text[index] === '\\' && index + 1 < text.length) { append(text[index + 1] ?? '', index + 1); index += 2; continue; }
     const image = tokenAt(text, index, /^!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))[^)]*\)/);
     if (image) { const label = image.match[1] || 'image'; append(`▣ ${label}`, index + 2); index += image.full.length; continue; }

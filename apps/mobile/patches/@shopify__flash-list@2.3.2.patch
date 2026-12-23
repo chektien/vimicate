@@ -95,18 +95,19 @@ index 6799c8a61bff4607633196097da35c7a6975f0b6..b05cef7b08436723d86576eb24125900
                  renderEmpty,
                  renderFooter),
 diff --git a/dist/recyclerview/RecyclerViewManager.js b/dist/recyclerview/RecyclerViewManager.js
-index 1aa651d9d985a36d3c6ef69f20407f51ca0e3e6f..950ab88e80f0b1f49019bd385bbd2b1f9a75f5bc 100644
+index 1aa651d9d985a36d3c6ef69f20407f51ca0e3e6f..7f9ba574ff0f1e57d989d98529dc489af36cab1b 100644
 --- a/dist/recyclerview/RecyclerViewManager.js
 +++ b/dist/recyclerview/RecyclerViewManager.js
-@@ -6,6 +6,71 @@ import { RVLinearLayoutManagerImpl } from "./layout-managers/LinearLayoutManager
+@@ -6,6 +6,72 @@ import { RVLinearLayoutManagerImpl } from "./layout-managers/LinearLayoutManager
  import { RVMasonryLayoutManagerImpl } from "./layout-managers/MasonryLayoutManager";
  import { RVEngagedIndicesTrackerImpl, } from "./helpers/EngagedIndicesTracker";
  import { RenderStackManager } from "./RenderStackManager";
 +// State that a pending props/data revision may change. A render projection
 +// owns isolated copies so an uncommitted render cannot mutate the accepted
 +// state used by the committed tree, its native events and its effects.
++// Props are absent on purpose. The fork takes its own at once, and copying the
++// accepted ones would walk every row of the list.
 +const PROJECTED_STATE = [
-+    "propsRef",
 +    "layoutManager",
 +    "engagedIndicesTracker",
 +    "renderStackManager",
@@ -170,7 +171,7 @@ index 1aa651d9d985a36d3c6ef69f20407f51ca0e3e6f..950ab88e80f0b1f49019bd385bbd2b1f
  // Abstracts layout manager, render stack manager and viewability manager and generates render stack (progressively on load)
  export class RecyclerViewManager {
      get animationOptimizationsEnabled() {
-@@ -38,6 +103,7 @@ export class RecyclerViewManager {
+@@ -38,6 +104,7 @@ export class RecyclerViewManager {
          this.ignoreScrollEvents = false;
          this.isFirstPaintOnUiComplete = false;
          this.isInitialScrollComplete = false;
@@ -178,7 +179,7 @@ index 1aa651d9d985a36d3c6ef69f20407f51ca0e3e6f..950ab88e80f0b1f49019bd385bbd2b1f
          // updates render stack based on the engaged indices which are sorted. Recycles unused keys.
          this.updateRenderStack = (engagedIndices) => {
              this.renderStackManager.sync(this.getDataKey, this.getItemType, engagedIndices, this.getDataLength());
-@@ -55,6 +121,125 @@ export class RecyclerViewManager {
+@@ -55,6 +122,125 @@ export class RecyclerViewManager {
      get props() {
          return this.propsRef;
      }
@@ -304,7 +305,7 @@ index 1aa651d9d985a36d3c6ef69f20407f51ca0e3e6f..950ab88e80f0b1f49019bd385bbd2b1f
      setOffsetProjectionEnabled(value) {
          this.engagedIndicesTracker.enableOffsetProjection = value;
      }
-@@ -115,6 +300,13 @@ export class RecyclerViewManager {
+@@ -115,6 +301,13 @@ export class RecyclerViewManager {
      getRenderStack() {
          return this.renderStackManager.getRenderStack();
      }
@@ -318,7 +319,7 @@ index 1aa651d9d985a36d3c6ef69f20407f51ca0e3e6f..950ab88e80f0b1f49019bd385bbd2b1f
      getWindowSize() {
          if (!this.layoutManager) {
              throw new Error(ErrorMessages.layoutManagerNotInitializedWindowSize);
-@@ -287,7 +479,12 @@ export class RecyclerViewManager {
+@@ -287,7 +480,12 @@ export class RecyclerViewManager {
          if (!this.layoutManager || this.getDataLength() === 0) {
              return;
          }
@@ -638,7 +639,7 @@ index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75
              }
              currentStickyIndex={currentStickyIndex}
 diff --git a/src/recyclerview/RecyclerViewManager.ts b/src/recyclerview/RecyclerViewManager.ts
-index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a487254f59698d 100644
+index 41704d03e807f962c17ca8d008738c7a387d9b2a..af5e13a7c5185a6fddfaabf4fffaacbc16d2d39f 100644
 --- a/src/recyclerview/RecyclerViewManager.ts
 +++ b/src/recyclerview/RecyclerViewManager.ts
 @@ -7,6 +7,7 @@ import { RVGridLayoutManagerImpl } from "./layout-managers/GridLayoutManager";
@@ -649,7 +650,7 @@ index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a48725
    RVLayoutInfo,
    RVLayoutManager,
    SpanSizeInfo,
-@@ -20,6 +21,78 @@ import {
+@@ -20,6 +21,79 @@ import {
    Velocity,
  } from "./helpers/EngagedIndicesTracker";
  import { RenderStackManager } from "./RenderStackManager";
@@ -657,8 +658,9 @@ index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a48725
 +// State that a pending props/data revision may change. A render projection
 +// owns isolated copies so an uncommitted render cannot mutate the accepted
 +// state used by the committed tree, its native events and its effects.
++// Props are absent on purpose. The fork takes its own at once, and copying the
++// accepted ones would walk every row of the list.
 +const PROJECTED_STATE = [
-+  "propsRef",
 +  "layoutManager",
 +  "engagedIndicesTracker",
 +  "renderStackManager",
@@ -728,7 +730,7 @@ index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a48725
  // Abstracts layout manager, render stack manager and viewability manager and generates render stack (progressively on load)
  export class RecyclerViewManager<T> {
    private initialDrawBatchSize = 2;
-@@ -40,6 +113,8 @@ export class RecyclerViewManager<T> {
+@@ -40,6 +114,8 @@ export class RecyclerViewManager<T> {
    public ignoreScrollEvents = false;
    public isFirstPaintOnUiComplete = false;
    public isInitialScrollComplete = false;
@@ -737,7 +739,7 @@ index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a48725
  
    public get animationOptimizationsEnabled() {
      return this._animationOptimizationsEnabled;
-@@ -90,6 +165,145 @@ export class RecyclerViewManager<T> {
+@@ -90,6 +166,145 @@ export class RecyclerViewManager<T> {
      return this.propsRef;
    }
  
@@ -883,7 +885,7 @@ index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a48725
    setOffsetProjectionEnabled(value: boolean) {
      this.engagedIndicesTracker.enableOffsetProjection = value;
    }
-@@ -169,6 +383,16 @@ export class RecyclerViewManager<T> {
+@@ -169,6 +384,16 @@ export class RecyclerViewManager<T> {
      return this.renderStackManager.getRenderStack();
    }
  
@@ -900,10 +902,10 @@ index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a48725
    getWindowSize() {
      if (!this.layoutManager) {
        throw new Error(ErrorMessages.layoutManagerNotInitializedWindowSize);
-@@ -378,7 +602,12 @@ export class RecyclerViewManager<T> {
+@@ -378,7 +603,12 @@ export class RecyclerViewManager<T> {
        return;
      }
-
+ 
 -    const initialScrollIndex = this.getInitialScrollIndex();
 +    // History can shrink while the initial layout is still progressive.
 +    // Bound this pass only, preserving the requested target for later growth.
@@ -911,7 +913,7 @@ index 41704d03e807f962c17ca8d008738c7a387d9b2a..8c0f9356968c3cac51fc882054a48725
 +    const initialScrollIndex = requestedInitialScrollIndex === undefined
 +      ? undefined
 +      : Math.max(0, Math.min(requestedInitialScrollIndex, this.getDataLength() - 1));
-
+ 
      if (initialScrollIndex !== undefined) {
        // Recompute layouts first, then read the offset. The recompute may
 diff --git a/src/recyclerview/ViewHolder.tsx b/src/recyclerview/ViewHolder.tsx

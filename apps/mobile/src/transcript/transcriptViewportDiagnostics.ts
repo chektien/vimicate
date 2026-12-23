@@ -114,6 +114,10 @@ export function createTranscriptViewportDiagnostics(
       // The observer sees every structured event before rate limiting. It is
       // observation only and must never change or interrupt the recorder.
       if (observe) try { observe(event, fields); } catch { /* observation only */ }
+      const timestamp = now();
+      const interval = event === 'off-content' || event === 'blank-content' || event === 'blank-check' || event === 'blank-schedule' ? ANOMALY_INTERVAL_MS : DEFAULT_INTERVAL_MS;
+      const recent = !force && timestamp - (lastAt.get(event) ?? -Infinity) < interval;
+      if (recent && event !== 'blank-check' && event !== 'blank-schedule') return false;
       const parts = [
         event,
         `ds=${dataset}`,
@@ -146,10 +150,7 @@ export function createTranscriptViewportDiagnostics(
         ['why', fields.reason],
       ].flatMap((entry) => typeof entry === 'string' ? [entry] : entry[1] === undefined ? [] : [`${entry[0]}=${entry[1]}`]);
       const message = parts.join(' ');
-      const timestamp = now();
-      const interval = event === 'off-content' || event === 'blank-content' || event === 'blank-check' || event === 'blank-schedule' ? ANOMALY_INTERVAL_MS : DEFAULT_INTERVAL_MS;
-      if (!force && lastMessage.get(event) === message && timestamp - (lastAt.get(event) ?? -Infinity) < interval) return false;
-      if (!force && event !== 'blank-check' && event !== 'blank-schedule' && timestamp - (lastAt.get(event) ?? -Infinity) < interval) return false;
+      if (recent && lastMessage.get(event) === message) return false;
       lastAt.set(event, timestamp);
       lastMessage.set(event, message);
       sink(message);

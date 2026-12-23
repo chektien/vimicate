@@ -58,3 +58,17 @@ it('publishes an accepted replacement exactly once and does not readmit a same-d
   // Same-data props, such as per-keystroke extraData, must not copy geometry.
   expect(ownedGeometry.at(-1)).toBe(false);
 });
+it('forks geometry for a data revision without walking the accepted props or their rows', async () => {
+  // The fork replaces its props at once, so copying the old ones reads the whole transcript for nothing.
+  let reads = 0;
+  const row = (id: number) => ({ id, get message() { reads += 1; return { text: 'row ' + id }; } });
+  const rows = Array.from({ length: 200 }, (_, id) => row(id));
+  const Rows = Owner as unknown as (props: { data: unknown[] }) => null;
+  await act(async () => root.render(<Rows data={rows} />));
+  reads = 0;
+  const next = [...rows, row(200)];
+  await act(async () => root.render(<Rows data={next} />));
+  expect(ownedGeometry.at(-1)).toBe(true);
+  expect(manager.props.data).toBe(next);
+  expect(reads).toBe(0);
+});

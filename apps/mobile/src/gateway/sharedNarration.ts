@@ -32,16 +32,23 @@ export function sameSharedNarrationIdentity(left: SharedNarrationState | null, r
   return left?.sessionKey === right?.sessionKey && left?.sessionId === right?.sessionId;
 }
 
+/** What a live refresh holds: an earlier complete snapshot of the same state and the rows now shown. */
+export type HeldNarration = { known: WorkspaceMessage[]; shown: WorkspaceMessage[] };
+
+/** With `held`, a long snapshot is refreshed from its tail. Without it, every record is read. */
 export async function loadSharedNarration(
   transport: SharedNarrationTransport,
   state: SharedNarrationState,
   signal?: AbortSignal,
+  held?: HeldNarration,
 ): Promise<WorkspaceMessage[]> {
   // A host write invalidates a multi-page read. Start one fresh snapshot,
   // never append its rows to the abandoned one or retry arbitrary failures.
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await loadSnapshot(transport, state, signal);
+      return held && held.known.length > PAGE_LIMIT && !attempt
+        ? await loadTail(transport, state, held, signal)
+        : await loadSnapshot(transport, state, signal);
     } catch (error) {
       if (signal?.aborted || attempt >= 1 || !(error instanceof Error)
         || !/^(?:vimicate narration page failed: )?vimicate shared narration: snapshot changed$/.test(error.message)) throw error;
@@ -49,66 +56,107 @@ export async function loadSharedNarration(
   }
 }
 
-async function loadSnapshot(
-  transport: SharedNarrationTransport,
-  state: SharedNarrationState,
-  signal?: AbortSignal,
-): Promise<WorkspaceMessage[]> {
-  let cursor = 0;
-  let snapshotToken = '';
-  let totalRecords = -1;
-  const messages: WorkspaceMessage[] = [];
+type SnapshotPage = { token: string; total: number; messages: WorkspaceMessage[]; hasMore: boolean };
+
+/** One validated page. A continuation carries its view's token and total. */
+async function readPage(transport: SharedNarrationTransport, state: SharedNarrationState, cursor: number, limit: number,
+  view?: Pick<SnapshotPage, 'token' | 'total'>, signal?: AbortSignal): Promise<SnapshotPage> {
+  if (signal?.aborted) throw new Error('Shared narration hydration retired.');
+  const payload = await transport.sharedNarrationRequest({
+    contract: SHARED_NARRATION_CONTRACT,
+    stableSessionKey: state.sessionKey,
+    sessionId: state.sessionId,
+    cursor,
+    limit,
+    ...(view ? { snapshotToken: view.token } : {}),
+  });
+  if (signal?.aborted) throw new Error('Shared narration hydration retired.');
+  assertEnvelope(payload, state, cursor);
+  const token = text(payload.snapshotToken);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token) || (view && token !== view.token)) {
+    throw new Error('Shared narration snapshot changed during hydration.');
+  }
+  const total = integer(payload.totalRecords);
+  if (total < 0 || total > MAX_RECORDS || (view && total !== view.total)) {
+    throw new Error('Shared narration changed its bounded record total.');
+  }
+  const records = Array.isArray(payload.records) ? payload.records : [];
+  if (records.length > limit) throw new Error('Shared narration exceeded its page bound.');
+  const messages = records.map(raw => {
+    const parsed = parseRecord(raw, state.sessionKey);
+    return { ...parsed.message, transcriptSessionId: state.sessionId, narrationItemId: parsed.itemId };
+  });
+  const expectedNext = cursor + records.length;
+  const hasMore = payload.hasMore === true;
+  if (hasMore) {
+    const nextCursor = integer(payload.nextCursor);
+    if (nextCursor !== expectedNext || nextCursor <= cursor || nextCursor >= total) {
+      throw new Error('Shared narration returned a non-monotonic cursor.');
+    }
+  } else if (payload.nextCursor != null || expectedNext !== total) {
+    throw new Error('Shared narration ended with an incomplete snapshot.');
+  }
+  return { token, total, messages, hasMore };
+}
+
+function assertDistinct(messages: WorkspaceMessage[]) {
   const seen = new Set<string>();
   const seenMessageIDs = new Set<string>();
+  for (const message of messages) {
+    const identity = recordIdentity(message);
+    if (seen.has(identity)) throw new Error('Shared narration repeated a record identity.');
+    if (seenMessageIDs.has(message.id)) throw new Error('Shared narration collided on a transport message identity.');
+    seen.add(identity);
+    seenMessageIDs.add(message.id);
+  }
+}
 
+async function loadSnapshot(transport: SharedNarrationTransport, state: SharedNarrationState, signal?: AbortSignal,
+  view?: Pick<SnapshotPage, 'token' | 'total'>): Promise<WorkspaceMessage[]> {
+  const messages: WorkspaceMessage[] = [];
   for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex += 1) {
-    if (signal?.aborted) throw new Error('Shared narration hydration retired.');
-    const payload = await transport.sharedNarrationRequest({
-      contract: SHARED_NARRATION_CONTRACT,
-      stableSessionKey: state.sessionKey,
-      sessionId: state.sessionId,
-      cursor,
-      limit: PAGE_LIMIT,
-      ...(snapshotToken ? { snapshotToken } : {}),
-    });
-    if (signal?.aborted) throw new Error('Shared narration hydration retired.');
-    assertEnvelope(payload, state, cursor);
-    const responseToken = text(payload.snapshotToken);
-    if (!/^[A-Za-z0-9_-]{43}$/.test(responseToken) || (snapshotToken && responseToken !== snapshotToken)) {
-      throw new Error('Shared narration snapshot changed during hydration.');
-    }
-    snapshotToken = responseToken;
-    const responseTotal = integer(payload.totalRecords);
-    if (responseTotal < 0 || responseTotal > MAX_RECORDS || (totalRecords >= 0 && responseTotal !== totalRecords)) {
-      throw new Error('Shared narration changed its bounded record total.');
-    }
-    totalRecords = responseTotal;
-    const records = Array.isArray(payload.records) ? payload.records : [];
-    if (records.length > PAGE_LIMIT) throw new Error('Shared narration exceeded its page bound.');
-    for (const raw of records) {
-      const parsed = parseRecord(raw, state.sessionKey);
-      const identity = `${parsed.runId}\u0000${parsed.itemId}`;
-      if (seen.has(identity)) throw new Error('Shared narration repeated a record identity.');
-      if (seenMessageIDs.has(parsed.message.id)) throw new Error('Shared narration collided on a transport message identity.');
-      seen.add(identity);
-      seenMessageIDs.add(parsed.message.id);
-      messages.push({ ...parsed.message, transcriptSessionId: state.sessionId, narrationItemId: parsed.itemId });
-    }
-    const expectedNext = cursor + records.length;
-    if (payload.hasMore === true) {
-      const nextCursor = integer(payload.nextCursor);
-      if (nextCursor !== expectedNext || nextCursor <= cursor || nextCursor >= totalRecords) {
-        throw new Error('Shared narration returned a non-monotonic cursor.');
-      }
-      cursor = nextCursor;
-      continue;
-    }
-    if (payload.nextCursor != null || expectedNext !== totalRecords || messages.length !== totalRecords) {
-      throw new Error('Shared narration ended with an incomplete snapshot.');
-    }
+    const page = await readPage(transport, state, messages.length, PAGE_LIMIT, view, signal);
+    view = page;
+    messages.push(...page.messages);
+    if (page.hasMore) continue;
+    assertDistinct(messages);
     return messages;
   }
   throw new Error('Shared narration exceeded its page bound.');
+}
+
+/**
+ * The host appends records, drops the oldest and revises a record in place, by
+ * contract any record and in practice the newest. The first record and the
+ * total prove that nothing was added or removed before the last page. A
+ * revision there leaves no trace in either, but it also arrives live, so a
+ * shown row with other text than the held record means a full read. So does
+ * any other mismatch.
+ */
+async function loadTail(transport: SharedNarrationTransport, state: SharedNarrationState, { known, shown }: HeldNarration, signal?: AbortSignal) {
+  const head = await readPage(transport, state, 0, 1, undefined, signal);
+  if (!head.hasMore) return head.messages;
+  const all = () => loadSnapshot(transport, state, signal, head);
+  if (head.total <= PAGE_LIMIT) return all();
+  const tail = await readPage(transport, state, head.total - PAGE_LIMIT, PAGE_LIMIT, head, signal);
+  const first = indexOfRecord(known, head.messages[0]);
+  const join = indexOfRecord(known, tail.messages[0]);
+  if (tail.hasMore || first < 0 || known[first]!.text !== head.messages[0]!.text
+    || join < first || join - first + tail.messages.length !== head.total) return all();
+  const kept = known.slice(first, join);
+  // A shown row may keep a native id, so match it by record identity too.
+  const live = new Map(shown.filter(row => row.role === 'narration').flatMap(row => [[row.id, row.text.trim()], [recordIdentity(row), row.text.trim()]]));
+  if (kept.some(record => [record.id, recordIdentity(record)].some(key => live.has(key) && live.get(key) !== record.text))) return all();
+  const messages = [...kept, ...tail.messages];
+  assertDistinct(messages);
+  return messages;
+}
+
+function recordIdentity(message: WorkspaceMessage) { return `${message.runId}\u0000${message.narrationItemId}`; }
+function indexOfRecord(messages: WorkspaceMessage[], record: WorkspaceMessage | undefined) {
+  if (!record) return -1;
+  const identity = recordIdentity(record);
+  return messages.findIndex(message => recordIdentity(message) === identity);
 }
 
 /** Merge durable preambles by their live item identity, then order every

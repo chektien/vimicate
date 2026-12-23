@@ -30,7 +30,7 @@ export function sessionRegistryLifecycleSignals(payload: Record<string, unknown>
   const signals: SessionRegistryLifecycleSignal[] = [];
   for (const value of rows) {
     const session = record(value); const sessionKey = text(session.sessionKey) || text(session.key) || text(session.id); if (!sessionKey) continue;
-    const status = (text(session.status) || text(session.state)).toLocaleLowerCase();
+    const status = (text(session.status) || text(session.state)).toLowerCase();
     const activeRunIds = Array.isArray(session.activeRunIds) ? session.activeRunIds.map(text).filter(Boolean) : null;
     const runId = censusCanNameRun ? text(session.runId) || text(session.activeRunId) || activeRunIds?.[0] || '' : '';
     const lastRunId = text(session.lastRunId);

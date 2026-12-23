@@ -25,7 +25,7 @@ type SessionOwner = Pick<RegistryThread, 'threadID' | 'stableSessionKey' | 'expl
 export function reconcileRegistryPayload(sessionProjection: WorkspaceProject[], payload: Record<string, unknown>, allLiveSessions: WorkspaceProject[] = sessionProjection, archivedSessionKeys: ReadonlySet<string> = new Set()): WorkspaceProject[] {
   const registryProjects = registeredProjects(payload);
   if (!registryProjects.length) return sessionProjection;
-  const registryThreads = registeredThreads(payload);
+  const { threads: registryThreads, active: activeThreads } = registeredThreads(payload);
   const liveRoots = sessionProjection.filter((project) => project.kind !== 'thread');
   const liveThreads = sessionProjection.filter((project) => project.kind === 'thread');
   const liveByKey = new Map(allLiveSessions.map((project) => [project.sessionKey, project]));
@@ -33,7 +33,7 @@ export function reconcileRegistryPayload(sessionProjection: WorkspaceProject[], 
   // Registry-owned historical bindings must not reappear as adopted live children
   // when a same-name recreation replaces a tombstone with an active entry.
   const registeredBindings = new Set(registryThreads.flatMap((thread) => thread.bindingKeys));
-  const visibleRegistryThreads = activeRegistryThreads(registryThreads)
+  const visibleRegistryThreads = activeThreads
     .filter((thread) => liveByKey.has(thread.stableSessionKey) || !archivedSessionKeys.has(thread.stableSessionKey));
   const consumedThreads = new Set<string>();
 
@@ -72,14 +72,25 @@ export function reconcileRegistryPayload(sessionProjection: WorkspaceProject[], 
 /** The session keys of the active registry threads a projection would show, before archive filtering. */
 export function registryThreadSessionKeys(payload: Record<string, unknown>): string[] {
   const projectIDs = new Set(openClawProjects(registeredProjects(payload)).map((project) => project.id));
-  return activeRegistryThreads(registeredThreads(payload))
+  return registeredThreads(payload).active
     .filter((thread) => projectIDs.has(thread.parentProjectID))
     .map((thread) => thread.stableSessionKey);
 }
 
+/** Every refresh projects the registry twice from the same text, which rarely changes. Results are read-only. */
+function latestParse<T>(parse: (source: string) => T) {
+  let held: { source: string; value: T } | undefined;
+  return (source: string) => (held?.source === source ? held : held = { source, value: parse(source) }).value;
+}
+const projectsIn = latestParse(parseProjectRegistry);
+const threadsIn = latestParse((json: string) => {
+  const threads = parseThreadRegistry(json);
+  return { threads, active: activeRegistryThreads(threads) };
+});
+
 function registeredProjects(payload: Record<string, unknown>) {
   const markdown = record(payload.projects).markdown;
-  return parseProjectRegistry(typeof markdown === 'string' ? markdown : '');
+  return projectsIn(typeof markdown === 'string' ? markdown : '');
 }
 
 function openClawProjects(projects: RegistryProject[]) {
@@ -88,7 +99,7 @@ function openClawProjects(projects: RegistryProject[]) {
 
 function registeredThreads(payload: Record<string, unknown>) {
   const json = record(payload.threads).json;
-  return parseThreadRegistry(typeof json === 'string' ? json : '');
+  return threadsIn(typeof json === 'string' ? json : '');
 }
 
 function activeRegistryThreads(threads: RegistryThread[]) {
@@ -159,8 +170,8 @@ function uniqueRegistryProjects(projects: RegistryProject[]) {
   const ids = new Set<string>();
   const sessionKeys = new Set<string>();
   return projects.filter((project) => {
-    const id = project.id.toLocaleLowerCase();
-    const sessionKey = project.sessionKey.toLocaleLowerCase();
+    const id = project.id.toLowerCase();
+    const sessionKey = project.sessionKey.toLowerCase();
     if (ids.has(id) || (sessionKey && sessionKeys.has(sessionKey))) return false;
     ids.add(id);
     if (sessionKey) sessionKeys.add(sessionKey);
@@ -204,7 +215,7 @@ function liveThreadBlockedByTombstone(thread: WorkspaceProject, parentProjectID:
     && normalizedLabel(tombstone.label) === normalizedLabel(thread.name));
 }
 
-function normalizedLabel(value: string) { return value.trim().toLocaleLowerCase().replace(/\s+/g, ' '); }
+function normalizedLabel(value: string) { return value.trim().toLowerCase().replace(/\s+/g, ' '); }
 
 /**
  * The machine holding the workspace root, set only when the project has `repo@host`

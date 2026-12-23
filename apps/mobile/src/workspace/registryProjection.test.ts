@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseProjectRegistry, reconcileRegistryPayload, registryThreadSessionKeys } from './registryProjection';
 import type { WorkspaceProject } from './workspaceTypes';
 
@@ -210,4 +210,21 @@ describe('registry projection', () => {
       expect(registryThreadSessionKeys({ threads: tombstoned.threads })).toEqual([]);
     });
   });
+});
+
+it('parses an unchanged registry once across refreshes and a changed one again', () => {
+  const registry = (label: string) => ({ projects: { markdown: '## notes\n- id: notes\n- repo: ~/projects/example-notes\n- backend: openclaw' },
+    threads: { json: JSON.stringify({ threads: [{ threadID: 'one', label, parentProjectID: 'notes', state: 'active', order: 1,
+      currentBinding: { stableSessionKey: 'agent:main:dashboard:one' } }] }) } });
+  const labels = (payload: Record<string, unknown>) => reconcileRegistryPayload([], payload).filter(row => row.kind === 'thread').map(row => row.name);
+  const first = registry('First'); const again = registry('First'); const renamed = registry('Renamed');
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    expect(labels(first)).toEqual(['First']);
+    expect(registryThreadSessionKeys(again)).toEqual(['agent:main:dashboard:one']);
+    expect(labels(again)).toEqual(['First']);
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(labels(renamed)).toEqual(['Renamed']);
+    expect(parse).toHaveBeenCalledTimes(2);
+  } finally { parse.mockRestore(); }
 });

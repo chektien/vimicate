@@ -75,7 +75,8 @@ export function useGatewaySessionRefresh(options: Options) {
         const payload = await client.listSessions(refreshRegistry);
         if (!ownsPublication()) return;
         activityLedger.current.reconcile(sessionEntriesFromPayload(payload, 'explicit'), 'server');
-        activityLedger.current.reconcile(sessionEntriesFromPayload(payload), 'compatibility');
+        const liveSessions = sessionEntriesFromPayload(payload);
+        activityLedger.current.reconcile(liveSessions, 'compatibility');
         if (acceptSessionCensusAttention(attentionLedger.current, payload, selectedRef.current, recordLocalInteraction, (key, timestamp, unread) => recordLocalInteraction(key, timestamp, unread, 'compatibility'))) launchGuardedBackgroundTask(() => saveValue(WORKSPACE_ATTENTION_KEY, attentionLedger.current.serialized()));
         const registryLifecycleChanged = applySessionRegistryCensus(runRegistry.current, payload, censusRequests, (sessionKey, runId) => {
           updateSessionMessages(sessionKey, current => reconcileAuthoritativeActiveRunLifecycle(current, sessionKey, runId));
@@ -109,7 +110,6 @@ export function useGatewaySessionRefresh(options: Options) {
         }
         if (registryRetryOwner.current.acceptAuthority()) setDetail('projects ready');
         const sessionProjection = projectsFromPayload(payload);
-        const liveSessions = sessionEntriesFromPayload(payload);
         // Archive checks never delay this publication. Their answers republish.
         const archiveChecks = nativeArchive.current.observe(new Set(liveSessions.map(session => session.sessionKey)), registryThreadSessionKeys(registryAuthority.snapshot), requireRegistry ? 'explicit' : refreshRegistry ? 'catalog' : 'routine');
         const registryProjection = reconcileRegistryPayload(sessionProjection, registryAuthority.snapshot, liveSessions, nativeArchive.current.archivedKeys());

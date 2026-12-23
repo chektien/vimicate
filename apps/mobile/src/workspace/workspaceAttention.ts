@@ -14,17 +14,17 @@ type SessionCensusSnapshot = {
 };
 
 export function workspaceAttentionSignal(frame: GatewayFrame, now = Date.now()): WorkspaceAttentionSignal | null {
-  const event = text(frame.event).toLocaleLowerCase();
+  const event = text(frame.event).toLowerCase();
   const payload = record(frame.payload);
   const request = record(payload.request);
   const data = record(payload.data);
   const sessionKey = text(payload.destinationSessionKey) || text(payload.sessionKey) || text(request.sessionKey);
   if (!sessionKey) return null;
-  const chatFinal = event === 'chat' && ['final', 'complete', 'completed'].includes(text(payload.state).toLocaleLowerCase());
+  const chatFinal = event === 'chat' && ['final', 'complete', 'completed'].includes(text(payload.state).toLowerCase());
   const scheduledCompletion = /(?:cron|schedule|delivery)/.test(event) && /(?:complete|completed|result|delivered)/.test(event);
   const lifecycleTerminal = event === 'agent'
-    && ['lifecycle', 'fallback'].includes(text(payload.stream).toLocaleLowerCase())
-    && /^(?:end|complete|completed|failed|error)$/.test(text(data.phase).toLocaleLowerCase());
+    && ['lifecycle', 'fallback'].includes(text(payload.stream).toLowerCase())
+    && /^(?:end|complete|completed|failed|error)$/.test(text(data.phase).toLowerCase());
   if (!chatFinal && !scheduledCompletion && !lifecycleTerminal) return null;
   const runId = text(payload.runId) || text(data.runId);
   const explicitID = text(payload.deliveryId) || text(payload.id) || text(payload.jobRunId) || runId;
@@ -207,7 +207,7 @@ function sessionRows(payload: Record<string, unknown>) {
   return [];
 }
 function censusSnapshot(session: Record<string, unknown>): SessionCensusSnapshot {
-  const status = (text(session.status) || text(session.state)).toLocaleLowerCase();
+  const status = (text(session.status) || text(session.state)).toLowerCase();
   const activeRunIds = Array.isArray(session.activeRunIds) ? session.activeRunIds.map(text).filter(Boolean) : null;
   const runId = text(session.runId) || text(session.activeRunId) || text(session.lastRunId) || activeRunIds?.[0] || '';
   const sessionId = text(session.sessionId);

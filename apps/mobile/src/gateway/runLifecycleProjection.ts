@@ -32,18 +32,18 @@ export function noteTrackedLiveFrame(registry: SessionRunRegistry, signal: RunLi
 }
 
 export function runLifecycleSignalForGatewayFrame(frame: GatewayFrame): RunLifecycleSignal | null {
-  const event = text(frame.event).toLocaleLowerCase(); const payload = record(frame.payload); const data = record(payload.data); const request = record(payload.request);
+  const event = text(frame.event).toLowerCase(); const payload = record(frame.payload); const data = record(payload.data); const request = record(payload.request);
   const sessionKey = text(payload.sessionKey) || text(request.sessionKey); if (!sessionKey) return null;
   const runId = text(payload.runId) || text(data.runId);
   const timing = lifecycleTiming(payload, data);
   if (event === 'chat') {
-    const state = text(payload.state).toLocaleLowerCase();
+    const state = text(payload.state).toLowerCase();
     if (state === 'error' || state === 'failed') return { sessionKey, runId, phase: isAssistantProjectionDiagnostic(printable(payload)) ? 'uncertain' : 'failed', ...timing };
     if (state === 'final' || state === 'complete' || state === 'completed') return { sessionKey, runId, phase: 'completed', ...timing };
     if (state === 'delta' || state === 'streaming') return { sessionKey, runId, phase: 'running', ...timing };
   }
   if (event === 'agent') {
-    const stream = text(payload.stream).toLocaleLowerCase(); const phase = text(data.phase).toLocaleLowerCase();
+    const stream = text(payload.stream).toLowerCase(); const phase = text(data.phase).toLowerCase();
     // A sequence gap is the Gateway's frame-counter diagnostic, not an outcome.
     if (stream === 'error' && isAgentEventSequenceGap(data)) return null;
     if (stream === 'error' || phase === 'error' || phase === 'failed') return { sessionKey, runId, phase: isAssistantProjectionDiagnostic(printable(data)) ? 'uncertain' : 'failed', ...timing };
