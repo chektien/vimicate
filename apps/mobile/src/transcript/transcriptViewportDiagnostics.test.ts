@@ -69,3 +69,18 @@ it('records the first declined blank guard with every decision input and writer'
   expect(transcriptBlankViewportDecline({ ...state, userScrollActive: true })).toBe('userScrollActive');
   expect(transcriptBlankViewportDecline({ ...state, pendingDatasetReset: false, viewportWorkPending: false })).toBeNull();
 });
+
+it('records a repeated blank check once while only the content grows', () => {
+  let time = 0; const events: string[] = [];
+  const recorder = createTranscriptViewportDiagnostics('streaming', message => events.push(message), () => time);
+  const check = (contentHeight: number, block = 'hasMountedVisibleCells') => recorder.record('blank-check',
+    { itemCount: contentHeight / 10, offset: contentHeight - 600, contentHeight, viewportHeight: 600, userScroll: false, reset: false, mounted: block !== 'none', work: 'none', block });
+  for (let step = 0; step < 9; step += 1) { check(3_000 + step * 20); time += 100; }
+  expect(events).toHaveLength(1);
+  // A changed decision is always kept, whatever the interval.
+  check(3_200, 'none');
+  expect(events).toHaveLength(2);
+  expect(events[1]).toContain('mounted=0');
+  time += 1_000; check(3_220, 'none');
+  expect(events).toHaveLength(3);
+});

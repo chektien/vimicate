@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { WorkspacePersistenceQueue } from './workspacePersistenceQueue';
 
 describe('workspace persistence queue', () => {
@@ -92,6 +92,65 @@ describe('workspace persistence queue', () => {
       'second',
       'lease:end',
     ]);
+  });
+
+  it('finishes everything queued when the app leaves the screen, holding one lease from that moment until the last write', async () => {
+    const events: string[] = []; let leases = 0; let held = 0;
+    const queue = new WorkspacePersistenceQueue(async (task) => {
+      leases += 1; held += 1;
+      try { await task(); } finally { held -= 1; }
+    });
+    let release: (() => void) | undefined;
+    const first = queue.enqueue('unread', () => new Promise<void>(resolve => { release = () => { events.push('unread'); resolve(); }; }));
+    const failed = expect(queue.enqueue('failing', async () => { events.push(`failing under ${held}`); throw new Error('disk full'); })).rejects.toThrow('disk full');
+    const last = queue.enqueue('thread', async () => { events.push(`thread under ${held}`); });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    queue.setActive(false); // A lock follows at once: the first write is still inside SQLite.
+    expect(leases).toBe(2);
+    queue.setActive(false); // Now in the background.
+    const later = queue.enqueue('later', async () => { events.push('later'); });
+    release?.();
+    await Promise.all([first, failed, last]); await queue.settled();
+    // Every one of them ran under the lease taken before the app left, besides its own.
+    expect(events).toEqual(['unread', 'failing under 2', 'thread under 2']);
+    await vi.waitFor(() => expect(held).toBe(0));
+    queue.setActive(true); await later;
+    expect(events.at(-1)).toBe('later');
+  });
+
+  it('leaves a read that waits behind those writes until the app is active', async () => {
+    const queue = new WorkspacePersistenceQueue(); const events: string[] = [];
+    let release: (() => void) | undefined;
+    void queue.enqueue('running', () => new Promise<void>(resolve => { release = resolve; }));
+    const read = queue.barrier().then(() => { events.push('read'); });
+    const write = queue.enqueue('thread', async () => { events.push('thread'); });
+    queue.setActive(false); release?.(); await write; await queue.settled();
+    expect(events).toEqual(['thread']);
+    queue.setActive(true); await read;
+    expect(events).toEqual(['thread', 'read']);
+  });
+
+  it('starts no more of them when the lease for leaving is refused', async () => {
+    let refuse = false; const events: string[] = [];
+    const queue = new WorkspacePersistenceQueue(async (task) => { if (refuse) { refuse = false; throw new Error('no time left'); } await task(); });
+    let release: (() => void) | undefined;
+    const running = queue.enqueue('running', () => new Promise<void>(resolve => { release = resolve; }));
+    const held = queue.enqueue('thread', async () => { events.push('thread'); });
+    refuse = true; queue.setActive(false); await Promise.resolve(); await Promise.resolve();
+    release?.(); await running; await queue.settled();
+    expect(events).toEqual([]);
+    queue.setActive(true); await held;
+    expect(events).toEqual(['thread']);
+  });
+
+  it('starts nothing that was queued after the app left, however often it is told', async () => {
+    const queue = new WorkspacePersistenceQueue(); const events: string[] = [];
+    queue.setActive(false);
+    const held = queue.enqueue('held', async () => { events.push('held'); });
+    queue.setActive(false); await queue.settled();
+    expect(events).toEqual([]);
+    queue.setActive(true); await held;
+    expect(events).toEqual(['held']);
   });
 
   it('always releases the native activity lease when a write rejects', async () => {

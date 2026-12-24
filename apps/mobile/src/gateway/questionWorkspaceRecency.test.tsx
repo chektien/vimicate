@@ -19,7 +19,7 @@ vi.mock('../../modules/vimicate-diagnostics', () => ({ latestFatalDiagnostic: ()
 vi.mock('./deviceIdentity', () => ({ resetLocalDeviceIdentityIfSimulator: async () => {} }));
 vi.mock('./sharedPairing', () => ({ loadSharedGatewayProfile: async () => null, saveSharedPairedProfile: async () => {}, reattachSharedPairing: async () => {}, detachSharedPairing: async () => {} }));
 vi.mock('../storage/workspaceStore', () => ({
-  loadValue: async (key: string) => probe.storage.get(key) ?? null, saveValue: async (key: string, value: string) => { probe.storage.set(key, value); }, setWorkspacePersistenceActive: () => {},
+  loadValue: async (key: string) => probe.storage.get(key) ?? null, saveValue: async (key: string, value: string) => { probe.storage.set(key, value); }, setWorkspacePersistenceActive: (active: boolean) => { if (!active) flushPacedWriters(); },
   saveTranscriptCache: async () => {}, loadTranscriptCache: async () => null,
   saveHistoryReviewCache: async () => {}, loadHistoryReviewCache: async () => null,
 }));
@@ -50,6 +50,7 @@ import { useGatewayWorkspace } from './useGatewayWorkspace';
 import type { GatewayFrame } from './gatewayEvents';
 import { presentWorkspaceProjects } from '../workspace/workspacePresentation';
 import { WORKSPACE_ACTIVITY_KEY, WORKSPACE_ATTENTION_KEY } from './gatewayWorkspaceStorageKeys';
+import { flushPacedWriters } from '../storage/pacedWrites';
 const now = 1_800_000_000_000;
 const generations = { a: '00000000-0000-4000-8000-000000000001', b: '00000000-0000-4000-8000-000000000002' };
 let root: Root;
@@ -291,6 +292,7 @@ it.each(['cancelled', 'answered'])('does not treat a local dismissal and its %s 
 it.each(['cancelled', 'expired', 'answered'])('keeps offscreen question-only %s recency without durable unread across remount', async status => {
   await emit(question('b'));
   expect(activity('b')).toBe(now + 50); expect(order()[0]).toBe('b');
+  flushPacedWriters(); await drain();
   expect(JSON.parse(probe.storage.get(WORKSPACE_ATTENTION_KEY)!).unreadSessions).not.toContain('b');
   await advance(1000); await emit(resolved(status));
   expect(gateway.projects.find(project => project.sessionKey === 'b')?.unread).toBeFalsy();

@@ -46,6 +46,7 @@ export function projectTranscriptToolGroups(messages: WorkspaceMessage[], previo
       ...(first.transcriptSessionId ? { transcriptSessionId: first.transcriptSessionId } : {}),
       ...(first.runId ? { runId: first.runId } : {}),
       ...(first.timestamp ? { timestamp: first.timestamp } : {}),
+      ...(first.historyOmission ? { historyOmission: first.historyOmission } : {}),
       toolGroup: { count, lastMessageId, ...(kind === 'voice' ? { kind } : {}) },
     };
     projected.push(prior?.text === text && sameWorkspaceMessageExceptText(prior, header) ? prior : header, ...members);

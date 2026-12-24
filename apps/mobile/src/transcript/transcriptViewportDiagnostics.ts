@@ -107,7 +107,7 @@ export function createTranscriptViewportDiagnostics(
 ) {
   const dataset = opaqueDatasetID(datasetKey);
   const lastAt = new Map<TranscriptViewportDiagnosticEvent, number>();
-  const lastMessage = new Map<TranscriptViewportDiagnosticEvent, string>();
+  const lastDecision = new Map<TranscriptViewportDiagnosticEvent, string>();
 
   return {
     record(event: TranscriptViewportDiagnosticEvent, fields: TranscriptViewportDiagnosticFields = {}, force = false) {
@@ -118,6 +118,9 @@ export function createTranscriptViewportDiagnostics(
       const interval = event === 'off-content' || event === 'blank-content' || event === 'blank-check' || event === 'blank-schedule' ? ANOMALY_INTERVAL_MS : DEFAULT_INTERVAL_MS;
       const recent = !force && timestamp - (lastAt.get(event) ?? -Infinity) < interval;
       if (recent && event !== 'blank-check' && event !== 'blank-schedule') return false;
+      // Streaming moves the offset, height and row count on every check. Only a changed decision is news.
+      const decision = [fields.block, fields.work, fields.mounted, fields.reset, fields.userScroll, finiteInteger(fields.viewportHeight)].join(' ');
+      if (recent && lastDecision.get(event) === decision) return false;
       const parts = [
         event,
         `ds=${dataset}`,
@@ -150,9 +153,8 @@ export function createTranscriptViewportDiagnostics(
         ['why', fields.reason],
       ].flatMap((entry) => typeof entry === 'string' ? [entry] : entry[1] === undefined ? [] : [`${entry[0]}=${entry[1]}`]);
       const message = parts.join(' ');
-      if (recent && lastMessage.get(event) === message) return false;
       lastAt.set(event, timestamp);
-      lastMessage.set(event, message);
+      lastDecision.set(event, decision);
       sink(message);
       return true;
     },

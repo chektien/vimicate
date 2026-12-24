@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useState } from 'react';
-import { messagesFromPayload } from '../workspace/historyMessageProjection';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import type { OpenClawClient } from './OpenClawClient';
 import type { GatewaySessionGeneration } from './registrySessionIdentity';
 import type { DeferredPromptRefusals } from './deferredPromptRefusals';
+import { newestPageMessages } from './newestPageMessages';
 import { historyCursorFromPayload } from './historyPagination';
 import { recordHistoryTransport } from './historyTransport';
 import { latestHistoryRefreshAction } from './historyReviewPublication';
@@ -18,7 +18,7 @@ export function useNativePagePreview(client: OpenClawClient, generation: Cell<Ga
   const receive = useCallback((sessionKey: string, payload: Record<string, unknown>, owns: () => boolean) => {
     const identity = generation.current;
     if (!owns() || !identity || payload.sessionKey !== sessionKey || payload.sessionId !== identity.sessionId) return;
-    const rows = client.decorateMessages(messagesFromPayload(payload, path.current, context?.() ?? []), sessionKey);
+    const rows = client.decorateMessages(newestPageMessages(payload, path.current, context?.() ?? []), sessionKey);
     recordHistoryTransport(historyCursorFromPayload(payload, sessionKey), 0, rows, payload);
     const bounded = latestPresentationWindow(messagesOwnedBySessionGeneration(rows, identity));
     if (bounded.some(row => row.role === 'assistant' && row.text)) setPreview({ key: sessionKey, owns, rows: bounded });

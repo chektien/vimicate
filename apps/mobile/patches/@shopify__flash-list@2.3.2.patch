@@ -1,18 +1,20 @@
 diff --git a/dist/recyclerview/RecyclerView.js b/dist/recyclerview/RecyclerView.js
-index 6799c8a61bff4607633196097da35c7a6975f0b6..b05cef7b08436723d86576eb241259001be1df2b 100644
+index 6799c8a61bff4607633196097da35c7a6975f0b6..1c35dd4373d6d1592eb145103499669954dc7fda 100644
 --- a/dist/recyclerview/RecyclerView.js
 +++ b/dist/recyclerview/RecyclerView.js
-@@ -58,7 +58,9 @@ const RecyclerViewComponent = (props, ref) => {
+@@ -58,8 +58,10 @@ const RecyclerViewComponent = (props, ref) => {
      // Map to store refs for each item in the list
      const refHolder = useMemo(() => new Map(), []);
      // Initialize core RecyclerView manager and content offset management
 -    const { recyclerViewManager, velocityTracker } = useRecyclerViewManager(props);
+-    const { applyOffsetCorrection, computeFirstVisibleIndexForOffsetCorrection, applyInitialScrollIndex, handlerMethods, } = useRecyclerViewController(recyclerViewManager, ref, scrollViewRef, scrollAnchorRef);
 +    // renderView supplies render-time reads. Effects and native handlers use
 +    // the accepted recyclerViewManager.
 +    const { recyclerViewManager, velocityTracker, renderView } = useRecyclerViewManager(props);
-     const { applyOffsetCorrection, computeFirstVisibleIndexForOffsetCorrection, applyInitialScrollIndex, handlerMethods, } = useRecyclerViewController(recyclerViewManager, ref, scrollViewRef, scrollAnchorRef);
++    const { applyOffsetCorrection, computeFirstVisibleIndexForOffsetCorrection, applyInitialScrollIndex, withdrawWaitingJump, handlerMethods, } = useRecyclerViewController(recyclerViewManager, ref, scrollViewRef, scrollAnchorRef);
      // Initialize view holder collection ref
      const viewHolderCollectionRef = useRef(null);
+     // Hook to handle list loading
 @@ -125,8 +127,11 @@ const RecyclerViewComponent = (props, ref) => {
          if (hasExceededMaxRendersWithoutCommit) {
              console.warn(WarningMessages.exceededMaxRendersWithoutCommit);
@@ -27,7 +29,19 @@ index 6799c8a61bff4607633196097da35c7a6975f0b6..b05cef7b08436723d86576eb24125900
              // Trigger re-render if layout modifications were made
              setRenderId((prev) => prev + 1);
          }
-@@ -260,8 +265,8 @@ const RecyclerViewComponent = (props, ref) => {
+@@ -143,6 +148,11 @@ const RecyclerViewComponent = (props, ref) => {
+             parentRecyclerViewContext === null || parentRecyclerViewContext === void 0 ? void 0 : parentRecyclerViewContext.unmarkChildLayoutAsPending(recyclerViewId);
+         }
+     });
++    const onScrollBeginDragHandler = useCallback((event) => {
++        var _a, _b;
++        withdrawWaitingJump();
++        (_b = (_a = recyclerViewManager.props).onScrollBeginDrag) === null || _b === void 0 ? void 0 : _b.call(_a, event);
++    }, [recyclerViewManager, withdrawWaitingJump]);
+     /**
+      * Scroll event handler that manages scroll position, velocity, and RTL support
+      */
+@@ -260,8 +270,8 @@ const RecyclerViewComponent = (props, ref) => {
      }, [recyclerViewContext, recyclerViewManager]);
      // Get secondary props and components
      const { refreshControl, renderHeader, renderFooter, renderEmpty, CompatScrollView, renderStickyHeaderBackdrop, } = useSecondaryProps(props);
@@ -38,7 +52,7 @@ index 6799c8a61bff4607633196097da35c7a6975f0b6..b05cef7b08436723d86576eb24125900
          parentRecyclerViewContext === null || parentRecyclerViewContext === void 0 ? void 0 : parentRecyclerViewContext.markChildLayoutAsPending(recyclerViewId);
      }
      // Render sticky headers if configured
-@@ -306,7 +311,7 @@ const RecyclerViewComponent = (props, ref) => {
+@@ -306,7 +316,7 @@ const RecyclerViewComponent = (props, ref) => {
          }
          return onScrollHandler;
      }, [onScrollHandler, scrollY, stickyHeaders, stickyHeaderUseNativeDriver]);
@@ -47,7 +61,7 @@ index 6799c8a61bff4607633196097da35c7a6975f0b6..b05cef7b08436723d86576eb24125900
      const maintainVisibleContentPositionInternal = useMemo(() => {
          if (shouldMaintainVisibleContentPosition) {
              return {
-@@ -316,7 +321,7 @@ const RecyclerViewComponent = (props, ref) => {
+@@ -316,7 +326,7 @@ const RecyclerViewComponent = (props, ref) => {
          }
          return undefined;
      }, [maintainVisibleContentPosition, shouldMaintainVisibleContentPosition]);
@@ -56,7 +70,13 @@ index 6799c8a61bff4607633196097da35c7a6975f0b6..b05cef7b08436723d86576eb24125900
          ((_e = maintainVisibleContentPosition === null || maintainVisibleContentPosition === void 0 ? void 0 : maintainVisibleContentPosition.startRenderingFromBottom) !== null && _e !== void 0 ? _e : false);
      // Create view for measuring bounded size
      const viewToMeasureBoundedSize = useMemo(() => {
-@@ -359,19 +364,19 @@ const RecyclerViewComponent = (props, ref) => {
+@@ -354,24 +364,24 @@ const RecyclerViewComponent = (props, ref) => {
+                     recyclerViewContext.layout();
+                 }
+             } },
+-            React.createElement(CompatScrollView, { ...rest, horizontal: horizontal, ref: scrollViewRef, onScroll: animatedEvent, maintainVisibleContentPosition: maintainVisibleContentPositionInternal, removeClippedSubviews: false, refreshControl: refreshControl, ...overrideProps },
++            React.createElement(CompatScrollView, { ...rest, horizontal: horizontal, ref: scrollViewRef, onScroll: animatedEvent, onScrollBeginDrag: onScrollBeginDragHandler, maintainVisibleContentPosition: maintainVisibleContentPositionInternal, removeClippedSubviews: false, refreshControl: refreshControl, ...overrideProps },
+                 scrollAnchor,
                  isHorizontalRTL && viewToMeasureBoundedSize,
                  renderHeader,
                  !isHorizontalRTL && viewToMeasureBoundedSize,
@@ -83,7 +103,7 @@ index 6799c8a61bff4607633196097da35c7a6975f0b6..b05cef7b08436723d86576eb24125900
                      }, refHolder: refHolder, onSizeChanged: validateItemSize, renderItem: renderItem, extraData: extraData, onCommitLayoutEffect: () => {
                          applyInitialScrollIndex();
                          parentRecyclerViewContext === null || parentRecyclerViewContext === void 0 ? void 0 : parentRecyclerViewContext.unmarkChildLayoutAsPending(recyclerViewId);
-@@ -383,8 +388,8 @@ const RecyclerViewComponent = (props, ref) => {
+@@ -383,8 +393,8 @@ const RecyclerViewComponent = (props, ref) => {
                          checkBounds();
                          recyclerViewManager.computeItemViewability();
                          recyclerViewManager.animationOptimizationsEnabled = false;
@@ -333,6 +353,23 @@ index 1aa651d9d985a36d3c6ef69f20407f51ca0e3e6f..7f9ba574ff0f1e57d989d98529dc489a
          if (initialScrollIndex !== undefined) {
              // Recompute layouts first, then read the offset. The recompute may
              // re-estimate unmeasured items with an updated average height, changing
+diff --git a/dist/recyclerview/RenderStackManager.js b/dist/recyclerview/RenderStackManager.js
+index 9cd6cd739bfa8440f8d18f47ddb0d637a15ac5b3..792975b54078b6ac64ab0ab9d5e51fbbaaadb753 100644
+--- a/dist/recyclerview/RenderStackManager.js
++++ b/dist/recyclerview/RenderStackManager.js
+@@ -112,8 +112,10 @@ export class RenderStackManager {
+                     const nextItemType = getItemType(nextIndex);
+                     const nextStableId = getStableId(nextIndex);
+                     if (itemType === nextItemType) {
+-                        this.syncItem(nextIndex, nextItemType, nextStableId);
+-                        shouldDeleteKey = false;
++                        // The next item may own a key already, or take another one
++                        // from the pool. This key then still names a removed row.
++                        shouldDeleteKey =
++                            this.syncItem(nextIndex, nextItemType, nextStableId) !== key;
+                     }
+                 }
+                 if (shouldDeleteKey) {
 diff --git a/dist/recyclerview/ViewHolder.js b/dist/recyclerview/ViewHolder.js
 index 0df287999f457001d8394689b7d47132d068013a..3412b86482044996b3879345990288d51e8b6aa7 100644
 --- a/dist/recyclerview/ViewHolder.js
@@ -382,10 +419,16 @@ index 0df287999f457001d8394689b7d47132d068013a..3412b86482044996b3879345990288d5
          ? getInvertedTransformStyle(horizontal)
          : undefined;
 diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recyclerview/hooks/useRecyclerViewController.js
-index 08724d1f33824ef563948cff17904d7f497739d4..09936d2a3d9614d741bdc1b668c3c50270e94683 100644
+index 08724d1f33824ef563948cff17904d7f497739d4..6120e8904f08f18c7fe1d6eb94e25ce8bf4cea90 100644
 --- a/dist/recyclerview/hooks/useRecyclerViewController.js
 +++ b/dist/recyclerview/hooks/useRecyclerViewController.js
-@@ -25,7 +25,7 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+@@ -21,17 +21,22 @@ import { useUnmountAwareTimeout } from "./useUnmountAwareCallbacks";
+  * @param scrollAnchorRef - Reference to the scroll anchor component
+  * @param props - The RecyclerViewProps containing configuration
+  */
++/** A jump whose rows keep moving while they are measured moves the view after this many corrections. */
++const MAX_JUMP_PASSES = 5;
+ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRef, scrollAnchorRef) {
      const isUnmounted = useUnmountFlag();
      const [_, setRenderId] = useState(0);
      const pauseOffsetCorrection = useRef(false);
@@ -394,7 +437,26 @@ index 08724d1f33824ef563948cff17904d7f497739d4..09936d2a3d9614d741bdc1b668c3c502
      const { setTimeout } = useUnmountAwareTimeout();
      // Track the first visible item for maintaining scroll position
      const firstVisibleItemKey = useRef(undefined);
-@@ -90,7 +90,7 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+     const firstVisibleItemLayout = useRef(undefined);
+     // Queue to store callbacks that should be executed after scroll offset updates
+     const pendingScrollCallbacks = useRef([]);
++    // A jump to rows that are not drawn yet. They are drawn first, while the current ones stay on screen, so
++    // the native view never shows a place without rows. `from` is where the native view still is.
++    const waitingJump = useRef(null);
+     // Handle initial scroll position when the list first loads
+     //   useOnLoad(recyclerViewManager, () => {
+     //   });
+@@ -82,6 +87,9 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+         const { horizontal, data } = recyclerViewManager.props;
+         // Execute all pending callbacks from previous scroll offset updates
+         // This ensures any scroll operations that were waiting for render are completed
++        const waiting = waitingJump.current;
++        waitingJump.current = null;
++        if (waiting) recyclerViewManager.ignoreScrollEvents = false;
+         const callbacks = pendingScrollCallbacks.current;
+         pendingScrollCallbacks.current = [];
+         callbacks.forEach((callback) => callback());
+@@ -90,7 +98,7 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
              recyclerViewManager.hasStableDataKeys() &&
              currentDataLength > 0 &&
              recyclerViewManager.shouldMaintainVisibleContentPosition()) {
@@ -403,41 +465,115 @@ index 08724d1f33824ef563948cff17904d7f497739d4..09936d2a3d9614d741bdc1b668c3c502
              // If we have a tracked first visible item, maintain its position
              if (firstVisibleItemKey.current) {
                  // Try engaged indices first (fast O(n) over rendered items), then
-@@ -141,8 +141,9 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+@@ -106,7 +114,7 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+                 const currentIndexOfFirstVisibleItem = (_a = recyclerViewManager
+                     .getEngagedIndices()
+                     .findValue((index) => recyclerViewManager.getDataKey(index) ===
+-                    firstVisibleItemKey.current)) !== null && _a !== void 0 ? _a : (hasDataChanged || recyclerViewManager.ignoreScrollEvents
++                    firstVisibleItemKey.current)) !== null && _a !== void 0 ? _a : (hasDataChanged || waiting || recyclerViewManager.ignoreScrollEvents
+                     ? data === null || data === void 0 ? void 0 : data.findIndex((item, index) => recyclerViewManager.getDataKey(index) ===
+                         firstVisibleItemKey.current)
+                     : undefined);
+@@ -125,7 +133,18 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+                         !pauseOffsetCorrection.current &&
+                         !recyclerViewManager.animationOptimizationsEnabled) {
+                         // console.log("diff", diff, firstVisibleItemKey.current);
+-                        if (PlatformConfig.supportsOffsetCorrection) {
++                        if (waiting) {
++                            // The jump below carries the correction. The native view would apply an anchor
++                            // shift first and then overwrite it with the jump. Measured rows also change the
++                            // estimates of all others, so the jump follows its row until nothing is redrawn.
++                            const redrawn = recyclerViewManager.updateScrollOffset(recyclerViewManager.getAbsoluteLastScrollOffset() + diff);
++                            if (redrawn && (waiting.passes += 1) <= MAX_JUMP_PASSES) {
++                                waitingJump.current = waiting;
++                                recyclerViewManager.ignoreScrollEvents = true;
++                            }
++                            if (redrawn) setRenderId((prev) => prev + 1);
++                        }
++                        else if (PlatformConfig.supportsOffsetCorrection) {
+                             // console.log("scrollBy", diff);
+                             (_b = scrollAnchorRef.current) === null || _b === void 0 ? void 0 : _b.scrollBy(diff);
+                         }
+@@ -141,11 +160,13 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
                                  };
                              (_c = scrollViewRef.current) === null || _c === void 0 ? void 0 : _c.scrollTo(scrollToParams);
                          }
-+                        // Measurement refinements also change the native offset.
-+                        updateScrollOffsetWithCallback(recyclerViewManager.getAbsoluteLastScrollOffset() + diff, () => { });
-                         if (hasDataChanged) {
+-                        if (hasDataChanged) {
 -                            updateScrollOffsetWithCallback(recyclerViewManager.getAbsoluteLastScrollOffset() + diff, () => { });
++                        // Measurement refinements also change the native offset.
++                        if (!waiting) updateScrollOffsetWithCallback(recyclerViewManager.getAbsoluteLastScrollOffset() + diff, () => { });
++                        if (hasDataChanged && !waiting) {
                              recyclerViewManager.ignoreScrollEvents = true;
                              setTimeout(() => {
-                                 recyclerViewManager.ignoreScrollEvents = false;
-@@ -153,7 +154,7 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+-                                recyclerViewManager.ignoreScrollEvents = false;
++                                // A jump that waits by then ends the pause itself.
++                                if (!waitingJump.current) recyclerViewManager.ignoreScrollEvents = false;
+                             }, 100);
+                         }
+                     }
+@@ -153,7 +174,11 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
              }
              computeFirstVisibleIndexForOffsetCorrection();
          }
 -        lastDataLengthRef.current = recyclerViewManager.getDataLength();
 +        lastDataSnapshot.current = { length: currentDataLength, data };
++        if (waiting && !waitingJump.current && scrollViewRef.current) {
++            const offset = recyclerViewManager.getAbsoluteLastScrollOffset();
++            scrollViewRef.current.scrollTo(horizontal ? { x: offset, y: 0, animated: false } : { x: 0, y: offset, animated: false });
++        }
      }, [
          recyclerViewManager,
          scrollAnchorRef,
-@@ -189,6 +190,13 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+@@ -162,6 +187,15 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+         updateScrollOffsetWithCallback,
+         computeFirstVisibleIndexForOffsetCorrection,
+     ]);
++    /** A finger on the list owns the viewport, so a jump that still waits gives it back. */
++    const withdrawWaitingJump = useCallback(() => {
++        const waiting = waitingJump.current;
++        if (!waiting) return;
++        waitingJump.current = null;
++        recyclerViewManager.ignoreScrollEvents = false;
++        updateScrollOffsetWithCallback(waiting.from, () => { });
++        computeFirstVisibleIndexForOffsetCorrection();
++    }, [recyclerViewManager, updateScrollOffsetWithCallback, computeFirstVisibleIndexForOffsetCorrection]);
+     const handlerMethods = useMemo(() => {
+         return {
+             get props() {
+@@ -189,10 +223,28 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
                      const scrollTo = horizontal
                          ? { x: adjustedOffset, y: 0 }
                          : { x: 0, y: adjustedOffset };
+-                    scrollViewRef.current.scrollTo({
+-                        ...scrollTo,
+-                        animated,
+-                    });
 +                    // Immediate navigation owns the new viewport before another data layout.
 +                    // A correction may still suppress native scroll events at this boundary.
-+                    if (!animated) {
-+                      recyclerViewManager.ignoreScrollEvents = false;
-+                      updateScrollOffsetWithCallback(adjustedOffset, () => {});
-+                      computeFirstVisibleIndexForOffsetCorrection();
++                    if (animated) {
++                        withdrawWaitingJump();
++                        scrollViewRef.current.scrollTo({ ...scrollTo, animated });
++                        return;
 +                    }
-                     scrollViewRef.current.scrollTo({
-                         ...scrollTo,
-                         animated,
-@@ -272,7 +280,10 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
++                    const waiting = waitingJump.current;
++                    const from = waiting ? waiting.from : recyclerViewManager.getAbsoluteLastScrollOffset();
++                    const drawn = recyclerViewManager.getEngagedIndices();
++                    const engaged = recyclerViewManager.updateScrollOffset(adjustedOffset);
++                    let mustDraw = Boolean(waiting);
++                    if (engaged && !mustDraw) {
++                        const visible = recyclerViewManager.computeVisibleIndices();
++                        mustDraw = visible.startIndex < drawn.startIndex || visible.endIndex > drawn.endIndex;
++                    }
++                    waitingJump.current = mustDraw ? { from, passes: 0 } : null;
++                    // Until the view moves, its events describe the place it is about to leave.
++                    recyclerViewManager.ignoreScrollEvents = mustDraw;
++                    if (engaged || mustDraw) setRenderId((prev) => prev + 1);
++                    if (!mustDraw) scrollViewRef.current.scrollTo({ ...scrollTo, animated });
++                    computeFirstVisibleIndexForOffsetCorrection();
+                 }
+             },
+             clearLayoutCacheOnUpdate: () => {
+@@ -272,7 +324,10 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
                                      finalOffset += viewOffset;
                                  }
                              }
@@ -449,14 +585,24 @@ index 08724d1f33824ef563948cff17904d7f497739d4..09936d2a3d9614d741bdc1b668c3c502
                          };
                          const lastAbsoluteScrollOffset = recyclerViewManager.getAbsoluteLastScrollOffset();
                          const bufferForScroll = horizontal
-@@ -457,6 +468,7 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+@@ -456,7 +511,9 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+         scrollViewRef,
          setTimeout,
          isUnmounted,
++        withdrawWaitingJump,
          updateScrollOffsetWithCallback,
 +        computeFirstVisibleIndexForOffsetCorrection,
      ]);
      const applyInitialScrollIndex = useCallback(() => {
          var _a, _b, _c;
+@@ -510,6 +567,7 @@ export function useRecyclerViewController(recyclerViewManager, ref, scrollViewRe
+         applyOffsetCorrection,
+         computeFirstVisibleIndexForOffsetCorrection,
+         applyInitialScrollIndex,
++        withdrawWaitingJump,
+         handlerMethods,
+     };
+ }
 diff --git a/dist/recyclerview/hooks/useRecyclerViewManager.js b/dist/recyclerview/hooks/useRecyclerViewManager.js
 index 9c3f94f0971b3889dd1ee9695cc0869bf3236d7e..a2e96b76c4b0e8fee5c436a454a3a2419d23618b 100644
 --- a/dist/recyclerview/hooks/useRecyclerViewManager.js
@@ -530,10 +676,10 @@ index aa3722504b97642d06ba6f03b298695a4cd24266..55f555a508dbb4e573a7ff90fefb7aa0
          minRecomputeIndex = Math.min(minRecomputeIndex, this.computeEstimatesAndMinMaxChangedLayout(layoutInfo));
          if (this.layouts.length < totalItemCount && totalItemCount > 0) {
 diff --git a/src/recyclerview/RecyclerView.tsx b/src/recyclerview/RecyclerView.tsx
-index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75a1484bfd 100644
+index 3c25e7e893004932b8a13072e01fe2a940d365d4..186e3b3c168be4ab7dd448b07aeeb25419fa609f 100644
 --- a/src/recyclerview/RecyclerView.tsx
 +++ b/src/recyclerview/RecyclerView.tsx
-@@ -134,7 +134,9 @@ const RecyclerViewComponent = <T,>(
+@@ -134,12 +134,15 @@ const RecyclerViewComponent = <T,>(
    );
  
    // Initialize core RecyclerView manager and content offset management
@@ -544,7 +690,13 @@ index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75
      useRecyclerViewManager(props);
    const {
      applyOffsetCorrection,
-@@ -234,9 +236,14 @@ const RecyclerViewComponent = <T,>(
+     computeFirstVisibleIndexForOffsetCorrection,
+     applyInitialScrollIndex,
++    withdrawWaitingJump,
+     handlerMethods,
+   } = useRecyclerViewController(
+     recyclerViewManager,
+@@ -234,9 +237,14 @@ const RecyclerViewComponent = <T,>(
        console.warn(WarningMessages.exceededMaxRendersWithoutCommit);
      }
  
@@ -561,7 +713,22 @@ index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75
      ) {
        // Trigger re-render if layout modifications were made
        setRenderId((prev) => prev + 1);
-@@ -413,8 +420,8 @@ const RecyclerViewComponent = <T,>(
+@@ -257,6 +265,14 @@ const RecyclerViewComponent = <T,>(
+     }
+   });
+ 
++  const onScrollBeginDragHandler = useCallback(
++    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
++      withdrawWaitingJump();
++      recyclerViewManager.props.onScrollBeginDrag?.(event);
++    },
++    [recyclerViewManager, withdrawWaitingJump]
++  );
++
+   /**
+    * Scroll event handler that manages scroll position, velocity, and RTL support
+    */
+@@ -413,8 +429,8 @@ const RecyclerViewComponent = <T,>(
    } = useSecondaryProps(props);
  
    if (
@@ -572,7 +739,7 @@ index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75
    ) {
      parentRecyclerViewContext?.markChildLayoutAsPending(recyclerViewId);
    }
-@@ -484,7 +491,7 @@ const RecyclerViewComponent = <T,>(
+@@ -484,7 +500,7 @@ const RecyclerViewComponent = <T,>(
    }, [onScrollHandler, scrollY, stickyHeaders, stickyHeaderUseNativeDriver]);
  
    const shouldMaintainVisibleContentPosition =
@@ -581,7 +748,7 @@ index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75
  
    const maintainVisibleContentPositionInternal = useMemo(() => {
      if (shouldMaintainVisibleContentPosition) {
-@@ -497,7 +504,7 @@ const RecyclerViewComponent = <T,>(
+@@ -497,7 +513,7 @@ const RecyclerViewComponent = <T,>(
    }, [maintainVisibleContentPosition, shouldMaintainVisibleContentPosition]);
  
    const shouldRenderFromBottom =
@@ -590,7 +757,15 @@ index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75
      (maintainVisibleContentPosition?.startRenderingFromBottom ?? false);
  
    // Create view for measuring bounded size
-@@ -585,25 +592,23 @@ const RecyclerViewComponent = <T,>(
+@@ -568,6 +584,7 @@ const RecyclerViewComponent = <T,>(
+           horizontal={horizontal}
+           ref={scrollViewRef}
+           onScroll={animatedEvent}
++          onScrollBeginDrag={onScrollBeginDragHandler}
+           maintainVisibleContentPosition={
+             maintainVisibleContentPositionInternal
+           }
+@@ -585,25 +602,23 @@ const RecyclerViewComponent = <T,>(
              viewHolderCollectionRef={viewHolderCollectionRef}
              data={data}
              horizontal={horizontal}
@@ -624,7 +799,7 @@ index 3c25e7e893004932b8a13072e01fe2a940d365d4..3cf6d19e686ade402ba95de4d41a0b75
                );
              }}
              refHolder={refHolder}
-@@ -629,10 +634,10 @@ const RecyclerViewComponent = <T,>(
+@@ -629,10 +644,10 @@ const RecyclerViewComponent = <T,>(
              }}
              CellRendererComponent={CellRendererComponent}
              ItemSeparatorComponent={ItemSeparatorComponent}
@@ -975,10 +1150,20 @@ index 54b8403011053c71efe435e2cf174eca2ab97f27..909132dd33cd8f68805a39c96c5979b0
    const invertedTransformStyle = inverted
      ? getInvertedTransformStyle(horizontal)
 diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recyclerview/hooks/useRecyclerViewController.tsx
-index 3689830d995ff4f11c9fba6b3f54d9962d481726..7506a5fe4a3951ec7013164c5091a0de2a999aa4 100644
+index 3689830d995ff4f11c9fba6b3f54d9962d481726..87efebb39e1edcfd54be37de2b511b151b3d7f00 100644
 --- a/src/recyclerview/hooks/useRecyclerViewController.tsx
 +++ b/src/recyclerview/hooks/useRecyclerViewController.tsx
-@@ -51,7 +51,7 @@ export function useRecyclerViewController<T>(
+@@ -26,6 +26,9 @@ import { WarningMessages } from "../../errors/WarningMessages";
+ import { useUnmountFlag } from "./useUnmountFlag";
+ import { useUnmountAwareTimeout } from "./useUnmountAwareCallbacks";
+ 
++/** A jump whose rows keep moving while they are measured moves the view after this many corrections. */
++const MAX_JUMP_PASSES = 5;
++
+ /**
+  * Comprehensive hook that manages RecyclerView scrolling behavior and provides
+  * imperative methods for controlling the RecyclerView.
+@@ -51,7 +54,7 @@ export function useRecyclerViewController<T>(
    const isUnmounted = useUnmountFlag();
    const [_, setRenderId] = useState(0);
    const pauseOffsetCorrection = useRef(false);
@@ -987,7 +1172,29 @@ index 3689830d995ff4f11c9fba6b3f54d9962d481726..7506a5fe4a3951ec7013164c5091a0de
    const { setTimeout } = useUnmountAwareTimeout();
  
    // Track the first visible item for maintaining scroll position
-@@ -133,7 +133,7 @@ export function useRecyclerViewController<T>(
+@@ -60,6 +63,9 @@ export function useRecyclerViewController<T>(
+ 
+   // Queue to store callbacks that should be executed after scroll offset updates
+   const pendingScrollCallbacks = useRef<(() => void)[]>([]);
++  // A jump to rows that are not drawn yet. They are drawn first, while the current ones stay on screen, so
++  // the native view never shows a place without rows. `from` is where the native view still is.
++  const waitingJump = useRef<{ from: number; passes: number } | null>(null);
+ 
+   // Handle initial scroll position when the list first loads
+   //   useOnLoad(recyclerViewManager, () => {
+@@ -121,6 +127,11 @@ export function useRecyclerViewController<T>(
+ 
+     // Execute all pending callbacks from previous scroll offset updates
+     // This ensures any scroll operations that were waiting for render are completed
++    const waiting = waitingJump.current;
++    waitingJump.current = null;
++    if (waiting) {
++      recyclerViewManager.ignoreScrollEvents = false;
++    }
+     const callbacks = pendingScrollCallbacks.current;
+     pendingScrollCallbacks.current = [];
+     callbacks.forEach((callback) => callback());
+@@ -133,7 +144,7 @@ export function useRecyclerViewController<T>(
        currentDataLength > 0 &&
        recyclerViewManager.shouldMaintainVisibleContentPosition()
      ) {
@@ -996,48 +1203,145 @@ index 3689830d995ff4f11c9fba6b3f54d9962d481726..7506a5fe4a3951ec7013164c5091a0de
        // If we have a tracked first visible item, maintain its position
        if (firstVisibleItemKey.current) {
          // Try engaged indices first (fast O(n) over rendered items), then
-@@ -196,11 +196,13 @@ export function useRecyclerViewController<T>(
+@@ -154,7 +165,7 @@ export function useRecyclerViewController<T>(
+                 recyclerViewManager.getDataKey(index) ===
+                 firstVisibleItemKey.current
+             ) ??
+-          (hasDataChanged || recyclerViewManager.ignoreScrollEvents
++          (hasDataChanged || waiting || recyclerViewManager.ignoreScrollEvents
+             ? data?.findIndex(
+                 (item, index) =>
+                   recyclerViewManager.getDataKey(index) ===
+@@ -181,7 +192,22 @@ export function useRecyclerViewController<T>(
+             !recyclerViewManager.animationOptimizationsEnabled
+           ) {
+             // console.log("diff", diff, firstVisibleItemKey.current);
+-            if (PlatformConfig.supportsOffsetCorrection) {
++            if (waiting) {
++              // The jump below carries the correction. The native view would apply an anchor
++              // shift first and then overwrite it with the jump. Measured rows also change the
++              // estimates of all others, so the jump follows its row until nothing is redrawn.
++              const redrawn = recyclerViewManager.updateScrollOffset(
++                recyclerViewManager.getAbsoluteLastScrollOffset() + diff
++              );
++              waiting.passes += 1;
++              if (redrawn && waiting.passes <= MAX_JUMP_PASSES) {
++                waitingJump.current = waiting;
++                recyclerViewManager.ignoreScrollEvents = true;
++              }
++              if (redrawn) {
++                setRenderId((prev) => prev + 1);
++              }
++            } else if (PlatformConfig.supportsOffsetCorrection) {
+               // console.log("scrollBy", diff);
+               scrollAnchorRef.current?.scrollBy(diff);
+             } else {
+@@ -196,14 +222,21 @@ export function useRecyclerViewController<T>(
                    };
                scrollViewRef.current?.scrollTo(scrollToParams);
              }
+-            if (hasDataChanged) {
 +            // Measurement refinements also change the native offset. Admit
 +            // them before selecting the next anchor, even with unchanged data.
-+            updateScrollOffsetWithCallback(
-+              recyclerViewManager.getAbsoluteLastScrollOffset() + diff,
-+              () => {}
-+            );
-             if (hasDataChanged) {
--              updateScrollOffsetWithCallback(
--                recyclerViewManager.getAbsoluteLastScrollOffset() + diff,
--                () => {}
--              );
++            if (!waiting) {
+               updateScrollOffsetWithCallback(
+                 recyclerViewManager.getAbsoluteLastScrollOffset() + diff,
+                 () => {}
+               );
++            }
++            if (hasDataChanged && !waiting) {
                recyclerViewManager.ignoreScrollEvents = true;
                setTimeout(() => {
-                 recyclerViewManager.ignoreScrollEvents = false;
-@@ -212,7 +214,7 @@ export function useRecyclerViewController<T>(
+-                recyclerViewManager.ignoreScrollEvents = false;
++                // A jump that waits by then ends the pause itself.
++                if (!waitingJump.current) {
++                  recyclerViewManager.ignoreScrollEvents = false;
++                }
+               }, 100);
+             }
+           }
+@@ -212,7 +245,15 @@ export function useRecyclerViewController<T>(
  
        computeFirstVisibleIndexForOffsetCorrection();
      }
 -    lastDataLengthRef.current = recyclerViewManager.getDataLength();
 +    lastDataSnapshot.current = { length: currentDataLength, data };
++    if (waiting && !waitingJump.current && scrollViewRef.current) {
++      const jumpOffset = recyclerViewManager.getAbsoluteLastScrollOffset();
++      scrollViewRef.current.scrollTo(
++        horizontal
++          ? { x: jumpOffset, y: 0, animated: false }
++          : { x: 0, y: jumpOffset, animated: false }
++      );
++    }
    }, [
      recyclerViewManager,
      scrollAnchorRef,
-@@ -259,6 +261,13 @@ export function useRecyclerViewController<T>(
+@@ -222,6 +263,22 @@ export function useRecyclerViewController<T>(
+     computeFirstVisibleIndexForOffsetCorrection,
+   ]);
+ 
++  /** A finger on the list owns the viewport, so a jump that still waits gives it back. */
++  const withdrawWaitingJump = useCallback(() => {
++    const waiting = waitingJump.current;
++    if (!waiting) {
++      return;
++    }
++    waitingJump.current = null;
++    recyclerViewManager.ignoreScrollEvents = false;
++    updateScrollOffsetWithCallback(waiting.from, () => {});
++    computeFirstVisibleIndexForOffsetCorrection();
++  }, [
++    recyclerViewManager,
++    updateScrollOffsetWithCallback,
++    computeFirstVisibleIndexForOffsetCorrection,
++  ]);
++
+   const handlerMethods: FlashListRef<T> = useMemo(() => {
+     return {
+       get props() {
+@@ -259,10 +316,36 @@ export function useRecyclerViewController<T>(
            const scrollTo = horizontal
              ? { x: adjustedOffset, y: 0 }
              : { x: 0, y: adjustedOffset };
+-          scrollViewRef.current.scrollTo({
+-            ...scrollTo,
+-            animated,
+-          });
 +          // Immediate navigation owns the new viewport before another data layout.
 +          // A correction may still suppress native scroll events at this boundary.
-+          if (!animated) {
-+            recyclerViewManager.ignoreScrollEvents = false;
-+            updateScrollOffsetWithCallback(adjustedOffset, () => {});
-+            computeFirstVisibleIndexForOffsetCorrection();
++          if (animated) {
++            withdrawWaitingJump();
++            scrollViewRef.current.scrollTo({ ...scrollTo, animated });
++            return;
 +          }
-           scrollViewRef.current.scrollTo({
-             ...scrollTo,
-             animated,
-@@ -356,7 +365,10 @@ export function useRecyclerViewController<T>(
++          const waiting = waitingJump.current;
++          const from = waiting
++            ? waiting.from
++            : recyclerViewManager.getAbsoluteLastScrollOffset();
++          const drawn = recyclerViewManager.getEngagedIndices();
++          const engaged = recyclerViewManager.updateScrollOffset(adjustedOffset);
++          let mustDraw = Boolean(waiting);
++          if (engaged && !mustDraw) {
++            const visible = recyclerViewManager.computeVisibleIndices();
++            mustDraw =
++              visible.startIndex < drawn.startIndex ||
++              visible.endIndex > drawn.endIndex;
++          }
++          waitingJump.current = mustDraw ? { from, passes: 0 } : null;
++          // Until the view moves, its events describe the place it is about to leave.
++          recyclerViewManager.ignoreScrollEvents = mustDraw;
++          if (engaged || mustDraw) {
++            setRenderId((prev) => prev + 1);
++          }
++          if (!mustDraw) {
++            scrollViewRef.current.scrollTo({ ...scrollTo, animated });
++          }
++          computeFirstVisibleIndexForOffsetCorrection();
+         }
+       },
+       clearLayoutCacheOnUpdate: () => {
+@@ -356,7 +439,10 @@ export function useRecyclerViewController<T>(
                    finalOffset += viewOffset;
                  }
                }
@@ -1049,14 +1353,24 @@ index 3689830d995ff4f11c9fba6b3f54d9962d481726..7506a5fe4a3951ec7013164c5091a0de
              };
              const lastAbsoluteScrollOffset =
                recyclerViewManager.getAbsoluteLastScrollOffset();
-@@ -570,6 +582,7 @@ export function useRecyclerViewController<T>(
+@@ -569,7 +655,9 @@ export function useRecyclerViewController<T>(
+     scrollViewRef,
      setTimeout,
      isUnmounted,
++    withdrawWaitingJump,
      updateScrollOffsetWithCallback,
 +    computeFirstVisibleIndexForOffsetCorrection,
    ]);
  
    const applyInitialScrollIndex = useCallback(() => {
+@@ -637,6 +725,7 @@ export function useRecyclerViewController<T>(
+     applyOffsetCorrection,
+     computeFirstVisibleIndexForOffsetCorrection,
+     applyInitialScrollIndex,
++    withdrawWaitingJump,
+     handlerMethods,
+   };
+ }
 diff --git a/src/recyclerview/hooks/useRecyclerViewManager.ts b/src/recyclerview/hooks/useRecyclerViewManager.ts
 index 5439a7b56f1f6e2eb96b14644849478543cb21a4..414cdf22cca5f5a3745fa9a55902221596262b6c 100644
 --- a/src/recyclerview/hooks/useRecyclerViewManager.ts

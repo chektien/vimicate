@@ -1,6 +1,5 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
-import { saveValue } from '../storage/workspaceStore';
+import { saveValuePaced } from '../storage/pacedValues';
 import type { WorkspaceActivityLedger } from '../workspace/workspaceActivityLedger';
 import { acceptWorkspaceAttention, type WorkspaceAttentionLedger, type WorkspaceAttentionSignal } from '../workspace/workspaceAttention';
 import type { WorkspaceProject } from '../workspace/workspaceTypes';
@@ -24,17 +23,21 @@ export function useWorkspaceActivityRecording({ activityLedger, attentionLedger,
       const { updatedAt: _previousClock, ...stableProject } = project;
       return { ...stableProject, ...(activityAt ? { updatedAt: activityAt } : {}), ...(unread ? { unread: true } : {}) };
     }));
-    launchGuardedBackgroundTask(() => saveValue(WORKSPACE_ACTIVITY_KEY, activityLedger.current.serialized()));
+    saveValuePaced(WORKSPACE_ACTIVITY_KEY, () => activityLedger.current.serialized());
   }, [activityLedger, setProjects]);
   const recordAttention = useCallback((signal: WorkspaceAttentionSignal, options?: { recencyOnly?: boolean }) => {
     const acceptance = acceptWorkspaceAttention(attentionLedger.current, signal, selectedRef.current, options);
     if (!acceptance.accepted) return;
     recordLocalInteraction(signal.sessionKey, signal.occurredAt, acceptance.unread);
-    launchGuardedBackgroundTask(() => saveValue(WORKSPACE_ATTENTION_KEY, attentionLedger.current.serialized()));
+    saveValuePaced(WORKSPACE_ATTENTION_KEY, () => attentionLedger.current.serialized());
   }, [attentionLedger, recordLocalInteraction, selectedRef]);
+  const recordThreadRead = useCallback((sessionKey: string) => {
+    attentionLedger.current.clearUnread(sessionKey);
+    saveValuePaced(WORKSPACE_ATTENTION_KEY, () => attentionLedger.current.serialized());
+  }, [attentionLedger]);
   const recordQuestionActivity = useCallback<QuestionActivity>((record, phase) => recordAttention({
     sessionKey: record.sessionKey, identity: `question.${phase}\u0000${record.sessionKey}\u0000${record.id}\u0000${record.createdAtMs}`,
     occurredAt: phase === 'requested' ? record.createdAtMs : Date.now(),
   }, { recencyOnly: true }), [recordAttention]);
-  return { recordLocalInteraction, recordAttention, recordQuestionActivity };
+  return { recordLocalInteraction, recordAttention, recordThreadRead, recordQuestionActivity };
 }

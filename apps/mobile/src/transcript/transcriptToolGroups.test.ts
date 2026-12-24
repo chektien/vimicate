@@ -23,6 +23,15 @@ describe('nested continuous tool groups', () => {
     expect(rows.map(r => transcriptLineAt(buffer, r.sourceRow)?.messageId)).toEqual(rows.map(r => r.message.id));
     expect(updatedTranscriptBuffer(first, createTranscriptBuffer(first), next)).toEqual(buffer);
   });
+  it('marks earlier omitted content on the group that folds its first kept row', () => {
+    const omission = { promptMessageId: 'ask', firstTailMessageId: 'a' };
+    const grouped = projectTranscriptToolGroups([prose('ask'), { ...tool('a'), historyOmission: omission }, tool('b')]);
+    expect(grouped[1]).toMatchObject({ toolGroup: { count: 2 }, historyOmission: omission });
+    // Folded or open, one row above the members carries it. The pane skips members.
+    for (const open of [new Set<string>(), new Set([grouped[1]!.id])]) {
+      expect(buildVisibleTranscriptRenderRows(grouped, open).filter(row => row.firstInMessage && !row.toolGroupDepth && row.message.historyOmission)).toHaveLength(1);
+    }
+  });
   it('preserves the reviewed group across prepends, page trimming and recreated canonical objects', () => {
     const initial = projectTranscriptToolGroups([tool('c'), tool('d'), prose('after')]);
     const group = initial[0]!;

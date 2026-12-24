@@ -14,7 +14,7 @@ export function newerHistoryWindow(visible: WorkspaceMessage[], newer: Workspace
     bytes -= historyMessageBytes(suffix[0]!); suffix = suffix.slice(1);
   }
   const boundary = suffix.at(-1);
-  const merged = withHistoryRunCompletions(mergeOlderHistory(suffix, newer, sessionKey));
+  const merged = withHistoryRunCompletions(mergeOlderHistory(suffix, newer, sessionKey), visible);
   const next = olderHistoryWindow([], merged, sessionKey, OLDER_REVIEW_COST_LIMIT, boundary?.id);
   const retained = new Set(visible.map(row => row.id));
   if (next.some(row => !retained.has(row.id)) || !newer.length) return next;

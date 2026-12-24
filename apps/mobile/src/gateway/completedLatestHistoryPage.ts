@@ -4,6 +4,7 @@ import { historyCursorFromPayload } from './historyPagination';
 import { historyPageCompletesRun, runMissingCanonicalPrompt } from './historyTurnCompleteness';
 import type { OpenClawClient } from './OpenClawClient';
 import { messagesFromPayload } from '../workspace/historyMessageProjection';
+import { newestPageMessages } from './newestPageMessages';
 import { completePendingInputSnapshot } from './pendingInputSnapshot';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import type { HistoryReadOrigin } from '../diagnostics/historyReadLedger';
@@ -23,7 +24,7 @@ export async function completedLatestHistoryPage(
   let page = firstPayload;
   let publicCursor = historyCursorFromPayload(page, sessionKey);
   let lookbackCursor = publicCursor;
-  let messages = client.decorateMessages(messagesFromPayload(page, workspacePath, context()), sessionKey);
+  let messages = client.decorateMessages(newestPageMessages(page, workspacePath, context()), sessionKey);
   publicCursor = recordHistoryTransport(publicCursor, 0, messages, page);
   const firstPage = { messages, cursor: publicCursor };
   let foundPrompt = false;

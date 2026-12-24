@@ -3,11 +3,11 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const expo = vi.hoisted(() => ({ state: {} as Record<string, unknown>, reload: vi.fn(), check: vi.fn(), fetch: vi.fn() }));
-vi.mock('expo-updates', () => ({ useUpdates: () => expo.state, UpdateInfoType: { NEW: 'new' }, isEnabled: true,
+vi.mock('expo-updates', () => ({ useUpdates: () => expo.state, UpdateInfoType: { NEW: 'new', ROLLBACK: 'rollback' }, isEnabled: true,
   reloadAsync: expo.reload, checkForUpdateAsync: expo.check, fetchUpdateAsync: expo.fetch }));
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1.0' }));
-const store = vi.hoisted(() => ({ values: new Map<string, string>(), load: vi.fn(), save: vi.fn() }));
-vi.mock('../storage/workspaceStore', () => ({ loadValue: store.load, saveValue: store.save }));
+const store = vi.hoisted(() => ({ values: new Map<string, string>(), load: vi.fn(), save: vi.fn(), settled: vi.fn(async () => {}) }));
+vi.mock('../storage/workspaceStore', () => ({ loadValue: store.load, saveValue: store.save, workspaceWritesSettled: store.settled }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   const Host = ({ children, testID }: { children?: React.ReactNode; testID?: string }) => createElement('div', { 'data-testid': testID }, children);
@@ -15,6 +15,7 @@ vi.mock('react-native', async () => {
     Pressable: ({ children, onPress, accessibilityLabel, disabled }: { children?: React.ReactNode; onPress?: () => void; accessibilityLabel?: string; disabled?: boolean }) => createElement('button', { onClick: onPress, 'aria-label': accessibilityLabel, disabled }, children) };
 });
 import { AppUpdateNotice } from './AppUpdateNotice';
+import { RestartScreen } from './RestartScreen';
 import { useAppUpdateNotice } from './useAppUpdateNotice';
 const manifest = (title: string) => ({ extra: { vimicateUpdate: { title, fixes: [`${title} detail`] } } });
 let notice: ReturnType<typeof useAppUpdateNotice>;
@@ -149,5 +150,46 @@ describe('reopening update notes', () => {
     await act(async () => root.render(<Harness />));
     await act(async () => { expect(notice.showNotes()).toBe('update notes unavailable for this build'); });
     expect(container.textContent).toBe(''); expect(expo.check).not.toHaveBeenCalled(); expect(expo.reload).not.toHaveBeenCalled();
+  });
+  it('waits for the saves that clearing the screen started, but never longer than two seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      expo.state.isUpdatePending = true; expo.state.downloadedUpdate = { type: 'new', updateId: 'next', manifest: manifest('Next') };
+      await act(async () => root.render(<><RestartScreen><i /></RestartScreen><Harness /></>));
+      for (const stuck of [false, true]) {
+        let saved!: () => void; store.settled.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve; })); expo.reload.mockClear(); expo.reload.mockRejectedValueOnce(new Error('refused'));
+        await act(async () => { void notice.restart(); await vi.advanceTimersByTimeAsync(1_000); });
+        expect(expo.reload).not.toHaveBeenCalled();
+        await act(async () => { if (!stuck) saved(); await vi.advanceTimersByTimeAsync(stuck ? 1_300 : 0); });
+        expect(expo.reload).toHaveBeenCalledOnce();
+      }
+    } finally { vi.useRealTimers(); }
+  });
+  it('takes the app off the screen and lets it settle before the reload, and brings it back if refused', async () => {
+    vi.useFakeTimers();
+    try {
+      expo.state.isUpdatePending = true; let mounted = 0;
+      function App() { React.useEffect(() => { mounted += 1; return () => { mounted -= 1; }; }, []); return <Harness />; }
+      let refuse!: (error: Error) => void; expo.reload.mockImplementationOnce(() => { expect(mounted).toBe(0); return new Promise((_resolve, reject) => { refuse = reject; }); });
+      await act(async () => root.render(<RestartScreen><App /></RestartScreen>)); expect(mounted).toBe(1);
+      await click('Restart Vimicate to apply update');
+      expect(persistDraft).toHaveBeenCalledOnce(); expect(mounted).toBe(0); expect(container.textContent).toBe('Restarting…'); expect(expo.reload).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); }); expect(expo.reload).toHaveBeenCalledOnce();
+      await act(async () => { refuse(new Error('refused')); await vi.advanceTimersByTimeAsync(0); });
+      expect(mounted).toBe(1); expect(container.textContent).toMatch(/restart (?:failed|did not)|could not restart|try again/i);
+    } finally { vi.useRealTimers(); }
+  });
+  it('still offers a manually downloaded update after a refused restart', async () => {
+    vi.useFakeTimers();
+    try {
+      expo.state.isUpdatePending = false; expo.state.currentlyRunning = { updateId: 'installed', createdAt: new Date(1000), manifest: manifest('Installed notes') };
+      const next = { id: '01a04799-0000-7000-8000-000000000001', createdAt: new Date(2000).toISOString(), ...manifest('Next notes') };
+      expo.check.mockResolvedValueOnce({ isAvailable: true }); expo.fetch.mockResolvedValueOnce({ isNew: true, manifest: next });
+      expo.reload.mockRejectedValueOnce(new Error('refused'));
+      await act(async () => root.render(<RestartScreen><Harness /></RestartScreen>));
+      await act(async () => { expect(await notice.check()).toBe('update downloaded'); });
+      await click('Restart Vimicate to apply update'); await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(notice.presentation).toMatchObject({ state: 'failed', restartEnabled: true }); expect(notice.updateKey).toBe('01a04799-0000-7000-8000-000000000001');
+    } finally { vi.useRealTimers(); }
   });
 });

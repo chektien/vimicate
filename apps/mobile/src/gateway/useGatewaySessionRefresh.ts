@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
-import { saveValue } from '../storage/workspaceStore';
+import { saveValuePaced } from '../storage/pacedValues';
 import { reconcileRegistryPayload, registryThreadSessionKeys } from '../workspace/registryProjection';
 import { applyStarOverrides, type StarOverrides } from '../workspace/workspacePresentation';
 import { projectsFromPayload, sessionEntriesFromPayload, type WorkspaceProject } from '../workspace/workspaceTypes';
@@ -77,7 +77,7 @@ export function useGatewaySessionRefresh(options: Options) {
         activityLedger.current.reconcile(sessionEntriesFromPayload(payload, 'explicit'), 'server');
         const liveSessions = sessionEntriesFromPayload(payload);
         activityLedger.current.reconcile(liveSessions, 'compatibility');
-        if (acceptSessionCensusAttention(attentionLedger.current, payload, selectedRef.current, recordLocalInteraction, (key, timestamp, unread) => recordLocalInteraction(key, timestamp, unread, 'compatibility'))) launchGuardedBackgroundTask(() => saveValue(WORKSPACE_ATTENTION_KEY, attentionLedger.current.serialized()));
+        if (acceptSessionCensusAttention(attentionLedger.current, payload, selectedRef.current, recordLocalInteraction, (key, timestamp, unread) => recordLocalInteraction(key, timestamp, unread, 'compatibility'))) saveValuePaced(WORKSPACE_ATTENTION_KEY, () => attentionLedger.current.serialized());
         const registryLifecycleChanged = applySessionRegistryCensus(runRegistry.current, payload, censusRequests, (sessionKey, runId) => {
           updateSessionMessages(sessionKey, current => reconcileAuthoritativeActiveRunLifecycle(current, sessionKey, runId));
         }, gatewayCensusCanNameRun(client.serverVersion));

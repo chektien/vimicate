@@ -76,8 +76,8 @@ export async function loadVisibleOlderHistoryBatch(input: {
           if (!(error instanceof HistoryTraversalChanged) || revalidatedGeneration) throw error;
           revalidatedGeneration = cursor?.transport?.receipts.find(receipt => receipt.sessionId)?.sessionId;
           cursor = revalidateHistoryCursor(cursor, review([], true), input.sessionKey);
-          revalidating = true;
-          fromNewest = true;
+          revalidating = Boolean(cursor.transport?.scan?.revalidate);
+          fromNewest = revalidating;
           continue;
         }
         if (revalidatedGeneration && recorded.transport?.receipts.at(-1)?.sessionId !== revalidatedGeneration) {

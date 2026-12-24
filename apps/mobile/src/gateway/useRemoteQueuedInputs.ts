@@ -21,7 +21,7 @@ const SEEN_ROW_LIMIT = 128;
  * mutation authority. Reads and their results retire with the exact scene. */
 export function useRemoteQueuedInputs(options: QueuedPromptOptions, localRecord: (message: WorkspaceMessage) => unknown) {
   const latest = useRef({ options, localRecord }); latest.current = { options, localRecord };
-  const [, publish] = useState(0);
+  const [version, publish] = useState(0);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const scene = options.authority.current; const epoch = scene.capture();
@@ -53,9 +53,11 @@ export function useRemoteQueuedInputs(options: QueuedPromptOptions, localRecord:
       // Custody that has left the queue cannot return. Stop polling it.
       return rows.filter(message => !terminal(owner.receipts.get(receiptKey(message))?.receipt));
     };
+    const held = owner.receipts.size;
     let rows = unread();
     if (!rows.length) {
-      if (explicit) { owner.settledAt = Date.now(); publish(value => value + 1); }
+      if (explicit) owner.settledAt = Date.now();
+      if (explicit || owner.receipts.size !== held) publish(value => value + 1);
       return;
     }
     owner.busy = true; publish(value => value + 1);
@@ -68,7 +70,8 @@ export function useRemoteQueuedInputs(options: QueuedPromptOptions, localRecord:
         if (!owns()) return;
         rows.forEach((message, index) => owner.receipts.set(receiptKey(message), { ...results[index]!, startedAt }));
         rows = owner.recheck && owns() ? unread() : [];
-        if (!rows.length && owner.requestedAt !== undefined) owner.settledAt = Date.now();
+        if (rows.length) publish(value => value + 1);
+        else if (owner.requestedAt !== undefined) owner.settledAt = Date.now();
       } while (rows.length);
     } finally {
       owner.busy = false;
@@ -95,7 +98,8 @@ export function useRemoteQueuedInputs(options: QueuedPromptOptions, localRecord:
     const checking = requested && owner.requestedAt !== undefined && (owner.settledAt === undefined || owner.settledAt < owner.requestedAt);
     return { ...scope, readOnly: true, state, ...(detail ? { detail } : {}), canCancel: false, canRunNow: false, busy: owner.busy && checking };
   };
-  return { refresh, view };
+  // Every fact `view` reads belongs to `owner`, and each change of one is published through `version`.
+  return { refresh, view, owner, version };
 }
 
 function terminal(receipt: GatewayQueuedInputState | undefined) {

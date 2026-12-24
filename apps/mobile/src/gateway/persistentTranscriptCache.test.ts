@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { parsedTranscriptCache, serializedTranscriptCache } from './persistentTranscriptCache';
 
@@ -136,4 +136,18 @@ it.each([true, false])('requires explicit terminal evidence to retire a cache-on
   const restored = parsedTranscriptCache(payload);
   expect(restored.map(row => row.id)).toEqual(['prompt', 'prior', 'step', 'answer', 'history-run-answer', ...(!terminal ? [live.id] : [])]);
   expect(restored.find(row => row.id === answer.id)?.text).toBe('Done.');
+});
+
+it('serializes each cached row once', () => {
+  const rows = Array.from({ length: 40 }, (_, index) => ({ id: `row-${index}`, role: index ? 'assistant' : 'user', text: `Line ${index}`, source: 'history' })) as WorkspaceMessage[];
+  const stringify = vi.spyOn(JSON, 'stringify');
+  const payload = serializedTranscriptCache(rows);
+  const calls = stringify.mock.calls.length;
+  stringify.mockRestore();
+  expect(calls).toBeLessThanOrEqual(rows.length + 1);
+  expect((JSON.parse(payload) as { messages: unknown[] }).messages).toHaveLength(40);
+  // A cut that starts inside a turn marks its first row, which is written again.
+  const cut = JSON.parse(serializedTranscriptCache(rows, { messageLimit: 3 })) as { messages: { id: string; historyOmission?: unknown }[] };
+  expect(cut.messages.map(row => row.id)).toEqual(['row-37', 'row-38', 'row-39']);
+  expect(cut.messages.map(row => Boolean(row.historyOmission))).toEqual([true, false, false]);
 });

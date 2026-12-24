@@ -8,7 +8,7 @@ vi.mock('expo-updates', () => ({ useUpdates: () => expo.state, UpdateInfoType: {
   reloadAsync: expo.reload, checkForUpdateAsync: expo.check, fetchUpdateAsync: expo.fetch }));
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1.1' }));
 // The running update was already announced, so only pending or requested notes appear.
-vi.mock('../storage/workspaceStore', () => ({ loadValue: async (key: string) => key === 'updates.announcedRunningUpdate' ? (expo.state.currentlyRunning as { updateId?: string } | undefined)?.updateId ?? null : null, saveValue: async () => {} }));
+vi.mock('../storage/workspaceStore', () => ({ workspaceWritesSettled: async () => {}, loadValue: async (key: string) => key === 'updates.announcedRunningUpdate' ? (expo.state.currentlyRunning as { updateId?: string } | undefined)?.updateId ?? null : null, saveValue: async () => {} }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   const flat = (style: unknown): Record<string, unknown> => Array.isArray(style) ? Object.assign({}, ...style.map(flat)) : (style && typeof style === 'object' ? style as Record<string, unknown> : {});

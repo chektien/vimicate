@@ -4,13 +4,13 @@ import { withHistoryRunCompletions } from './historyRunCompletion';
 import { oversizedConversationMessage } from '../transcript/transcriptRowBudget';
 import { coalesceTranscriptIdentities } from './transcriptIdentityWall';
 import { historyMessageBytes, OLDER_REVIEW_BYTE_LIMIT } from './historyWindowBudget';
-import { reconcileHistoryOmissions, withHistoryOmission } from './historyOmission';
+import { reconcileHistoryOmissions, withHistoryOmission, withoutDanglingOmission, withoutOmission } from './historyOmission';
 import type { PendingInputSnapshotReconciliation } from './pendingInputSnapshot';
 
 export const MAX_VISIBLE_HISTORY_ROWS = 480;
 
 export function latestHistoryWindow(latest: WorkspaceMessage[], current: WorkspaceMessage[], sessionKey: string, limit = MAX_VISIBLE_HISTORY_ROWS, pendingInputs?: PendingInputSnapshotReconciliation) {
-  const merged = withHistoryRunCompletions(mergeLatestHistory(latest, current, sessionKey, pendingInputs), current);
+  const merged = reconcileHistoryOmissions(latest, current, withHistoryRunCompletions(mergeLatestHistory(latest, current, sessionKey, pendingInputs), current));
   return boundedPresentationWindow(merged, 'latest', limit);
 }
 
@@ -67,12 +67,22 @@ function boundedLatestPresentationWindow(messages: WorkspaceMessage[], limit: nu
     start = index;
     rows += cost;
   }
-  if (start <= 0 || messages[start]?.role === 'user' || messages[start]?.role === 'boundary') return messages.slice(start);
+  if (start <= 0) return messages.slice(start);
+  if (messages[start]?.role === 'user' || messages[start]?.role === 'boundary') return withoutDanglingOmission(messages.slice(start));
 
   // A complete newer turn is a stronger window boundary than a disconnected
   // fragment of its predecessor, without spending additional row budget.
   const fullTurn = messages.findIndex((message, index) => index > start && (message.role === 'user' || message.role === 'boundary'));
-  if (fullTurn >= 0) return messages.slice(fullTurn);
+  if (fullTurn >= 0) {
+    // A message sent during a long task begins a turn of one row, and cutting
+    // there would clear the task from the screen. Until the newer rows fill a
+    // useful share, keep the newest consecutive rows. They begin no earlier
+    // than the last gap, so none is left to mark.
+    const from = Math.max(start, messages.findLastIndex(message => message.historyOmission));
+    const newer = messages.slice(fullTurn).reduce((cost, message) => cost + transcriptPresentationRowCost(message), 0);
+    return from <= fullTurn && newer < limit / 4 && !crossesConversations(messages, from)
+      ? messages.slice(from).map(withoutOmission) : withoutDanglingOmission(messages.slice(fullTurn));
+  }
   const promptIndex = precedingUserTurnBoundary(messages, start);
   if (promptIndex < 0) return withHistoryOmission(messages.slice(start));
   const prompt = messages[promptIndex]!;
@@ -85,6 +95,17 @@ function boundedLatestPresentationWindow(messages: WorkspaceMessage[], limit: nu
     start += 1;
   }
   return withHistoryOmission([prompt, ...messages.slice(start)], prompt.id);
+}
+
+/** Whether a reset or a second generation lies in the rows from `from`. Live
+ * rows name no generation, so the nearest earlier row of the same conversation
+ * speaks for them. Compaction continues the same conversation. */
+function crossesConversations(messages: WorkspaceMessage[], from: number) {
+  const resets = (message: WorkspaceMessage) => message.role === 'boundary' && message.text !== '--- compaction ---';
+  const earlier = messages[from]?.transcriptSessionId ? undefined
+    : messages.slice(0, from).findLast(message => message.transcriptSessionId || resets(message));
+  const rows = earlier && !resets(earlier) ? [earlier, ...messages.slice(from)] : messages.slice(from);
+  return rows.some(resets) || new Set(rows.flatMap(message => message.transcriptSessionId ?? [])).size > 1;
 }
 
 function precedingUserTurnBoundary(messages: WorkspaceMessage[], start: number) {

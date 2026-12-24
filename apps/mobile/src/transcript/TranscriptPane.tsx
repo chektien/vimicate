@@ -219,9 +219,9 @@ export const TranscriptPane = memo(forwardRef<TranscriptPaneHandle, {
       ? <QuestionTargetScope key={`${datasetKey}:${item.key}`} cancel={viewport.cancelRegionReveal} capture={() => viewport.captureRegionPosition(index)} reveal={region => viewport.revealRegion(index, region)}>{content}</QuestionTargetScope>
       : content;
     // Like day separators, the load boundary trails the preceding cell so
-    // inserting it never moves the retained message's text within its cell.
+    // inserting it never moves the retained text within its cell.
     const following = rows[index + 1];
-    const omission = following?.firstInMessage && following.message.historyOmission;
+    const omission = following?.firstInMessage && !following.toolGroupDepth && following.message.historyOmission;
     const continuation = omission ? <TranscriptHistoryOmission fontScale={fontScale} onLoadOlder={olderHistory.request} /> : null;
     const boundary = following?.firstInMessage && olderHistory.boundaryMessageIDs.includes(following.message.id);
     return <View style={index === rows.length - 1 && !hasNewerHistory ? styles.tailCell : undefined}>{boundary

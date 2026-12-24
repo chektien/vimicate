@@ -12,7 +12,7 @@ export function useAsyncQuestionDiscovery(client: OpenClawClient | undefined, st
   const latest = useRef({ projects, observe, status, selectedSessionKey, catchupSessions, ownerGeneration }); latest.current = { projects, observe, status, selectedSessionKey, catchupSessions, ownerGeneration };
   const proofReader = useMemo(() => client ? historyProofReaderFor(client) : undefined, [client]);
   const discovery = useMemo(() => new AsyncQuestionDiscovery(
-    (key, offset, toolResultMaxChars) => client!.discoveryHistory(key, { limit: 80, offset, ...(toolResultMaxChars ? { toolResultMaxChars } : {}) }),
+    (key, offset, toolResultMaxChars, limit = 80) => client!.discoveryHistory(key, { limit, offset, ...(toolResultMaxChars ? { toolResultMaxChars } : {}) }),
     rows => latest.current.observe(rows),
     (key, cursor) => client!.discoveryHistory(key, { cursor }),
     // An old plugin without the method answers no proofs, and every read proceeds as before.

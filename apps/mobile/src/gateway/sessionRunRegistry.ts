@@ -80,6 +80,7 @@ export class SessionRunRegistry {
       if (this.phaseRuns.get(sessionKey) === runId && this.phases.get(sessionKey) === 'failed') this.observePhase(sessionKey, 'completed', runId, this.timings.get(sessionKey));
     };
   }
+  hasConfirmedStops() { return this.confirmedStops.hasEntries(); }
   stopWasConfirmed(sessionKey: string, runId: string) { return Boolean(runId && this.confirmedStops.restore(sessionKey)?.includes(runId)); }
   private stoppedOrFailed(sessionKey: string, runId: string): 'completed' | 'failed' { return this.stopWasConfirmed(sessionKey, runId) ? 'completed' : 'failed'; }
   liveFrameRevisionFor(sessionKey: string) { return this.liveFrameRevisions.restore(sessionKey) ?? 0; }
@@ -172,6 +173,13 @@ export class SessionRunRegistry {
   finishRun(sessionKey: string, expectedRunId: string, phase: Extract<SessionRunPhase, 'completed' | 'failed'> = 'completed', timing: RunTimingObservation = {}) {
     if (this.active.get(sessionKey) !== expectedRunId) return false;
     this.active.delete(sessionKey); this.phases.set(sessionKey, phase === 'failed' ? this.stoppedOrFailed(sessionKey, expectedRunId) : phase); this.phaseRuns.set(sessionKey, expectedRunId); this.finishTiming(sessionKey, expectedRunId, timing); this.rememberTerminal(sessionKey); return true;
+  }
+  /** The run's thread no longer exists, so nothing can end the run or show how it ended. */
+  forgetRun(sessionKey: string, runId: string) {
+    if (!runId || this.active.get(sessionKey) !== runId) return false;
+    this.active.delete(sessionKey); this.submitting.delete(sessionKey); this.phases.delete(sessionKey); this.phaseRuns.delete(sessionKey);
+    this.timings.delete(sessionKey); this.terminalSessions.delete(sessionKey); this.ringVetoes.delete(sessionKey);
+    return true;
   }
   markIncompleteRun(sessionKey: string, expectedRunId: string, timing: RunTimingObservation = {}) {
     const currentRun = this.active.get(sessionKey); const observedRun = this.phaseRuns.get(sessionKey);

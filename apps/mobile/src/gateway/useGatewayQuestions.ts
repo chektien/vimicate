@@ -4,7 +4,7 @@ import type { OpenClawClient, GatewayStatus } from './OpenClawClient';
 import type { HistoryPublicationAuthority } from './historyPublicationAuthority';
 import type { WorkspaceProject, WorkspaceMessage } from '../workspace/workspaceTypes';
 import { retainEqualProjects } from '../workspace/projectPublicationEquality';
-import { GatewayQuestionOwner, questionMessages } from './gatewayQuestions';
+import { GatewayQuestionOwner, questionMessages, settledQuestionsInWindow } from './gatewayQuestions';
 import { chooseQuestionOther, focusQuestionSubmit, chooseQuestionOption, emptyQuestionDraft, questionDraftAnswers, questionKey, questionEntryDraft, type QuestionEntry, type QuestionKeyResult, type QuestionDraft } from '../questions/questionDraft';
 import { questionNeedsOtherSurface, type QuestionRecord } from '../questions/questionTypes';
 import { questionSearchTarget } from '../questions/questionSearchText';
@@ -112,12 +112,13 @@ export function useGatewayQuestions(client: OpenClawClient, status: GatewayStatu
     return true;
   }, [draft, interact, resolve, update]);
   useEffect(() => { const ids = owner.ids(); setDrafts(current => Object.keys(current).every(id => ids.has(id)) ? current : Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id)))); setErrors(current => Object.keys(current).every(id => ids.has(id)) ? current : Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id)))); }, [owner, revision]);
-  const rows = useMemo(() => questionMessages(messages, owner.forSession(sessionKey)), [messages, owner, revision, sessionKey]);
+  const rows = useMemo(() => questionMessages(messages, settledQuestionsInWindow(messages, owner.forSession(sessionKey))), [messages, owner, revision, sessionKey]);
   const publishedProjects = useRef<WorkspaceProject[]>([]);
   // A badged project is rebuilt on every census. Keep each equal one, so its card has nothing to draw.
   const projectedProjects = useMemo(() => retainEqualProjects(publishedProjects.current, projectsWithQuestionDelivery(projectsWithPendingQuestions(projects, combinedPendingQuestionCounts(brokerPendingQuestionCounts(owner.snapshot()), asyncCounts)), brokerQuestionDeliveryCounts(owner.snapshot()), asyncDelivery)), [asyncCounts, asyncDelivery, owner, projects, revision]);
   useEffect(() => { publishedProjects.current = projectedProjects; }, [projectedProjects]);
-  return { messages: rows, projects: projectedProjects, pendingSessions: owner.pendingSessions(), notice: status === 'connected' ? scopeNotice || notice : '', event, hydrate, clear, ui: {
+  // Every transcript row sits under this value's context, and the shell renders on each keystroke. It is new only when a control changed.
+  const ui = useMemo(() => ({
     drafts, busy, errors, draft, resolve, handleKey, consumeOtherFocus, textEditing, editing, otherFocus, interaction, interact, leave, returnRevision, targetRevision,
     choose: (record: QuestionRecord, question: number, option: number) => { interact(record.id); update(record, focusQuestionSubmit(record, chooseQuestionOption(record, draft(record), option, question))); },
     other: (record: QuestionRecord, question: number) => { interact(record.id); update(record, chooseQuestionOther(record, draft(record), question)); },
@@ -129,5 +130,6 @@ export function useGatewayQuestions(client: OpenClawClient, status: GatewayStatu
       update(record, { ...draft(record), active: target.question, cursor: target.option }); interact(record.id); setTargetRevision(value => value + 1); return true;
     },
     text: (record: QuestionRecord, question: number, text: string) => { const q = record.questions[question]; if (q) update(record, { ...chooseQuestionOther(record, draft(record), question), text: { ...draft(record).text, [q.questionId]: text } }); },
-  } };
+  }), [drafts, busy, errors, draft, resolve, handleKey, consumeOtherFocus, textEditing, editing, otherFocus, interaction, interact, leave, returnRevision, targetRevision, update]);
+  return { messages: rows, projects: projectedProjects, pendingSessions: owner.pendingSessions(), notice: status === 'connected' ? scopeNotice || notice : '', event, hydrate, clear, ui };
 }

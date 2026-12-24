@@ -88,14 +88,14 @@ it('reads after the question store dropped a fact, and for a replaced generation
   expect(g.read).toHaveBeenCalledTimes(3);
 });
 
-it('never skips a catch-up session and never records a proof for an abandoned read', async () => {
+it('reads a session that becomes a catch-up one although its shallow read was vouched for, and never records a proof for an abandoned read', async () => {
   const g = gateway(); const owner = new AsyncQuestionOwner();
   const discovery = new AsyncQuestionDiscovery(g.read, rows => owner.observe(rows), undefined, g.proofs);
+  discovery.reconcile([project('a', 1)], context(owner)); await drain();
+  // The vouched read was one page. A question that is still open may be answered further back (BUG-346 keeps that read).
   const catchup = context(owner, { catchupSessions: new Set(['a']) });
   discovery.reconcile([project('a', 1)], catchup); await drain();
-  discovery.reconcile([project('a', 2)], catchup); await drain();
   expect(g.read).toHaveBeenCalledTimes(2);
-  expect(g.proofs).not.toHaveBeenCalled();
   // A read whose authority went before it published leaves nothing that could vouch for a later skip.
   const h = gateway(); let owning = true; let finish!: () => void;
   const blocked = new Promise<void>(resolve => { finish = resolve; });

@@ -1,8 +1,11 @@
 import type { WorkspaceMessage, WorkspaceProject } from '../workspace/workspaceTypes';
 import { authoritativeHistoryChronology, messagesFromPayload } from '../workspace/historyMessageProjection';
 import { AsyncQuestionDeltaCursors, historyParameterRejected, unchangedDeltaCursor } from './asyncQuestionDeltaCursors';
+import { AsyncQuestionCatchupWindows, readCatchupWindow, type CatchupWindow } from './asyncQuestionCatchup';
 import { AsyncQuestionDiscoveryProofs } from './asyncQuestionDiscoveryProofs';
 import type { HistoryProof } from './historyProof';
+import { isRecord, stringAt } from '../workspace/workspacePayloadFields';
+import { nativeTranscriptMetadata } from '../workspace/transcriptMetadata';
 
 type Target = { project: WorkspaceProject; token: string; catchup: boolean };
 /** `paused` stands discovery aside (no new reads) while true; the next reconcile after it clears reads every session it skipped.
@@ -11,7 +14,7 @@ type Context = { revision: string; owns: () => boolean; paused?: () => boolean; 
   connection?: unknown; ownerGeneration?: () => number | undefined };
 /** Parameters an older Gateway refused on this connection, so later reads omit them. */
 type Refusals = { connection: unknown; delta: boolean; previews: boolean };
-type Read = { rows: WorkspaceMessage[]; cursor?: unknown; proof?: HistoryProof | undefined };
+type Read = { rows: WorkspaceMessage[]; cursor?: unknown; proof?: HistoryProof | undefined; window?: CatchupWindow };
 const MAX_SESSIONS = 1000;
 const CONCURRENCY = 2;
 /** Discovery discards tool output, so its full reads ask for short tool-result previews. User and assistant text keep their limit. */
@@ -36,9 +39,11 @@ export class AsyncQuestionDiscovery {
   private refusals: Refusals = { connection: undefined, delta: false, previews: false };
   /** Gateway completeness proofs (BUG-337). Without `proofs` nothing is skipped. */
   private proofs: AsyncQuestionDiscoveryProofs;
+  /** What each thread with an open question already showed, so only its end is read again. */
+  private windows = new AsyncQuestionCatchupWindows();
   private epoch = 0;
   /** Without `probe` (or a stored cursor) every session gets a full read, as before delta catch-up. */
-  constructor(private read: (key: string, offset: number, toolResultMaxChars?: number) => Promise<unknown>, private publish: (rows: WorkspaceMessage[]) => void,
+  constructor(private read: (key: string, offset: number, toolResultMaxChars?: number, limit?: number) => Promise<unknown>, private publish: (rows: WorkspaceMessage[]) => void,
     private probe?: (key: string, cursor: string) => Promise<unknown>, proofs?: (keys: string[]) => Promise<ReadonlyMap<string, HistoryProof>>) {
     this.proofs = new AsyncQuestionDiscoveryProofs(proofs);
   }
@@ -52,7 +57,7 @@ export class AsyncQuestionDiscovery {
       .map(project => { const catchup = context.catchupSessions?.has(project.sessionKey) ?? false; return [project.sessionKey, { project, catchup, token: JSON.stringify([asyncQuestionDiscoveryToken(project), catchup]) }]; }));
     for (const key of this.attempted.keys()) if (!this.targets.has(key)) this.attempted.delete(key);
     for (const key of this.owed) if (!this.targets.has(key)) this.owed.delete(key);
-    this.cursors.prune(this.targets); this.proofs.prune(this.targets);
+    this.cursors.prune(this.targets); this.proofs.prune(this.targets); this.windows.prune(this.targets);
     this.cursors.sync(context.ownerGeneration?.()); this.proofs.sync(context.ownerGeneration?.());
     // Bounded like the targets: a departed session needs no invalidation unless its read is still in flight.
     for (const key of this.invalidations.keys()) if (!this.targets.has(key) && !this.active.has(key)) this.invalidations.delete(key);
@@ -74,7 +79,7 @@ export class AsyncQuestionDiscovery {
 
   /** Question store cleared: retire and forget every delta cursor, so each session's next read is a full one. */
   reset() {
-    this.cursors.reset(); this.proofs.reset();
+    this.cursors.reset(); this.proofs.reset(); this.windows.reset();
     this.retire();
   }
 
@@ -90,8 +95,7 @@ export class AsyncQuestionDiscovery {
       starting.push([key, target]);
     }
     // Proofs are taken as the sessions acquire their read slots, in one call for those starting now (BUG-337).
-    // Catch-up sessions always read.
-    const proofs = this.proofs.take(starting.filter(([, target]) => !target.catchup).map(([, target]) => target.project));
+    const proofs = this.proofs.take(starting.map(([, target]) => target.project));
     for (const [key, target] of starting) {
       const epoch = this.epoch; const ticket = {}; this.active.set(key, ticket);
       // Failed reads retry on reconnect, foreground/manual refresh or changed
@@ -123,7 +127,8 @@ export class AsyncQuestionDiscovery {
     this.publish(read.rows);
     const after = context.ownerGeneration?.();
     if (after === before && this.cursors.sync(after) && !target.catchup) this.cursors.store(target.project, read.cursor);
-    if (after === before && this.proofs.sync(after) && !target.catchup) this.proofs.store(target.project, read.proof);
+    if (after === before && this.proofs.sync(after)) this.proofs.store(target.project, read.proof);
+    if (target.catchup) this.windows.store(target.project, read.window);
   }
 
   /** A stored cursor whose session generation, activity clock and fact
@@ -141,7 +146,12 @@ export class AsyncQuestionDiscovery {
     const proof = proofRequest ? await proofRequest : undefined;
     if (proofRequest) {
       if (!owns() || setAside()) return;
-      if (context.ownerGeneration?.() === before && this.proofs.sync(before) && this.proofs.unchanged(target.project, proof)) return;
+      if (context.ownerGeneration?.() === before && this.proofs.sync(before) && this.proofs.unchanged(target.project, proof)) {
+        if (!target.catchup) return;
+        // A thread with an open question observes its last full read again, since a question learned since may be answered in it.
+        const window = this.windows.get(target.project);
+        if (window) return { rows: window.rows, proof, window };
+      }
     }
     const cursor = this.probe && !target.catchup && !refusals.delta ? this.cursors.usable(target.project) : undefined;
     let refusedCursor = false;
@@ -168,10 +178,11 @@ export class AsyncQuestionDiscovery {
     return read && { ...read, proof };
   }
 
-  private async page(key: string, offset: number, owns: () => boolean, setAside: () => boolean, refusals: Refusals) {
-    if (refusals.previews) return this.read(key, offset);
+  private async page(key: string, offset: number, owns: () => boolean, setAside: () => boolean, refusals: Refusals, limit?: number) {
+    const plain = () => limit === undefined ? this.read(key, offset) : this.read(key, offset, undefined, limit);
+    if (refusals.previews) return plain();
     try {
-      return await this.read(key, offset, TOOL_RESULT_PREVIEW_CHARS);
+      return await (limit === undefined ? this.read(key, offset, TOOL_RESULT_PREVIEW_CHARS) : this.read(key, offset, TOOL_RESULT_PREVIEW_CHARS, limit));
     } catch (error) {
       if (!historyParameterRejected(error)) throw error;
     }
@@ -179,48 +190,41 @@ export class AsyncQuestionDiscovery {
     // without it, unless a Live Voice pause began, and drop it for the
     // connection only when that plain read succeeds.
     if (!owns() || setAside()) return undefined;
-    const value = await this.read(key, offset);
+    const value = await plain();
     refusals.previews = true;
     return value;
   }
 
   private async readWindow(key: string, target: Target, owns: () => boolean, setAside: () => boolean, refusals: Refusals): Promise<Read | undefined> {
-    const pages: WorkspaceMessage[][] = []; let offset = 0, total: unknown, bytes = 0, cursor: unknown;
-    for (let page = 0; page < (target.catchup ? 16 : 1); page++) {
-      if (!owns() || setAside()) return;
-      const value = await this.page(key, offset, owns, setAside, refusals);
-      if (!owns() || setAside()) return;
-      const projected = asyncQuestionDiscoveryRows(value, target.project); if (!projected) return;
-      // This private reconciliation vector retains identities and causal
-      // witnesses, not unrelated tool output, media or assistant prose.
-      const rows = projected.map(row => {
-        const { tool: _tool, attachments: _attachments, chatCumulativeText: _chat, terminalReplyText: _terminal, ...evidence } = row;
-        return { ...evidence, text: row.role === 'user' ? row.text : '' };
-      });
-      bytes += JSON.stringify(rows).length * 2; if (bytes > 4 * 1024 * 1024) return;
-      const payload = value as Record<string, unknown>;
-      if (page === 0) cursor = payload.deltaCursor;
-      if (target.catchup) {
-        // Older adapters without pagination still support the original scoped
-        // latest-page reconciliation, but cannot authorize a deeper read.
-        if (offset === 0 && payload.offset === undefined && payload.totalMessages === undefined && payload.hasMore === undefined) return { rows };
-        // All pages must belong to one append-only snapshot. A growing tail
-        // restarts only under fresh census/refresh authority, never in a loop.
-        if (payload.offset !== offset || !Number.isSafeInteger(payload.totalMessages) || (payload.totalMessages as number) < 0
-          || total !== undefined && total !== payload.totalMessages || typeof payload.hasMore !== 'boolean') return;
-        total = payload.totalMessages;
-      }
-      pages.unshift(rows);
-      if (!target.catchup || !payload.hasMore) break;
-      if (!Number.isSafeInteger(payload.nextOffset) || (payload.nextOffset as number) <= offset
-        || (payload.nextOffset as number) > (total as number)) return;
-      offset = payload.nextOffset as number;
+    const page = async (offset: number, limit?: number) => {
+      if (!owns() || setAside()) return undefined;
+      const value = await this.page(key, offset, owns, setAside, refusals, limit);
+      return owns() && !setAside() ? value : undefined;
+    };
+    const evidence = (value: unknown) => discoveryEvidence(value, target.project);
+    if (target.catchup) {
+      const read = await readCatchupWindow({ project: target.project, known: this.windows.get(target.project), page, evidence, identity: storedIdentity });
+      if (!read) return undefined;
+      const rows = authoritativeHistoryChronology(read.rows);
+      return { rows, ...(read.window ? { window: { ...read.window, rows } } : {}) };
     }
-    // Do not observe an answer-only page before its older question. Publish
-    // one bounded chronological vector without touching visible history.
-    return { rows: authoritativeHistoryChronology(pages.flat()), cursor };
+    const value = await page(0); const rows = evidence(value);
+    return rows ? { rows: authoritativeHistoryChronology(rows), cursor: (value as Record<string, unknown>).deltaCursor } : undefined;
   }
+}
 
+/** This private reconciliation vector retains identities and causal witnesses,
+ * not unrelated tool output, media or assistant prose. */
+function discoveryEvidence(value: unknown, project: WorkspaceProject): WorkspaceMessage[] | null {
+  return asyncQuestionDiscoveryRows(value, project)?.map(row => {
+    const { tool: _tool, attachments: _attachments, chatCumulativeText: _chat, terminalReplyText: _terminal, ...evidence } = row;
+    return { ...evidence, text: row.role === 'user' ? row.text : '' };
+  }) ?? null;
+}
+
+/** Read as the projection reads it. A value that is not a record becomes no row. */
+function storedIdentity(row: unknown) {
+  return isRecord(row) ? stringAt(row, ['id', 'messageId']) || nativeTranscriptMetadata(row).id || undefined : undefined;
 }
 
 /** The response must prove both its route and immutable history generation. */
@@ -229,5 +233,7 @@ export function asyncQuestionDiscoveryRows(value: unknown, project: WorkspacePro
   const payload = value as Record<string, unknown>;
   if (payload.sessionKey !== project.sessionKey || payload.sessionId !== project.sessionId
     || !Array.isArray(payload.messages) || payload.messages.length > 80) return null;
-  return authoritativeHistoryChronology(messagesFromPayload(payload, project.path));
+  // The caller keeps no tool text, so none is prepared. A row without a stored identity is known by its text, so its page keeps it.
+  const detail = payload.messages.every(row => !isRecord(row) || storedIdentity(row)) ? 'evidence' : 'full';
+  return authoritativeHistoryChronology(messagesFromPayload(payload, project.path, [], detail));
 }

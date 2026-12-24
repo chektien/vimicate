@@ -9,6 +9,7 @@ import { AsyncQuestionOwner } from '../questions/asyncQuestionOwner';
 import { AsyncQuestionProvider, useAsyncQuestionActions } from '../questions/AsyncQuestionContext';
 vi.mock('expo-crypto', () => { let sequence = 0; return { randomUUID: () => `async-answer-${++sequence}` }; });
 vi.mock('../storage/workspaceStore', () => ({ loadValue: vi.fn(async () => null), saveValue: vi.fn(async () => {}) }));
+import { flushPacedWriters } from '../storage/pacedWrites';
 import { loadValue, saveValue } from '../storage/workspaceStore';
 import { useAsyncGatewayQuestions } from './useAsyncGatewayQuestions';
 const message: WorkspaceMessage = { id: 'question', role: 'assistant', source: 'history', sessionKey: 'original', runId: 'run', text: 'Which?', asyncQuestion: { itemId: 'item', questions: [{ title: 'Which?', options: ['One', 'Two'] }, { title: 'Notes?' }] } };
@@ -156,4 +157,50 @@ it.each([{ state: 'pending', selected: true }, { state: 'unconfirmed', selected:
     expect(value.view(cached)?.state).toBe('confirmed');expect([...value.pendingCounts]).toEqual([]);expect(sender).not.toHaveBeenCalled();
     expect(workspaceHistory.sessionMessages()).toEqual([]);
   } finally { await act(async () => root.unmount()); }
+});
+it('keeps one actions value across renders that change nothing it holds, and replaces it when a fact changes', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); const test = harness(vi.fn()); await test.render(); await test.render();
+  const settled = test.value(); await test.render(); await test.render(); expect(test.value()).toBe(settled);
+  await act(async () => test.value().ui.choose(test.value().view(message)!.record, 0, 1)); expect(test.value()).not.toBe(settled);
+  const chosen = test.value(); test.history([message, { id: 'saved', role: 'user', text: '> Which?\n\nTwo\n\n> Notes?\n\nnote', source: 'history', sessionKey: 'original' }]);
+  await test.render(); expect(test.value()).not.toBe(chosen); expect(test.value().view(message)?.state).toBe('confirmed');
+  await act(async () => test.root.unmount());
+});
+it('saves the whole question store once for a burst of typing, and at once for a submitted answer or when the app leaves', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.useFakeTimers();
+  try {
+    const sender = vi.fn((_text, _attachments, _session, _previews, delivery) => { delivery.onState('sending'); return new Promise<boolean>(() => {}); });
+    const test = harness(sender, 'ws://typing'); await test.render(); await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    const record = test.value().view(message)!.record; const saves = () => vi.mocked(saveValue).mock.calls.filter(([key]) => key.includes('ws://typing')).map(([, payload]) => payload); vi.mocked(saveValue).mockClear();
+    for (let length = 1; length <= 30; length += 1) { await act(async () => { test.value().ui.text(record, 1, 'x'.repeat(length)); await vi.advanceTimersByTimeAsync(50); }); }
+    expect(saves().length).toBeLessThanOrEqual(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(saves().at(-1)).toContain('x'.repeat(30)); const typed = saves().length;
+    // Nothing changed, so nothing is written again.
+    await test.render(); await act(async () => { await vi.advanceTimersByTimeAsync(10_000); }); expect(saves()).toHaveLength(typed);
+    await act(async () => { test.value().ui.text(record, 1, 'leaving'); }); flushPacedWriters(); expect(saves().at(-1)).toContain('leaving');
+    await act(async () => { test.value().ui.resolve(record); });
+    expect(sender).toHaveBeenCalledOnce(); expect(saves().at(-1)).toContain('"state":"sending"');
+    await act(async () => test.root.unmount());
+  } finally { vi.useRealTimers(); }
+});
+it('leaves on disk what the screen says after a refused retry, a skip, a discard and an answer given offline', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.useFakeTimers();
+  try {
+    const disk = new Map<string, string>(); vi.mocked(saveValue).mockImplementation(async (key: string, value: string) => { disk.set(key, value); });
+    const onDisk = (scope: string) => { const owner = new AsyncQuestionOwner(); owner.restore(disk.get(`async-questions:v1:${scope}`) ?? null); owner.observe([message]); return owner.view(message)?.state; };
+    const sender = vi.fn(async () => false); const test = harness(sender, 'ws://refused'); await test.render(); await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    const record = test.value().view(message)!.record; await act(async () => { test.value().ui.text(record, 1, 'note'); });
+    await act(async () => { test.value().ui.resolve(record); }); expect(test.value().view(message)?.state).toBe('failed');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); }); expect(onDisk('ws://refused')).toBe('failed');
+    // Refused again without any delivery report, as for a busy or archived thread.
+    await act(async () => { test.value().action(record.id, 'retry'); }); expect(sender).toHaveBeenCalledTimes(2);
+    expect(test.value().view(message)?.state).toBe('failed'); expect(onDisk('ws://refused')).toBe('failed');
+    await act(async () => { test.value().action(record.id, 'discard'); }); expect(onDisk('ws://refused')).toBe('pending');
+    await act(async () => { test.value().action(record.id, 'skip'); }); expect(onDisk('ws://refused')).toBe('skipped');
+    await act(async () => { test.value().action(record.id, 'reopen'); }); test.status('disconnected'); await test.render();
+    await act(async () => { test.value().ui.resolve(test.value().view(message)!.record); }); expect(sender).toHaveBeenCalledTimes(2); expect(onDisk('ws://refused')).toBe('queued');
+    await act(async () => { test.value().clear(); }); await act(async () => { await vi.advanceTimersByTimeAsync(5_000); }); expect(disk.get('async-questions:v1:ws://refused')).toBe('[]');
+    await act(async () => test.root.unmount());
+  } finally { vi.mocked(saveValue).mockReset().mockImplementation(async () => {}); vi.useRealTimers(); }
 });

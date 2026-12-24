@@ -24,6 +24,9 @@ export async function presentationBoundedLatestHistory(
   let payload = firstPayload;
   const fits = (messages: WorkspaceMessage[]) => withHistoryRunCompletions(messages)
     .reduce((cost, message) => cost + transcriptPresentationRowCost(message), 0) <= MAX_VISIBLE_HISTORY_ROWS;
+  // Sizing merges the rows it then returns, unless earlier context joined them.
+  let last: { rows: WorkspaceMessage[]; merged: WorkspaceMessage[] } | undefined;
+  const merge = (rows: WorkspaceMessage[]) => (last?.rows === rows ? last : last = { rows, merged: mergeSharedNarration(rows, narration) }).merged;
   // The caller's first request is usually 80. At most seven candidate sizes; one
   // raw record is indivisible. Lookback remains non-consuming for older traversal.
   for (let limit = firstLimit; ; limit = Math.max(1, Math.floor(limit / 2))) {
@@ -34,14 +37,14 @@ export async function presentationBoundedLatestHistory(
     }
     if (!owns()) return null;
     const completed = await completedLatestHistoryPage(client, sessionKey, payload, workspacePath, owns,
-      messages => paged && (limit === 1 || fits(mergeSharedNarration(messages, narration))), retainedRows, origin);
+      messages => paged && (limit === 1 || fits(merge(messages))), retainedRows, origin);
     if (!completed) return null;
     const { firstPage, foundPrompt, ...page } = completed;
-    const messages = mergeSharedNarration(page.messages, narration);
+    const messages = merge(page.messages);
     if (limit === 1 || fits(messages)) return { ...page, messages };
     // Context that never reached the prompt needs no room. Keep the newest page
     // rather than shrink toward one record and lose the answer it holds.
-    const alone = mergeSharedNarration(firstPage.messages, narration);
+    const alone = merge(firstPage.messages);
     if (!foundPrompt && fits(alone)) return { ...page, messages: alone, cursor: firstPage.cursor };
   }
 }

@@ -11,6 +11,8 @@ import { reconcileCompletePendingInputSnapshot, type PendingInputSnapshotReconci
 import { provenClaudeNativeLive, reconcileClaudeNativeLive } from './claudeNativeLiveConvergence';
 import { assistantTextIsGatewayIncomplete } from './messageCompleteness';
 import { retainedHistoryRecords } from './retainedHistoryRecords';
+import { savedToolResultIndex } from './savedToolResults';
+import { aboveLaterSavedTools, olderRowsAmongLive } from './olderHistoryPlacement';
 import { reconcileRunFailureNotices } from './runFailureConvergence';
 import { withoutCoveredSilencedFinals } from './silencedFinalConvergence';
 import { withoutAmbiguousAcceptedAliases } from './acceptedRequestFinal';
@@ -125,7 +127,8 @@ export function mergeOlderHistory(older: WorkspaceMessage[], current: WorkspaceM
   const retainedSet = new Set(retained);
   const kept = (rows: WorkspaceMessage[]) => rows.filter(row => row.source !== 'history' || retainedSet.has(row));
   const merged = withoutAmbiguousAcceptedAliases(authoritativeHistoryChronology(
-    deduplicated([...kept(current.slice(0, at)), ...fresh, ...kept(current.slice(at))].filter((message) => !isSyntheticHistoryCompletion(message))),
+    deduplicated((at ? [...kept(current.slice(0, at)), ...fresh, ...kept(current.slice(at))]
+      : olderRowsAmongLive(fresh, kept(current), sessionKey)).filter((message) => !isSyntheticHistoryCompletion(message))),
     (message) => message.source === 'history',
   ));
   // Older paging may restore an orphan's exact saved proof. Do not run the
@@ -139,34 +142,6 @@ function deduplicated(messages: WorkspaceMessage[]) {
   // overlapping pages before coalescing, not only during later chronology.
   return reconcileRunFailureNotices(coalesceTranscriptIdentities(reconcileMessageToolProgress(messages)));
 }
-
-/**
- * The saved results that settle a live tool row. Codex history names the call
- * in its record key. Other history names it on the result part, and a call id
- * alone is not ownership there: the saved row must name the same run, or be a
- * Claude CLI native record, whose call ids are unique to one call. Rows of
- * different known generations never settle each other.
- */
-function savedToolResultIndex(history: WorkspaceMessage[]) {
-  const keyed = new Set<string>();
-  const named = new Map<string, WorkspaceMessage[]>();
-  for (const row of history) {
-    if (row.role !== 'tool') continue;
-    const key = row.idempotencyKey?.match(/:tool:(.+):result$/i)?.[1];
-    if (key) keyed.add(key);
-    if (row.tool?.resultOf) named.set(row.tool.resultOf, [...(named.get(row.tool.resultOf) ?? []), row]);
-  }
-  return { settles(live: WorkspaceMessage) {
-    if (live.role !== 'tool' || live.source !== 'live' || !live.runId) return false;
-    const prefix = `live-tool-${live.runId}-`;
-    const call = live.id.startsWith(prefix) ? live.id.slice(prefix.length) : '';
-    if (!call) return false;
-    return keyed.has(call) || (named.get(call) ?? []).some(saved =>
-      (saved.runId ? saved.runId === live.runId : saved.cliProvenance?.kind === 'claude-native')
-      && !(saved.transcriptSessionId && live.transcriptSessionId && saved.transcriptSessionId !== live.transcriptSessionId));
-  } };
-}
-
 
 function reconcileLatestLocalRows(latest: WorkspaceMessage[], durable: WorkspaceMessage[], local: WorkspaceMessage[]) {
   const consumedDurable = new Set<WorkspaceMessage>();
@@ -345,7 +320,7 @@ function insertLiveDetailAtRunFinals(canonical: WorkspaceMessage[], detail: Work
     }
     // Ordinary detail sits directly above the run's final. Completions stack
     // below it in arrival order.
-    if (!terminalCompletion) { result.splice(runFinalIndex, 0, message); continue; }
+    if (!terminalCompletion) { result.splice(aboveLaterSavedTools(result, runFinalIndex, message), 0, message); continue; }
     const count = afterCounts.get(message.runId!) ?? 0;
     result.splice(runFinalIndex + 1 + count, 0, message);
     afterCounts.set(message.runId!, count + 1);

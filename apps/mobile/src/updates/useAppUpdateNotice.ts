@@ -5,10 +5,16 @@ import { updateReleaseNotesFromManifest } from './updateReleaseNotes';
 import { appUpdateUnavailableStatus } from './appUpdateCheckStatus';
 import { downloadedUpdateReceipt, latestDownloadedUpdate } from './downloadedUpdateReceipt';
 import { useRunningUpdateAnnouncement } from './useRunningUpdateAnnouncement';
+import { workspaceWritesSettled } from '../storage/workspaceStore';
+import { clearScreenForRestart, forgetRefusedRestart, refusedRestart, restoreScreenAfterRestart } from './restartScreenState';
+
+const SAVE_WAIT_MS = 2_000;
 
 export function useAppUpdateNotice(restartHold: 'submission' | 'attachments' | null, persistDraft: () => Promise<void>) {
   const updates = Updates.useUpdates();
-  const [downloadReceipt, setDownloadReceipt] = useState<Updates.UpdateInfo>();
+  const [refused] = useState(refusedRestart);
+  useEffect(() => forgetRefusedRestart(refused), [refused]);
+  const [downloadReceipt, setDownloadReceipt] = useState<Updates.UpdateInfo | undefined>(refused?.downloaded);
   const downloadedUpdate = latestDownloadedUpdate(updates.isUpdatePending ? updates.downloadedUpdate : undefined, downloadReceipt);
   const pending = updates.isUpdatePending || Boolean(downloadReceipt);
   const checking = useRef<Promise<string> | null>(null);
@@ -30,7 +36,7 @@ export function useAppUpdateNotice(restartHold: 'submission' | 'attachments' | n
   const applied = !pending && appliedReleaseNotes !== null
     && (announcement.newlyRunning || requestedKey === updateKey);
   const releaseNotes = pending ? downloadedReleaseNotes : appliedReleaseNotes;
-  const [restartFailed, setRestartFailed] = useState(false);
+  const [restartFailed, setRestartFailed] = useState(refused !== null);
   const presentation = useMemo(() => appUpdateNoticePresentation({
     pending,
     applied,
@@ -73,12 +79,16 @@ export function useAppUpdateNotice(restartHold: 'submission' | 'attachments' | n
     setRestartFailed(false);
     try {
       await persistDraft();
+      await clearScreenForRestart();
+      // Clearing the screen saved whatever was waiting. A stuck save must not stop the update.
+      await Promise.race([workspaceWritesSettled(), new Promise(resolve => setTimeout(resolve, SAVE_WAIT_MS))]);
       await Updates.reloadAsync();
     } catch {
       restarting.current = false;
       setRestartFailed(true);
+      restoreScreenAfterRestart(downloadReceipt);
     }
-  }, [persistDraft, restartHold, updates.isRestarting, pending]);
+  }, [persistDraft, restartHold, updates.isRestarting, pending, downloadReceipt]);
 
   const check = useCallback(() => {
     if (checking.current) return checking.current;

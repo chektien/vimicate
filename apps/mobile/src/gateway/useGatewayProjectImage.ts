@@ -5,7 +5,9 @@ import { createGatewayProjectImageResolver } from './gatewayProjectImage';
 
 /** Publish authority changes to mounted images without reacting to activity clocks. */
 export function useGatewayProjectImage(client: OpenClawClient, projects: RefObject<WorkspaceProject[]>) {
-  const registryKey = JSON.stringify(projects.current.map(p => [p.id, p.sessionKey, p.kind, p.path, p.rootSessionKey, p.sessionId]).sort());
+  // The shell renders on every keystroke, and a published project list is never edited in place.
+  const published = projects.current;
+  const registryKey = useMemo(() => JSON.stringify(published.map(p => [p.id, p.sessionKey, p.kind, p.path, p.rootSessionKey, p.sessionId]).sort()), [published]);
   const connection = client.imageConnectionKey;
   return useMemo(() => createGatewayProjectImageResolver(
     (id, path) => client.readProjectFile(id, path), () => projects.current, () => client.imageConnectionKey,

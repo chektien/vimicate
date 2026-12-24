@@ -18,6 +18,7 @@ import type { PromptHistoryBrowserState } from './promptHistoryBrowser';
 import { promptModeHint } from './promptCommand';
 import { usePromptPrimaryAction, type PromptVoiceControl } from './usePromptPrimaryAction';
 import { VoiceLevelBar } from '../voice/VoiceLevelBar';
+import { useCommittedHandlers } from '../ui/useCommittedHandlers';
 
 // Room for the regular-width mode hint. Compact toolbars show no hint.
 const MIN_TOOLBAR_FREE_SPACE = 56;
@@ -49,7 +50,18 @@ export const PromptPane = memo(function PromptPane({ navigationRequest, sessionK
   const attachmentSlotWidth = compact ? COMPACT_ATTACHMENT_SLOT_WIDTH : ATTACHMENT_SLOT_WIDTH;
   const visibleAttachmentSlots = Math.max(1, Math.min(attachments.length, Math.floor((attachmentSpaceWidth - (compact ? 0 : MIN_TOOLBAR_FREE_SPACE)) / attachmentSlotWidth)));
   const primary = usePromptPrimaryAction({ sessionKey, hasDraft: Boolean(state.text.trim() || attachments.length), sending, blocked: importing || historyBrowser.open, voice });
-  const sendButton = (key: string) => <PromptToolbarButton key={key} label={sending ? 'Send prompt to active run' : 'Send prompt'} symbol="arrow.up.circle.fill" fallback="↑" compact={compact} disabled={importing || historyBrowser.open || (!state.text.trim() && !attachments.length) || (primary.action === 'send' && primary.locked)} prominent wide onPress={() => primary.press('send', onSubmit)} />;
+  // The pane renders on every keystroke. Stable presses let the memoised toolbar buttons stay as they are.
+  const press = useCommittedHandlers({
+    image: () => onPickAttachment('image'), file: () => onPickAttachment('file'), camera: () => onPickAttachment('camera'),
+    history: () => { setNavigationExpanded(false); onRequestPromptFocus(); onToggleHistory(); },
+    command: () => { setNavigationExpanded(false); onCloseHistory(); onOpenCommand(); },
+    thread: () => { setNavigationExpanded(false); onCloseHistory(); onOpenNewThread(); },
+    escape: () => { setNavigationExpanded(false); if (historyBrowser.open) onCloseHistory(); else { onRequestPromptFocus(); routeToolbarKey('escape'); } },
+    navigation: () => { onCloseHistory(); setNavigationExpanded((current) => !current); },
+    send: () => primary.press('send', onSubmit), stop: () => onAbort(),
+    voiceStart: () => { if (voice) primary.press('voice-start', voice.start); }, voiceEnd: () => { if (voice) primary.press('voice-end', voice.end); },
+  });
+  const sendButton = (key: string) => <PromptToolbarButton key={key} label={sending ? 'Send prompt to active run' : 'Send prompt'} symbol="arrow.up.circle.fill" fallback="↑" compact={compact} disabled={importing || historyBrowser.open || (!state.text.trim() && !attachments.length) || (primary.action === 'send' && primary.locked)} prominent wide onPress={press.send} />;
   const routeToolbarKey = (key: PromptToolbarNavigationKey | 'escape') => onHardwareKey(promptToolbarKeyEvent(key));
   const navigationTarget = (key: PromptToolbarNavigationKey) => promptToolbarNavigationTarget(key, { commandLineActive, commandHistoryActive });
   const navigateFromToolbar = (key: PromptToolbarNavigationKey) => {
@@ -64,9 +76,9 @@ export const PromptPane = memo(function PromptPane({ navigationRequest, sessionK
     <PromptDropSurface sessionKey={sessionKey} enabled={!importing && !attachmentLimitReached && (dropEnabled ?? !inputBlocked) && !commandLineActive && !historyBrowser.open} onDrop={onDrop} style={[styles.root, { height }, focusedPane === 'prompt' && !inputBlocked && (state.mode === 'insert' ? styles.insertFocus : styles.normalFocus)]}>
       <View style={[styles.toolbar, compact && styles.toolbarCompact]}>
         <View style={[styles.pickers, compact && styles.pickersCompact]}>
-          <PromptToolbarButton label="Attach images" symbol="photo.badge.plus" fallback="▣＋" compact={compact} disabled={importing || attachmentLimitReached} onPress={() => onPickAttachment('image')} />
-          <PromptToolbarButton label="Attach files" symbol="paperclip" fallback="⌁" compact={compact} disabled={importing || attachmentLimitReached} onPress={() => onPickAttachment('file')} />
-          <PromptToolbarButton label="Take photo" symbol="camera" fallback="◉" compact={compact} disabled={importing || attachmentLimitReached} onPress={() => onPickAttachment('camera')} />
+          <PromptToolbarButton label="Attach images" symbol="photo.badge.plus" fallback="▣＋" compact={compact} disabled={importing || attachmentLimitReached} onPress={press.image} />
+          <PromptToolbarButton label="Attach files" symbol="paperclip" fallback="⌁" compact={compact} disabled={importing || attachmentLimitReached} onPress={press.file} />
+          <PromptToolbarButton label="Take photo" symbol="camera" fallback="◉" compact={compact} disabled={importing || attachmentLimitReached} onPress={press.camera} />
         </View>
         {/* Keeps one whole thumbnail visible on a narrow column while Stop is showing. */}
         <View style={[styles.attachmentSpace, attachments.length > 0 && { minWidth: attachmentSlotWidth }]} onLayout={({ nativeEvent }) => setAttachmentSpaceWidth(nativeEvent.layout.width)}>
@@ -75,15 +87,15 @@ export const PromptPane = memo(function PromptPane({ navigationRequest, sessionK
         </View>
         {/* On a narrow column these keys clip first, so Stop and the Send or voice slot never leave the screen. */}
         <View style={[styles.keyGroup, compact && styles.keyGroupCompact]}>
-          <PromptToolbarButton label={historyBrowser.open ? 'Close prompt history' : 'Open prompt history'} symbol="clock.arrow.circlepath" fallback="↶" compact={compact} selected={historyBrowser.open} onPress={() => { setNavigationExpanded(false); onRequestPromptFocus(); onToggleHistory(); }} />
-          <PromptToolbarButton label="Open colon command" text=":" compact={compact} onPress={() => { setNavigationExpanded(false); onCloseHistory(); onOpenCommand(); }} />
-          <PromptToolbarButton label="Start new thread" symbol="plus.bubble" fallback="＋" compact={compact} onPress={() => { setNavigationExpanded(false); onCloseHistory(); onOpenNewThread(); }} />
-          <PromptToolbarButton label="Escape" symbol="escape" fallback="esc" compact={compact} onPress={() => { setNavigationExpanded(false); if (historyBrowser.open) onCloseHistory(); else { onRequestPromptFocus(); routeToolbarKey('escape'); } }} />
-          <PromptToolbarButton label={navigationExpanded ? 'Hide navigation keys' : 'Show navigation keys'} symbol="ellipsis" fallback="•••" compact={compact} selected={navigationExpanded} onPress={() => { onCloseHistory(); setNavigationExpanded((current) => !current); }} />
+          <PromptToolbarButton label={historyBrowser.open ? 'Close prompt history' : 'Open prompt history'} symbol="clock.arrow.circlepath" fallback="↶" compact={compact} selected={historyBrowser.open} onPress={press.history} />
+          <PromptToolbarButton label="Open colon command" text=":" compact={compact} onPress={press.command} />
+          <PromptToolbarButton label="Start new thread" symbol="plus.bubble" fallback="＋" compact={compact} onPress={press.thread} />
+          <PromptToolbarButton label="Escape" symbol="escape" fallback="esc" compact={compact} onPress={press.escape} />
+          <PromptToolbarButton label={navigationExpanded ? 'Hide navigation keys' : 'Show navigation keys'} symbol="ellipsis" fallback="•••" compact={compact} selected={navigationExpanded} onPress={press.navigation} />
         </View>
-        {sending ? <PromptToolbarButton label="Stop run" symbol="stop.fill" fallback="■" compact={compact} tone="danger" wide onPress={onAbort} /> : null}
-        {voice && primary.action === 'voice-end' ? <PromptToolbarButton key={primary.meaning} label={voice.liveHere ? 'End Live Voice in this thread' : `End Live Voice in ${voice.callLabel ?? 'another thread'}`} symbol="phone.down.fill" fallback="✕" compact={compact} tone="danger" prominent wide disabled={primary.locked} onPress={() => primary.press('voice-end', voice.end)}>{voice.level ? <VoiceLevelBar level={voice.level} /> : null}</PromptToolbarButton>
-          : voice && primary.action === 'voice-start' ? <PromptToolbarButton key={primary.meaning} label="Start Live Voice" symbol="waveform" fallback="≋" compact={compact} prominent wide disabled={primary.locked} onPress={() => primary.press('voice-start', voice.start)} />
+        {sending ? <PromptToolbarButton label="Stop run" symbol="stop.fill" fallback="■" compact={compact} tone="danger" wide onPress={press.stop} /> : null}
+        {voice && primary.action === 'voice-end' ? <PromptToolbarButton key={primary.meaning} label={voice.liveHere ? 'End Live Voice in this thread' : `End Live Voice in ${voice.callLabel ?? 'another thread'}`} symbol="phone.down.fill" fallback="✕" compact={compact} tone="danger" prominent wide disabled={primary.locked} onPress={press.voiceEnd}>{voice.level ? <VoiceLevelBar level={voice.level} /> : null}</PromptToolbarButton>
+          : voice && primary.action === 'voice-start' ? <PromptToolbarButton key={primary.meaning} label="Start Live Voice" symbol="waveform" fallback="≋" compact={compact} prominent wide disabled={primary.locked} onPress={press.voiceStart} />
           : sendButton(primary.meaning)}
       </View>
       <PromptHistoryBrowserPanel state={historyBrowser} height={height} compact={compact} onCancel={onCloseHistory} onAccept={onAcceptHistory} />
@@ -127,10 +139,10 @@ const NAVIGATION_SYMBOLS: Record<PromptToolbarNavigationKey, SFSymbol> = { left:
 const NAVIGATION_FALLBACKS: Record<PromptToolbarNavigationKey, string> = { left: '←', down: '↓', up: '↑', right: '→' };
 const NAVIGATION_LABELS: Partial<Record<PromptToolbarNavigationTarget, string>> = { 'command-history-older': 'Recall older command', 'command-history-newer': 'Recall newer command' };
 
-function PromptToolbarButton({ label, symbol, fallback = '', text, compact, disabled = false, prominent = false, selected = false, wide = false, tone = 'keycap', onPress, children }: { label: string; symbol?: SFSymbol; fallback?: string; text?: string; compact: boolean; disabled?: boolean; prominent?: boolean; selected?: boolean; wide?: boolean; tone?: 'keycap' | 'danger'; onPress: () => void; children?: ReactNode }) {
+const PromptToolbarButton = memo(function PromptToolbarButton({ label, symbol, fallback = '', text, compact, disabled = false, prominent = false, selected = false, wide = false, tone = 'keycap', onPress, children }: { label: string; symbol?: SFSymbol; fallback?: string; text?: string; compact: boolean; disabled?: boolean; prominent?: boolean; selected?: boolean; wide?: boolean; tone?: 'keycap' | 'danger'; onPress: () => void; children?: ReactNode }) {
   const tint = prominent ? colors.canvas : tone === 'danger' ? colors.red : colors.inkMuted;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, expanded: label.includes('navigation keys') ? selected : undefined, selected }} disabled={disabled} hitSlop={4} onPress={onPress} style={[styles.toolButton, compact && styles.toolButtonCompact, wide && styles.toolButtonWide, wide && compact && styles.toolButtonWideCompact, prominent && styles.toolButtonProminent, selected && styles.toolButtonSelected, tone === 'danger' && styles.toolButtonDanger, tone === 'danger' && prominent && styles.toolButtonDangerProminent, disabled && styles.disabledTool]}>{symbol ? <SymbolView name={symbol} size={prominent ? 17 : 15} weight="bold" tintColor={tint} fallback={<Text style={[styles.symbolFallback, { color: tint }]}>{fallback}</Text>} style={styles.symbol} /> : <Text style={[styles.keyText, { color: tint }]}>{text}</Text>}{children}</Pressable>;
-}
+});
 
 const styles = StyleSheet.create({
   root: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }, insertFocus: { borderWidth: 2, borderColor: colors.activeAccent }, normalFocus: { borderWidth: 2, borderColor: colors.activeAccent },

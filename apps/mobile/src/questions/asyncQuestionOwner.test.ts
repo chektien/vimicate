@@ -92,3 +92,46 @@ it('keeps actionability through collapse, but separates admitted delivery, skip,
     { id: 'end2', sessionKey: 'b', role: 'assistant', text: 'Done', runId: 'later', asyncQuestionRunOutcome: 'successful' }]);
   expect(counts()).toEqual([]); owner.clear(); expect(counts()).toEqual([]);
 });
+
+const asked = (index: number, session = 'store') => ({ id: `ask-${session}-${index}`, role: 'assistant' as const, text: 'Pick?', source: 'history' as const, sessionKey: session, transcriptSessionId: `generation-${session}`,
+  asyncQuestion: { itemId: `item-${session}-${index}`, questions: [{ title: `Pick ${index}?`, options: ['Yes', 'No'] }] } }) as unknown as WorkspaceMessage;
+const replied = (index: number, session = 'store') => ({ id: `reply-${session}-${index}`, role: 'user', text: `> Pick ${index}?\n\nYes`, source: 'history', sessionKey: session, transcriptSessionId: `generation-${session}`,
+  asyncQuestionReplyToId: `ask-${session}-${index}` }) as unknown as WorkspaceMessage;
+
+it('makes room for a new question by dropping an answered one, which no thread has to be read again for', () => {
+  const owner = new AsyncQuestionOwner();
+  // The oldest question is still open and the next was skipped. Both would be lost if the oldest simply went.
+  for (let index = 0; index < 128; index += 1) owner.observe(index < 2 ? [asked(index)] : [asked(index), replied(index)]);
+  const skipped = owner.view(asked(1))!.record; owner.skip(skipped.id);
+  const generation = owner.factGeneration;
+  owner.observe([asked(0, 'new')]);
+  expect(owner.view(asked(0, 'new'))?.state).toBe('pending');
+  expect(owner.view(asked(0))?.state).toBe('pending');
+  expect(owner.view(asked(1))?.state).toBe('skipped');
+  expect(owner.view(asked(2))).toBeUndefined();
+  expect(owner.factGeneration).toBe(generation);
+});
+
+it('still moves the generation when an open or skipped question has to go', () => {
+  const owner = new AsyncQuestionOwner();
+  for (let index = 0; index < 128; index += 1) owner.observe([asked(index)]);
+  const generation = owner.factGeneration;
+  owner.observe([asked(0, 'new')]);
+  expect(owner.factGeneration).toBe(generation + 1);
+});
+
+it('keeps an answered question while its thread still has an open one with the same title', () => {
+  const titled = (id: string) => ({ id, role: 'assistant', text: 'Review?', source: 'history', sessionKey: 'thread', transcriptSessionId: 'generation-thread',
+    asyncQuestion: { itemId: id, questions: [{ title: 'Review?', options: ['Yes', 'No'] }] } }) as unknown as WorkspaceMessage;
+  const reply = { id: 'reply', role: 'user', text: '> Review?\n\nYes', source: 'history', sessionKey: 'thread', transcriptSessionId: 'generation-thread' } as unknown as WorkspaceMessage;
+  for (const page of [[titled('first'), reply, titled('second')], [reply, titled('second')]]) {
+    const owner = new AsyncQuestionOwner();
+    owner.observe([titled('first'), reply]); owner.observe([titled('first'), reply, titled('second')]);
+    for (let index = 0; index < 125; index += 1) owner.observe([asked(index)]);
+    owner.observe([asked(125, 'other'), replied(125, 'other')]);
+    owner.observe([asked(0, 'new')]); owner.observe(page);
+    expect(owner.view(titled('first'))?.state).toBe('confirmed');
+    expect(owner.view(titled('second'))?.state).toBe('pending');
+    expect(owner.view(asked(125, 'other'))).toBeUndefined();
+  }
+});

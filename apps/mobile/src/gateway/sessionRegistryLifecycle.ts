@@ -142,6 +142,25 @@ export async function refreshSelectedSessionRunTruth(
   return signal ? applySessionRegistryLifecycleSignal(registry, signal, request) : false;
 }
 
+/**
+ * An expired wait proves nothing about its run, and the census never lists an
+ * archived or deleted thread, so a run kept for one was asked about forever.
+ * The Gateway's own answer for that one thread ends it. No such thread forgets
+ * the run. A thread without an active run settles it as a census row would, but
+ * only when it was `seenIdle` before: a run that ended since the wait expired
+ * is reported by the next wait, which also reads its answer.
+ */
+export async function settleRunWithoutCensus(reader: Pick<SessionRegistryCensusReader, 'readSessionRunTruth'>, registry: SessionRunRegistry, sessionKey: string, isCurrent: () => boolean, seenIdle: boolean) {
+  const request = { runId: registry.runFor(sessionKey), liveFrameRevision: registry.liveFrameRevisionFor(sessionKey) };
+  if (!reader.readSessionRunTruth || !request.runId) return { settled: false, idle: false };
+  const { session } = await reader.readSessionRunTruth(sessionKey);
+  if (!isCurrent()) return { settled: false, idle: false };
+  if (session === null) return { idle: false, settled: registry.liveFrameRevisionFor(sessionKey) === request.liveFrameRevision && registry.forgetRun(sessionKey, request.runId) };
+  const signal = sessionRegistryLifecycleSignals({ sessions: [session] }).find(candidate => candidate.sessionKey === sessionKey);
+  const idle = signal?.authoritativeNoActiveRun === true;
+  return { idle, settled: idle && seenIdle && applySessionRegistryLifecycleSignal(registry, signal!, request) };
+}
+
 function record(value: unknown): Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 function text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
 

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const expo = vi.hoisted(() => ({ state: {} as Record<string, unknown>, check: vi.fn(), fetch: vi.fn(), reload: vi.fn() }));
 vi.mock('expo-updates', () => ({ useUpdates: () => expo.state, UpdateInfoType: { NEW: 'new', ROLLBACK: 'rollback' }, isEnabled: true,
   checkForUpdateAsync: expo.check, fetchUpdateAsync: expo.fetch, reloadAsync: expo.reload }));
-vi.mock('../storage/workspaceStore', () => ({ loadValue: async () => null, saveValue: async () => {} }));
+vi.mock('../storage/workspaceStore', () => ({ workspaceWritesSettled: async () => {}, loadValue: async () => null, saveValue: async () => {} }));
 import { useAppUpdateNotice } from './useAppUpdateNotice';
 
 let root: Root, container: HTMLDivElement, notice: ReturnType<typeof useAppUpdateNotice>;

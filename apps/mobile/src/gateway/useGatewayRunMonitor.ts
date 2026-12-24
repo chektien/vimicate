@@ -6,6 +6,7 @@ import { isRecoverableRunInterruption, runPhaseForWaitResult, runTerminalDetail,
 import { reconcileFailedRunWait } from './runWaitSettlement';
 import { runAnsweredBeforeFailure } from './answeredRunFailure';
 import { waitForAuthoritativeRun } from './runWaitPolling';
+import { settleRunWithoutCensus } from './sessionRegistryLifecycle';
 import type { OpenClawClient } from './OpenClawClient';
 import type { PendingFinalAnswerRegistry } from './pendingFinalAnswerRegistry';
 import { sessionOwnsDetailPublication } from './sessionPublicationOwnership';
@@ -36,6 +37,9 @@ type GatewayRunMonitorDependencies = {
   scenePublicationAuthority: { current: HistoryPublicationAuthority };
 };
 
+/** Expired waits, 30 s each, between checks that a run's thread still runs it. */
+const RUN_CHECK_EVERY = 10;
+
 export function sessionRunIdentity(sessionKey: string, runId: string) {
   return `${sessionKey}\u0000${runId}`;
 }
@@ -64,6 +68,7 @@ export function useGatewayRunMonitor(dependencies: GatewayRunMonitorDependencies
   const { client, selectedRef, runRegistry, recoveryTasks, pendingFinalAnswers, silentTerminalRuns, hasPublishedFinalForRun, loadHistory, updateSessionMessages, persistPendingFinalAnswers, persistRuns, publishSelectedRun, settleVisibleCompletion, startFinalAnswerRecovery, setDetail, scenePublicationAuthority } = dependencies;
 
   const waitForRunCompletion = useCallback(async (acceptedRunId: string, sessionKey: string, activityRevision: number, ownsContinuation: () => boolean) => {
+    let expired = 0; let seenIdle = false;
     const terminal = await waitForAuthoritativeRun({
       wait: () => client.waitForRun(acceptedRunId),
       isConnected: () => scenePublicationAuthority.current.owns(activityRevision) && client.status === 'connected',
@@ -74,6 +79,13 @@ export function useGatewayRunMonitor(dependencies: GatewayRunMonitorDependencies
         // connection uncertainty and the last meaningful activity phase.
         if (runRegistry.current.presentationPhaseFor(sessionKey) === 'needs-user') return;
         if (selectedRef.current === sessionKey) setDetail(observation?.timeoutPhase ? `running: ${observation.timeoutPhase}` : 'running: confirming completion');
+      },
+      confirm: async () => {
+        // Once soon, then rarely while the run goes on. A thread seen idle is checked again after the very next wait.
+        if (!seenIdle && expired++ % RUN_CHECK_EVERY !== 0) return;
+        const check = await settleRunWithoutCensus(client, runRegistry.current, sessionKey, ownsContinuation, seenIdle).catch(() => null);
+        seenIdle = check?.idle ?? false;
+        if (check?.settled) { persistRuns(); publishSelectedRun(sessionKey); }
       },
     });
     if (!ownsContinuation()) return;

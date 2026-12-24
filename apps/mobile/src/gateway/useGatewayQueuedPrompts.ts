@@ -211,8 +211,11 @@ export function useGatewayQueuedPrompts(options: QueuedPromptOptions) {
     if (confirmed) return { accepted: true, detail: 'Stop accepted. Queued messages will run next in order.' };
     return { accepted: false, detail: 'The queued message or current task could not be confirmed for interruption. Check this conversation before trying again.' };
   }, [act, capture, loadedOwner, observe, owner, persist, publish]);
+  const registry = options.runRegistry.current; const sceneActive = scene.isActive; const factRevision = owner.revision; const remoteView = remote.view;
+  // The run registry has no revision, so this is what `view` reads from it.
+  const queuedRuns = owner.queued().map(record => [registry.runFor(record.sessionKey) === record.predecessorRunId, registry.stopWasConfirmed(record.sessionKey, record.predecessorRunId)].join()).join(';');
   const view = (message: WorkspaceMessage): QueuedPromptView | undefined => {
-    const record = owner.view(message); if (!record) return remote.view(message);
+    const record = owner.view(message); if (!record) return remoteView(message);
     const current = latest.current.options;
     const eligible = loadedOwner === owner && current.status === 'connected' && current.authority.current.isActive
       && record.sessionKey === current.selectedSessionKey && record.sessionId === current.selectedSessionId && record.state === 'queued' && !busyId;
@@ -221,6 +224,9 @@ export function useGatewayQueuedPrompts(options: QueuedPromptOptions) {
     return { ...record, ...(detail ? { detail } : {}),
       canCancel: eligible, canRunNow: eligible && !stopConfirmed && current.runRegistry.current.runFor(record.sessionKey) === record.predecessorRunId, busy: busyId === record.runId };
   };
-  void revision;
-  return { prepare, accepted, failed, interruptQueued, view, cancel: async (runId: string) => { await act(runId, 'cancel'); }, runNow: async (runId: string) => { await act(runId, 'runNow'); }, refresh, loaded: loadedOwner === owner, storageError };
+  // Every transcript row sits under this value's context, and the shell renders on each keystroke.
+  // The value is new only when something `view` shows, or an action, changed.
+  return useMemo(() => ({ prepare, accepted, failed, interruptQueued, view, cancel: async (runId: string) => { await act(runId, 'cancel'); }, runNow: async (runId: string) => { await act(runId, 'runNow'); }, refresh, loaded: loadedOwner === owner, storageError }),
+    [prepare, accepted, failed, interruptQueued, act, refresh, owner, loadedOwner, revision, factRevision, busyId, storageError, queuedRuns,
+      registry, scene, sceneRevision, sceneActive, status, selectedSessionKey, selectedSessionId, remote.owner, remote.version]);
 }

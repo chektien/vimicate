@@ -8,6 +8,6 @@ import { stoppedRunNotices } from './stoppedRunNotice';
 export function useStoppedRunNotices(messages: WorkspaceMessage[], registry: SessionRunRegistry): WorkspaceMessage[];
 export function useStoppedRunNotices(messages: WorkspaceMessage[] | undefined, registry: SessionRunRegistry): WorkspaceMessage[] | undefined;
 export function useStoppedRunNotices(messages: WorkspaceMessage[] | undefined, registry: SessionRunRegistry) {
-  const confirmations = messages?.map(row => row.sessionKey && row.runId && registry.stopWasConfirmed(row.sessionKey, row.runId) ? '1' : '0').join('') ?? '';
+  const confirmations = !registry.hasConfirmedStops() ? '' : messages?.map(row => row.sessionKey && row.runId && registry.stopWasConfirmed(row.sessionKey, row.runId) ? '1' : '0').join('') ?? '';
   return useMemo(() => messages && stoppedRunNotices(messages, registry), [messages, registry, confirmations]);
 }

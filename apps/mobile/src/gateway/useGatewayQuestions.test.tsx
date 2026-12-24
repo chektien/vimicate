@@ -240,3 +240,11 @@ it('pending-only list omission reports unknown resolution, not cancellation or a
   try { await test.render(); pending = []; await act(async () => test.value().hydrate()); expect(test.value().messages[0]?.text).toBe('Question no longer pending'); expect(test.value().messages[0]?.question?.status).toBe('pending'); }
   finally { await act(async () => test.root.unmount()); }
 });
+
+it('keeps one actions value across renders that change nothing it holds', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); const test = testOwner(vi.fn(async () => ({ questions: [record] })), [], []);
+  try {
+    await test.render(); await test.render(); const settled = test.value().ui; await test.render(); await test.render(); expect(test.value().ui).toBe(settled);
+    await act(async () => test.value().ui.choose(record, 0, 0)); expect(test.value().ui).not.toBe(settled);
+  } finally { await act(async () => test.root.unmount()); }
+});

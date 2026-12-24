@@ -6,6 +6,8 @@ type RunWaitPollingOptions = {
   isConnected: () => boolean;
   ownsRun: () => boolean;
   onWaiting: (result?: AgentWaitResult) => void;
+  /** Runs after each expired wait. It may end this run's ownership, and never throws. */
+  confirm?: () => Promise<void>;
 };
 
 /**
@@ -21,6 +23,8 @@ export async function waitForAuthoritativeRun(options: RunWaitPollingOptions) {
       const result = await options.wait();
       if (!isRunWaitTimeout(result) || !options.isConnected() || !options.ownsRun()) return result;
       options.onWaiting(result);
+      await options.confirm?.();
+      if (!options.isConnected() || !options.ownsRun()) return result;
     } catch (error) {
       if (!isRunWaitRequestTimeout(error) || !options.isConnected() || !options.ownsRun()) throw error;
       options.onWaiting();

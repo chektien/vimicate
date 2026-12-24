@@ -14,7 +14,7 @@ import { displayedCommandTextFromWire } from '../gateway/gatewayCommands';
 import { projectAssistantProtocolContent } from '../gateway/assistantProtocolProjection';
 import { compactEmptyConversationBoundaries } from '../gateway/conversationBoundaries';
 import { historyMessageRecoveryDescriptor } from '../gateway/messageCompleteness';
-import { toolActivitiesFromContent, toolActivityFromContent, toolActivityPairedWithCall, toolCallActivityIndex, toolResultEvidence, toolRowText, toolSkillEvidence } from '../tooling/toolActivity';
+import { type ToolActivityDetail, toolActivitiesFromContent, toolActivityFromContent, toolActivityPairedWithCall, toolCallActivityIndex, toolResultEvidence, toolRowText, toolSkillEvidence } from '../tooling/toolActivity';
 import { conversationalToolProtocol } from '../tooling/embeddedToolProtocol';
 import { historyDisplayOrder } from './historyDisplayOrder';
 import { claudeOversizedRecordContent } from './claudeOversizedRecord';
@@ -27,19 +27,21 @@ import { reconcileMessageToolProgress } from './messageToolProgress';
 import { historyRunFailure, recordedHistoryInputs } from './historyRunFailure';
 import { historyBackgroundNotice } from './historyBackgroundNotice';
 
-export function messagesFromPayload(payload: Record<string, unknown>, workspacePath = '', retainedQuestionContext: WorkspaceMessage[] = []): WorkspaceMessage[] {
+export function messagesFromPayload(payload: Record<string, unknown>, workspacePath = '', retainedQuestionContext: WorkspaceMessage[] = [], toolDetail: ToolActivityDetail = 'full'): WorkspaceMessage[] {
   const pendingRows = queuedInputRows(payload);
   const pendingAcceptance = new Map(pendingRows.map(row => [row, row.timestamp]));
   const rows = [...arrayAt(payload, ['messages', 'items', 'history']), ...pendingRows];
   const sessionKey = stringAt(payload, ['sessionKey', 'stableSessionKey', 'key']);
   const transcriptSessionId = transcriptSessionIdentity(payload.sessionId);
   const recordedInputs = recordedHistoryInputs(rows, sessionKey, transcriptSessionId);
-  const callActivities = toolCallActivityIndex(rows); const joinedPrompts = new Map<WorkspaceMessage, string[]>(); const asyncPrompts = rows.flatMap(row => {
+  const callActivities = toolCallActivityIndex(rows, toolDetail); const joinedPrompts = new Map<WorkspaceMessage, string[]>(); const asyncPrompts = rows.flatMap(row => {
     if (!isRecord(row)) return [];
     const question = asyncQuestionMetadata(row).asyncQuestion;
     if (!question || row.sessionKey !== undefined && row.sessionKey !== sessionKey || row.sessionId !== undefined && transcriptSessionIdentity(row.sessionId) !== transcriptSessionId) return [];
     return [question];
   }).slice(-128);
+  const retainedPrompts = retainedQuestionContext.filter(message => message.asyncQuestion && compatibleQuestionGeneration(message, { sessionKey, transcriptSessionId }));
+  const questions = [...new Map([...asyncPrompts, ...retainedPrompts.flatMap(message => message.asyncQuestion ?? [])].map(question => [question.itemId, question])).values()];
   const projected = rows.flatMap<WorkspaceMessage>((wire) => {
     if (!isRecord(wire)) return [];
     const { raw, placeholder } = withoutClaudeStagedImageReferences(wire);
@@ -59,8 +61,8 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
     // row, so a message interleaving prose with tool parts keeps only the prose
     // a reader is meant to read. A tool row whose producer kept no structure at
     // all still resolves an identity from its stored text.
-    const structured = toolActivitiesFromContent(content).map((activity) => toolActivityPairedWithCall(activity.kind === 'result' && (raw.isError === true || raw.is_error === true) ? { ...activity, status: 'failed' } : activity, callActivities));
-    const inferred = structured.length || role !== 'tool' ? null : toolActivityFromContent(content, extractedText);
+    const structured = toolActivitiesFromContent(content, toolDetail).map((activity) => toolActivityPairedWithCall(activity.kind === 'result' && (raw.isError === true || raw.is_error === true) ? { ...activity, status: 'failed' } : activity, callActivities));
+    const inferred = structured.length || role !== 'tool' ? null : toolActivityFromContent(content, extractedText, toolDetail);
     // A runtime can also lose the structure of its own tool traffic and leave
     // the invocation, its framing and the raw result inside the message's own
     // prose; those executions become rows of their own too.
@@ -78,9 +80,9 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
       ? projectAssistantProtocolContent(text, extractedAttachments, true)
       : { text, attachments: extractedAttachments };
     const asyncMetadata = asyncQuestionMetadata(raw);
-    const retainedPrompts = retainedQuestionContext.filter(message => message.asyncQuestion && compatibleQuestionGeneration(message, { sessionKey, transcriptSessionId }));
-    const candidates = [...new Map([...asyncPrompts, ...retainedPrompts.flatMap(message => message.asyncQuestion ?? [])].map(question => [question.itemId, question])).values()].filter(q => matchesAsyncAnswer(q, assistantContent.text));
-    const submissionKey = normalizedSubmissionIdentity(stringAt(raw, ['idempotencyKey']) || nativeTranscriptMetadata(raw).idempotencyKey);
+    const candidates = role === 'user' ? questions.filter(q => matchesAsyncAnswer(q, assistantContent.text)) : [];
+    const native = nativeTranscriptMetadata(raw);
+    const submissionKey = normalizedSubmissionIdentity(stringAt(raw, ['idempotencyKey']) || native.idempotencyKey);
     const knownSubmission = Boolean(submissionKey && retainedPrompts.some(message => normalizedSubmissionIdentity(message.idempotencyKey) === submissionKey));
     const rowScopeCompatible = (raw.sessionKey === undefined || raw.sessionKey === sessionKey) && (raw.sessionId === undefined || transcriptSessionIdentity(raw.sessionId) === transcriptSessionId);
     const asyncAnswerText = role === 'user' && (asyncMetadata.asyncQuestionReplyToId || rowScopeCompatible && (knownSubmission || candidates.length === 1)) ? assistantContent.text : undefined;
@@ -89,7 +91,6 @@ export function messagesFromPayload(payload: Record<string, unknown>, workspaceP
     const conversational = role !== 'tool' && Boolean(projectedText || attachments.length || omitted.length);
     if (!conversational && !activities.length && !attachments.length) return [];
     const timestamp = timestampAt(raw, ['timestamp', 'createdAt']);
-    const native = nativeTranscriptMetadata(raw);
     const runId = runFailure?.runId || stringAt(raw, ['runId']) || native.runId;
     const idempotencyKey = narrationItemId ? '' : stringAt(raw, ['idempotencyKey']) || native.idempotencyKey;
     const rawID = narrationItemId ? `native-narration:${transcriptSessionId ?? sessionKey}:${narrationItemId}` : stringAt(raw, ['id', 'messageId']) || native.id;

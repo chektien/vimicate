@@ -192,7 +192,7 @@ describe('RN architecture isolation invariants', () => {
     expect(publication).toContain('if (!sameTranscriptPublication(latest, result.latest))');
     expect(publication).toContain('return visibleChanged ? result.visible : visible');
     expect(history).toContain('useTranscriptPersistence(publicationAuthority, promptRefusals)');
-    expect(source('src/gateway/useTranscriptPersistence.ts')).toContain('pendingPersistentWrites.current.set(sessionKey, rows)');
+    expect(source('src/gateway/useTranscriptPersistence.ts')).toContain('if (previous && sameTranscriptPublication(previous, rows)) return;');
   });
 
   it('does not rerun navigation projection merely because live rows were republished', () => {

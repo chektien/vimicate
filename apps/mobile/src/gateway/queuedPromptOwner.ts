@@ -20,7 +20,7 @@ export class QueuedPromptOwner {
     this.prune(now);
     if (this.records.size >= LIMIT) {
       const disposable = [...this.records.values()].filter(record => terminal(record.state)).sort((a, b) => a.createdAt - b.createdAt)[0];
-      if (disposable) this.records.delete(disposable.runId);
+      if (disposable) { this.records.delete(disposable.runId); this.revision++; }
     }
     if (this.records.size >= LIMIT || this.pending(parsed.sessionKey, parsed.sessionId).length >= SESSION_LIMIT) throw new Error('Too many messages have unconfirmed queue status. Check existing messages first.');
     this.records.set(parsed.runId, parsed);
@@ -57,6 +57,7 @@ export class QueuedPromptOwner {
   pending(sessionKey: string, sessionId: string) {
     return [...this.records.values()].filter(record => record.sessionKey === sessionKey && record.sessionId === sessionId && !terminal(record.state)).map(record => ({ ...record }));
   }
+  queued() { return [...this.records.values()].filter(record => record.state === 'queued'); }
   // Action progress/outcomes are connection-local, unlike custody identity.
   serialize() { return JSON.stringify([...this.records.values()].map(({ actionFailure: _failure, ...record }) => record)); }
   restore(payload: string | null, now = Date.now()) {

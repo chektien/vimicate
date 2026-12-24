@@ -13,6 +13,8 @@ export type HistoryTransportReceipt = {
 export type HistoryTransport = {
   receipts: HistoryTransportReceipt[];
   boundary?: string;
+  /** Every page was read and none gave a row to page from. The next newest read starts over. */
+  exhausted?: true;
   /** `fromNewest` is set while a revalidation has read every page since the newest record. */
   scan?: { offset: number; revalidate: boolean; fromNewest?: true };
 };
@@ -23,12 +25,21 @@ export class HistoryTraversalChanged extends Error {
 const MAX_RECEIPTS = 64;
 const MAX_MEMBERS = 4096;
 
-export function historyBoundary(rows: readonly WorkspaceMessage[], sessionKey: string) {
+/** A footer is made here. A record of the narration store or a queued input has
+ * no lasting place in a history page, so paging could never find it again. */
+function hasHistoryPlace(row: WorkspaceMessage) {
+  return row.source === 'history' && !row.id.startsWith('history-run-') && Boolean(row.displayPosition || !/^(?:live-item-|pending-input:)/.test(row.id));
+}
+
+/** The first row on screen that a history page can hold, archived pages included. Its activity rows have no paging place of their own. */
+export function firstSavedRow(rows: readonly WorkspaceMessage[], sessionKey: string, activity: boolean) {
   // A detached prompt provides context, not mounted coverage of its turn.
   const omission = rows.find(row => row.historyOmission)?.historyOmission;
-  const edge = rows.find(row => row.source === 'history' && row.sessionKey === sessionKey
-    && !row.id.startsWith('history-run-') && row.id !== omission?.promptMessageId
-    && !row.displayPosition?.activity);
+  return rows.find(row => hasHistoryPlace(row) && row.sessionKey === sessionKey && row.id !== omission?.promptMessageId && (activity || !row.displayPosition?.activity));
+}
+
+export function historyBoundary(rows: readonly WorkspaceMessage[], sessionKey: string) {
+  const edge = firstSavedRow(rows, sessionKey, false);
   return edge?.id.startsWith('archive:') ? undefined : edge;
 }
 
@@ -47,7 +58,7 @@ export function recordHistoryTransport(cursor: HistoryCursor, offset: number, ro
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(cursor.totalMessages) || cursor.totalMessages < 0
     || cursor.hasMore && (cursor.nextOffset === null || !Number.isSafeInteger(cursor.nextOffset) || cursor.nextOffset <= offset || cursor.nextOffset > cursor.totalMessages)) throw new Error('History returned an invalid cursor.');
   const receipt: HistoryTransportReceipt = { offset, nextOffset: cursor.hasMore ? cursor.nextOffset : null, total: cursor.totalMessages,
-    ...(sessionId ? { sessionId } : {}), members: rows.filter(row => row.source === 'history' && !row.id.startsWith('history-run-')).map(transcriptPublicationIdentity).slice(0, MAX_MEMBERS) };
+    ...(sessionId ? { sessionId } : {}), members: rows.filter(hasHistoryPlace).map(transcriptPublicationIdentity).slice(0, MAX_MEMBERS) };
   const compatible = prior.filter(value => value.total === receipt.total && value.sessionId === receipt.sessionId && value.offset !== offset);
   const receipts = [...compatible, receipt].slice(-MAX_RECEIPTS);
   let count = receipts.reduce((sum, value) => sum + value.members.length, 0);
@@ -58,7 +69,17 @@ export function recordHistoryTransport(cursor: HistoryCursor, offset: number, ro
 /** One writer reconciles an action against the actual retained publication. */
 export function reconcileHistoryCursor(cursor: HistoryCursor | null, rows: readonly WorkspaceMessage[], sessionKey: string): HistoryCursor | null {
   const edge = historyBoundary(rows, sessionKey);
-  if (!edge) return cursor?.sessionKey === sessionKey ? cursor : null;
+  if (!edge) {
+    if (cursor?.sessionKey !== sessionKey) return null;
+    // Live rows can push every page already read out of the window, all but the
+    // prompt of their task. The offset would then skip those records, so read
+    // again from the newest page.
+    const omission = rows.find(row => row.historyOmission)?.historyOmission;
+    const present = new Set(rows.filter(row => row.id !== omission?.promptMessageId).map(transcriptPublicationIdentity));
+    const { boundary, scan, exhausted, receipts = [] } = cursor.transport ?? {};
+    const lost = exhausted ? false : boundary ? !present.has(boundary) : !scan && receipts.some(value => value.members.some(key => !present.has(key)));
+    return lost && !rows.some(row => row.id.startsWith('archive:')) ? revalidateHistoryCursor(cursor, rows, sessionKey) : cursor;
+  }
   const boundary = transcriptPublicationIdentity(edge);
   if (!cursor || cursor.sessionKey !== sessionKey) return revalidateHistoryCursor(null, rows, sessionKey);
   const transport = cursor.transport;
@@ -86,5 +107,6 @@ export function continueHistoryScan(cursor: HistoryCursor, rows: readonly Worksp
   const edge = historyBoundary(rows, cursor.sessionKey);
   return { ...cursor, transport: { receipts: cursor.transport?.receipts ?? [],
     ...(edge ? { boundary: transcriptPublicationIdentity(edge) } : {}),
-    ...(cursor.hasMore && cursor.nextOffset !== null ? { scan: { offset: cursor.nextOffset, revalidate, ...(revalidate && fromNewest ? { fromNewest: true as const } : {}) } } : {}) } };
+    // Without a boundary there is nothing to look for, so every page counts.
+    ...(cursor.hasMore && cursor.nextOffset !== null ? { scan: { offset: cursor.nextOffset, revalidate: revalidate && Boolean(edge), ...(revalidate && edge && fromNewest ? { fromNewest: true as const } : {}) } } : edge ? {} : { exhausted: true as const }) } };
 }

@@ -36,19 +36,22 @@ export function serializedTranscriptCache(messages: WorkspaceMessage[], bounds: 
   const byteLimit = positiveBound(bounds.byteLimit, CACHE_BYTE_LIMIT);
   const textLimit = positiveBound(bounds.textLimit, CACHE_TEXT_LIMIT);
   const retained: WorkspaceMessage[] = [];
+  const written = new Map<WorkspaceMessage, string>();
   let bytes = JSON.stringify({ version: CACHE_PROJECTION_VERSION, messages: [] }).length;
   // Streaming rows are not cached, so a still-running run's mirror keeps the mark.
   for (const message of withRunStillActive(messages, []).slice(-messageLimit).reverse()) {
     const safe = cacheSafeMessage(message, textLimit);
-    const size = JSON.stringify(safe).length + 1;
+    const text = JSON.stringify(safe);
+    const size = text.length + 1;
     if (retained.length && bytes + size > byteLimit) break;
-    retained.push(safe); bytes += size;
+    retained.push(safe); written.set(safe, text); bytes += size;
   }
   const ordered = retained.reverse();
   const first = ordered[0];
-  return JSON.stringify({ version: CACHE_PROJECTION_VERSION,
-    messages: retained.length < messages.length && first && first.role !== 'user' && first.role !== 'boundary' && !first.historyOmission
-      ? withHistoryOmission(ordered) : ordered });
+  const rows = retained.length < messages.length && first && first.role !== 'user' && first.role !== 'boundary' && !first.historyOmission
+    ? withHistoryOmission(ordered) : ordered;
+  // The rows were written to measure them. Join those texts, and write only a row the omission changed.
+  return `{"version":${CACHE_PROJECTION_VERSION},"messages":[${rows.map(row => written.get(row) ?? JSON.stringify(row)).join(',')}]}`;
 }
 
 export function parsedTranscriptCache(payload: string | null, messageLimit = CACHE_MESSAGE_LIMIT) {

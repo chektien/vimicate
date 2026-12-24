@@ -28,7 +28,12 @@ export function sharedNarrationWindowCache(messages: WorkspaceMessage[], authori
   const shared = messages.filter(legacySharedNarration);
   const kept = new Set(narrationInsideHistoryWindow(shared, authority));
   if (kept.size === shared.length) return messages;
-  return messages.filter(row => !legacySharedNarration(row) || kept.has(row));
+  const removed = (row: WorkspaceMessage) => legacySharedNarration(row) && !kept.has(row);
+  const marked = messages.findIndex(row => row.historyOmission);
+  // The gap is still there when the record above it goes, so the next row takes its mark.
+  const heir = marked >= 0 && removed(messages[marked]!) ? messages.find((row, index) => index > marked && !removed(row)) : undefined;
+  return messages.filter(row => !removed(row)).map(row => row === heir
+    ? { ...row, historyOmission: { ...messages[marked]!.historyOmission, firstTailMessageId: row.id } } : row);
 }
 
 function legacySharedNarration(row: WorkspaceMessage) {

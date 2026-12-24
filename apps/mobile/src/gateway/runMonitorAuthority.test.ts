@@ -70,6 +70,71 @@ describe('run-monitor continuation authority', () => {
     expect(context.registry.phaseFor('one')).toBe('accepted');
   });
 
+  it('drops a run whose thread no longer exists instead of asking about it forever', async () => {
+    const context = setup();
+    const waitForRun = vi.fn(async () => ({ status: 'timeout' }) as AgentWaitResult);
+    const readSessionRunTruth = vi.fn(async () => ({ session: null }));
+    Object.assign(context.dependencies.client, { waitForRun, readSessionRunTruth });
+    context.registry.registerRun('gone', 'archived-run');
+    context.monitor.startRunMonitor('archived-run', 'gone');
+    await background.tasks[1];
+    expect(waitForRun).toHaveBeenCalledOnce();
+    expect(readSessionRunTruth).toHaveBeenCalledWith('gone');
+    expect(context.registry.entries()).toEqual([['one', 'old-run']]);
+    expect(context.registry.phaseFor('gone')).toBeUndefined();
+    expect(context.dependencies.persistRuns).toHaveBeenCalled();
+    // Nothing is left to read, recover or announce.
+    expect(context.dependencies.loadHistory).not.toHaveBeenCalled();
+    expect(context.pending.entries()).toEqual([]);
+    expect(context.dependencies.setDetail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['is still running', async () => ({ session: { key: 'one', hasActiveRun: true, status: 'running' } })],
+    ['cannot be checked', async () => { throw new Error('timeout'); }],
+    ['is answered by an older Gateway without the session field', async () => ({})],
+  ])('keeps waiting for a run whose thread %s', async (_label, read) => {
+    const context = setup(); let waits = 0;
+    const last = deferred<AgentWaitResult>();
+    Object.assign(context.dependencies.client, { waitForRun: vi.fn(() => ++waits < 3 ? Promise.resolve({ status: 'timeout' }) : last.promise), readSessionRunTruth: vi.fn(read) });
+    context.registry.registerRun('two', 'live-run');
+    context.monitor.startRunMonitor('live-run', 'two');
+    await vi.waitFor(() => expect(waits).toBe(3));
+    expect(context.registry.runFor('two')).toBe('live-run');
+  });
+
+  it('settles a run of an unlisted thread only when a second check finds it idle too, so a run that just ended is read as usual', async () => {
+    const idle = { session: { key: 'two', hasActiveRun: false, status: 'done' } };
+    const archived = setup(); const reads = vi.fn(async () => idle);
+    Object.assign(archived.dependencies.client, { waitForRun: vi.fn(async () => ({ status: 'timeout' })), readSessionRunTruth: reads });
+    archived.registry.registerRun('two', 'stale'); archived.monitor.startRunMonitor('stale', 'two'); await background.tasks[1];
+    expect(reads).toHaveBeenCalledTimes(2); expect(archived.registry.runFor('two')).toBe('');
+    // The run ended between the expired wait and the check. The next wait reports it, and its answer is read.
+    background.tasks = []; const ended = setup(); let waits = 0;
+    Object.assign(ended.dependencies.client, { waitForRun: vi.fn(async () => ++waits === 1 ? { status: 'timeout' } : { status: 'completed' }), readSessionRunTruth: vi.fn(async () => idle) });
+    ended.registry.registerRun('two', 'done'); ended.monitor.startRunMonitor('done', 'two'); ended.history.resolve([]); await background.tasks[1];
+    expect(ended.dependencies.loadHistory).toHaveBeenCalledOnce();
+  });
+
+  it('checks a run that keeps going once and then only after every tenth wait', async () => {
+    const context = setup(); let waits = 0; const last = deferred<AgentWaitResult>();
+    const read = vi.fn(async () => ({ session: { key: 'two', hasActiveRun: true, status: 'running' } }));
+    Object.assign(context.dependencies.client, { waitForRun: vi.fn(() => ++waits <= 21 ? Promise.resolve({ status: 'timeout' }) : last.promise), readSessionRunTruth: read });
+    context.registry.registerRun('two', 'long'); context.monitor.startRunMonitor('long', 'two');
+    await vi.waitFor(() => expect(waits).toBe(22));
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('leaves a run that started while the check was in flight alone', async () => {
+    const context = setup(); const read = deferred<Record<string, unknown>>();
+    Object.assign(context.dependencies.client, { waitForRun: vi.fn(async () => ({ status: 'timeout' })), readSessionRunTruth: vi.fn(() => read.promise) });
+    context.registry.registerRun('two', 'first'); context.monitor.startRunMonitor('first', 'two');
+    await vi.waitFor(() => expect(context.dependencies.client.readSessionRunTruth).toHaveBeenCalled());
+    context.registry.observePhase('two', 'completed', 'first'); context.registry.registerRun('two', 'second');
+    read.resolve({ session: null }); await background.tasks[1];
+    expect(context.registry.runFor('two')).toBe('second');
+  });
+
   it('releases transient silent-terminal coordination when its monitor exits without history settlement', async () => {
     const context = setup();
     context.dependencies.silentTerminalRuns.current.add(sessionRunIdentity('one', 'old-run'));

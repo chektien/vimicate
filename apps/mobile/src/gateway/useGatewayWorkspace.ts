@@ -41,7 +41,7 @@ import { useGatewayProjectFileReads } from './useGatewayProjectFileReads';
 import { resetLocalDeviceIdentityIfSimulator } from './deviceIdentity';
 import { sessionOwnsDetailPublication } from './sessionPublicationOwnership';
 import { launchGuardedBackgroundTask } from '../async/guardedBackgroundTask';
-import { ACTIVE_RUNS_KEY, LEGACY_LAB_PROFILE_KEY, PENDING_FINAL_ANSWERS_KEY, PROFILE_KEY, WORKSPACE_ATTENTION_KEY } from './gatewayWorkspaceStorageKeys';
+import { ACTIVE_RUNS_KEY, LEGACY_LAB_PROFILE_KEY, PENDING_FINAL_ANSWERS_KEY, PROFILE_KEY } from './gatewayWorkspaceStorageKeys';
 import { acknowledgeSelectedSessionRead } from './sessionReadAcknowledgement';
 import { useSelectedSessionRunTruth } from './useSelectedSessionRunTruth';
 import { useTranscriptRunTruth } from './useTranscriptRunTruth';
@@ -104,7 +104,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
   const observeApprovals = useCallback((key: string, rows: WorkspaceMessage[]) => { runRegistry.current.approvals.observe(key, rows); }, []);
   const { latestHistoryRecovery, historyLoading, subscribeLatestHistory, hasNewerHistory, messages: rawMessages, latestMessages: rawLatestMessages, messageSessionKey, updateSessionMessages, preparePromptSubmission, rejectPromptSubmission, sessionMessages, visibleSessionMessages, loadingOlder, canLoadOlder, historyProblem, configureArchive, resetHistory, ownsSession, loadHistory, loadOlderHistory, loadNewerHistory, retryHistory, restoreLatestHistory, refreshSharedNarration, suspendHistoryPublication, resumeHistoryPublication } = useGatewayHistory(client, selectedRef, setDetail, selectedKey, appActive.current, historyFreshness.current, observeApprovals, retainedQuestionContext);
   const messages = useStoppedRunNotices(rawMessages, runRegistry.current); const latestMessages = useStoppedRunNotices(rawLatestMessages, runRegistry.current);
-  const { recordLocalInteraction, recordAttention, recordQuestionActivity } = useWorkspaceActivityRecording({ activityLedger, attentionLedger, selectedRef, setProjects });
+  const { recordLocalInteraction, recordAttention, recordQuestionActivity, recordThreadRead } = useWorkspaceActivityRecording({ activityLedger, attentionLedger, selectedRef, setProjects });
   const messagesRef = useRef(messages); messagesRef.current = messages;
   const hasPublishedFinalForRun = useCallback((sessionKey: string, runId: string) => (messageSessionKey === sessionKey && hasRenderedAssistantFinalForRun(messagesRef.current, runId)) || hasRenderedAssistantFinalForRun(sessionMessages(sessionKey), runId), [messageSessionKey, sessionMessages]);
   const publishSelectedRun = useSelectedRunPublication(runRegistry, selectedRef, setSending, setProjects);
@@ -244,7 +244,7 @@ export function useGatewayWorkspace({ restorePersisted = true }: { restorePersis
     const ownsReadGeneration = () => readGeneration === JSON.stringify(gatewaySessionGeneration(projectsRef.current.find(project => project.sessionKey === sessionKey), registrySnapshot.current));
     const selectedProjectID = readProject?.id ?? ''; selectedRef.current = sessionKey; selectedProjectIDRef.current = selectedProjectID; setSelectedKey(sessionKey); publishSelectedRun(sessionKey);
     acknowledgeSelectedSessionRead(client, readProject, () => scenePublicationAuthority.current.owns(activityRevision) && client.connectionRevision === connectionRevision && selectedRef.current === sessionKey && ownsReadGeneration(), () => loadSessions(), () => setDetail('read acknowledgement failed; reopen thread to retry'));
-    attentionLedger.current.clearUnread(sessionKey); launchGuardedBackgroundTask(() => saveValue(WORKSPACE_ATTENTION_KEY, attentionLedger.current.serialized()));
+    recordThreadRead(sessionKey);
     setProjects((current) => current.map((project) => project.sessionKey === sessionKey && project.unread ? { ...project, unread: false } : project));
     const historyPresentation = shouldReset ? resetHistory(readProject, registrySnapshot.current) ?? 'reveal-current' : 'reveal-current';
     persistWorkspaceSelection(sessionKey, selectedProjectID);

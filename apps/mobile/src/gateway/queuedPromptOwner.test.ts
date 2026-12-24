@@ -111,3 +111,11 @@ it('discards transient action details on restore but retains terminal cancellati
   expect(restored.get('followup')?.detail).toBeUndefined();
   expect(restored.get('cancelled')?.detail).toBe('Cancelled by request.');
 });
+it('moves its revision when a full list drops a finished record, even if the new one is then refused', () => {
+  const owner = new QueuedPromptOwner(); const at = Date.now();
+  const add = (index: number, sessionKey: string) => owner.prepare({ runId: `run-${index}`, originalSubmissionId: `original-${index}`, sessionKey, sessionId: 'generation', predecessorRunId: 'predecessor', createdAt: at + index, text: 'Text' }, at);
+  for (let index = 0; index < 64; index += 1) add(index, index < 16 ? 'full' : `route-${index >> 4}`);
+  owner.update('run-20', 'consumed'); const before = owner.revision;
+  expect(() => add(64, 'full')).toThrow('Too many messages');
+  expect(owner.get('run-20') === undefined).toBe(owner.revision !== before);
+});

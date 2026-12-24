@@ -307,3 +307,31 @@ it('literal interrupt keeps an accepted message unconfirmed and stops nothing wh
   expect(result.accepted).toBe(false); expect(result.detail).toContain('still being confirmed');
   expect(test.client.request.mock.calls.some(call => call[0] === 'chat.abort' || call[0] === 'chat.send')).toBe(false); await test.unmount();
 });
+it('keeps one value across renders that change nothing it shows, and replaces it for each fact it reads', async () => {
+  const test = harness(); await test.render(); await act(async () => { await test.value().prepare(request); await test.value().accepted('followup', { runId: 'followup', status: 'started' }); });
+  await test.render(); let last = test.value();
+  // Every transcript row sits under this value's context, and the shell renders on each keystroke.
+  test.messages([{ id: 'other', role: 'assistant', sessionKey: 'route', text: 'Working' }]); await test.render(); expect(test.value()).toBe(last);
+  expect(last.view(message)).toMatchObject({ state: 'queued', canCancel: true, canRunNow: true });
+  const changed = async (change: () => void, shown: Record<string, unknown>) => {
+    change(); await test.render(); expect(test.value()).not.toBe(last); last = test.value();
+    expect(last.view(message)).toMatchObject(shown); await test.render(); expect(test.value()).toBe(last);
+  };
+  await changed(() => test.runRegistry.current.registerRun('route', 'successor'), { canRunNow: false, canCancel: true });
+  await changed(() => test.runRegistry.current.registerRun('route', 'predecessor'), { canRunNow: true });
+  await changed(() => test.runRegistry.current.beginStopRequest('route', 'predecessor')(true), { canRunNow: false, detail: 'Stop request accepted. Checking message pickup.' });
+  await changed(() => test.status('disconnected'), { canCancel: false });
+  await test.unmount();
+});
+const GENERATION = '00000000-0000-4000-8000-000000000117';
+const serverRow = { id: 'pending-input:1', role: 'user', source: 'history', sessionKey: 'route', transcriptSessionId: GENERATION, runId: 'remote', inputReceiptRunId: 'remote',
+  inputPendingId: 'pending-input:1', inputQueueState: 'queued', inputAcceptedAtMs: 100, timestamp: '100', text: 'From another device' } as WorkspaceMessage;
+const serverReceipt = { sessionKey: 'route', sessionId: GENERATION, inputReceipts: [{ runId: 'remote', state: 'pending', queued: true }] };
+it('replaces the value when a server-only row is read, and when a background read drops one that left the thread', async () => {
+  const test = harness(); test.generation(GENERATION); test.client.request.mockResolvedValue(serverReceipt);
+  test.messages([serverRow]); await test.render(); await act(async () => { await test.value().refresh(); });
+  const read = test.value(); expect(read.view(serverRow)?.state).toBe('queued'); await test.render(); expect(test.value()).toBe(read);
+  // It left the newest messages, though a reader further up still has it on screen.
+  test.messages([]); await test.render(); await act(async () => { await test.value().refresh(); });
+  expect(test.value()).not.toBe(read); expect(test.value().view(serverRow)?.state).toBe('unknown'); await test.unmount();
+});

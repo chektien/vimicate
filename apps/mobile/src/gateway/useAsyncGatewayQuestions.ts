@@ -12,7 +12,8 @@ import { questionNeedsOtherSurface } from '../questions/questionTypes';
 import type { HardwareKeyEvent } from '../../modules/vimicate-editor';
 import { normalizedHardwareKey } from '../keyboard/hardwareKey';
 import { coalesceTranscriptIdentities } from './transcriptIdentityWall';
-import { loadValue, saveValue } from '../storage/workspaceStore';
+import { loadValue } from '../storage/workspaceStore';
+import { useQuestionStoreSaves } from './useQuestionStoreSaves';
 import { messagesOwnedBySessionGeneration } from './sessionGenerationPublication';
 import { useAsyncQuestionDiscovery } from './useAsyncQuestionDiscovery';
 export type AsyncQuestionWorkspaceHistory = { client?: OpenClawClient; selectedSessionKey?: string; projects: WorkspaceProject[]; subscribe: (listener: () => void) => () => void; sessionMessages: (key: string) => WorkspaceMessage[] };
@@ -52,8 +53,8 @@ export function useAsyncGatewayQuestions({ messages, latestMessages: tail, endpo
       const before = owner.revision;
       // The existing bounded history owner supplies parked live and canonical
       // tails. Do not scan transcripts or invent a background broker feed.
-      for (const project of projects ?? []) owner.observe(authoritativeHistoryChronology(sessionMessages?.(project.sessionKey) ?? []));
-      owner.observe(combined);
+      for (const project of projects ?? []) owner.observeTail(sessionMessages?.(project.sessionKey) ?? [], authoritativeHistoryChronology);
+      owner.observeTail(combined, authoritativeHistoryChronology);
       if (before !== owner.revision) publish();
     };
     observe(); return subscribe?.(observe);
@@ -66,7 +67,10 @@ export function useAsyncGatewayQuestions({ messages, latestMessages: tail, endpo
     return () => { cancelled = true; };
   }, [owner, scope, status, loaded]);
   const factRevision = owner.revision;
-  useEffect(() => { if (!scope || loaded !== owner) return; void saveValue(scope, owner.serialize()).catch(() => { if (alive.current && ownerRef.current === owner) setErrors(current => ({ ...current, storage: 'Question draft is not saved. Keep this conversation open.' })); }); }, [owner, scope, loaded, revision, factRevision]);
+  const saves = useQuestionStoreSaves(failedOwner => { if (alive.current && ownerRef.current === failedOwner) setErrors(current => ({ ...current, storage: 'Question draft is not saved. Keep this conversation open.' })); });
+  useEffect(() => { if (scope && loaded === owner) saves.later(scope, owner); }, [owner, saves, scope, loaded, revision, factRevision]);
+  /** For every change but a draft edit, since a relaunch acts on it. Before the stored facts are loaded there is nothing to replace them with. */
+  const settle = useCallback(() => { if (scope && loaded === owner) saves.now(scope, owner); publish(); }, [loaded, owner, publish, saves, scope]);
   const dispatch = useCallback(async (id: string, delivery: AsyncAnswerDelivery) => {
     // Discard/re-answer may replace this fact while admission storage is pending.
     if (active.current.has(delivery) || !owner.ownsDelivery(id, delivery) || ownerRef.current !== owner || !authority.current.isActive || status !== 'connected' || loaded !== owner) return;
@@ -74,20 +78,20 @@ export function useAsyncGatewayQuestions({ messages, latestMessages: tail, endpo
     const owns = () => alive.current && ownerRef.current === owner && owner.epoch === epoch && owner.ownsDelivery(id, delivery);
     try {
       // Admit the exact existing outbox fact durably before any network frame.
-      await saveValue(scope, owner.serialize()); if (!owns() || !authority.current.isActive) return;
-      const accepted = await submit.current(delivery.text, [], delivery.sessionKey, [], { idempotencyKey: delivery.id, ...(delivery.sourceMessageId ? { replyToId: delivery.sourceMessageId } : {}), onState: state => { if (owns()) { owner.delivery(id, state); publish(); } } });
-      if (owns() && !accepted && delivery.state === 'queued') { owner.delivery(id, 'failed'); publish(); }
-    } catch { if (owns()) { owner.delivery(id, 'failed'); setErrors(current => ({ ...current, [id]: 'Answer not confirmed. Retry this existing answer.' })); publish(); } }
+      await saves.admitted(scope, owner); if (!owns() || !authority.current.isActive) return;
+      const accepted = await submit.current(delivery.text, [], delivery.sessionKey, [], { idempotencyKey: delivery.id, ...(delivery.sourceMessageId ? { replyToId: delivery.sourceMessageId } : {}), onState: state => { if (owns()) { owner.delivery(id, state); settle(); } } });
+      if (owns() && !accepted && delivery.state === 'queued') { owner.delivery(id, 'failed'); settle(); }
+    } catch { if (owns()) { owner.delivery(id, 'failed'); setErrors(current => ({ ...current, [id]: 'Answer not confirmed. Retry this existing answer.' })); settle(); } }
     finally { active.current.delete(delivery); }
-  }, [authority, loaded, owner, publish, scope, status, submit]);
+  }, [authority, loaded, owner, saves, scope, settle, status, submit]);
   useEffect(() => { if (status !== 'connected' || loaded !== owner || !authority.current.isActive) return; for (const [id, delivery] of owner.queued()) void dispatch(id, delivery); }, [authority, dispatch, loaded, owner, revision, status]);
   const resolve = useCallback((record: QuestionRecord, collapse = false) => {
     if (collapse) { owner.collapse(record.id); setTextEditing(null); publish(); return; }
     const message = owner.message(record.id); if (!message || loaded !== owner) return;
     const delivery = owner.admit(message, Crypto.randomUUID());
     if (!delivery) { if (!questionNeedsOtherSurface(record)) setErrors(current => ({ ...current, [record.id]: 'Answer every question before submitting.' })); return; }
-    setErrors(current => { const next = { ...current }; delete next[record.id]; return next; }); setTextEditing(null); publish(); void dispatch(record.id, delivery);
-  }, [dispatch, loaded, owner, publish]);
+    setErrors(current => { const next = { ...current }; delete next[record.id]; return next; }); setTextEditing(null); settle(); void dispatch(record.id, delivery);
+  }, [dispatch, loaded, owner, publish, settle]);
   const handleKey = useCallback((message: WorkspaceMessage, input: HardwareKeyEvent, entry?: QuestionEntry): QuestionKeyResult => {
     const view = owner.view(message); const pressed = normalizedHardwareKey(input);
     if (view && !entry && pressed === 'enter' && !input.command && !input.control && !input.option && (view.state === 'history' || view.state === 'skipped' || view.state === 'pending' && view.collapsed)) { if (view.state === 'pending') owner.expand(view.record.id); else owner.reopen(view.record.id); owner.update(view.record, questionEntryDraft(view.record, owner.draft(view.record), 'forward', true)); interact(view.record.id); publish(); return true; }
@@ -101,24 +105,28 @@ export function useAsyncGatewayQuestions({ messages, latestMessages: tail, endpo
     owner.update(record, next.draft);
     setTargetRevision(value => value + 1);
     if (next.action === 'other') setOtherFocus(current => ({ id: record.id, question: next.draft.active, revision: (current?.revision ?? 0) + 1 }));
-    else if (next.action === 'skip') { interact(null); owner.skip(record.id); }
+    else if (next.action === 'skip') { interact(null); owner.skip(record.id); settle(); }
     else if (next.action === 'submit' || next.action === 'dismiss') { if (next.action === 'dismiss') interact(null); resolve(record, next.action === 'dismiss'); }
     publish(); return true;
-  }, [interact, loaded, owner, publish, resolve]);
+  }, [interact, loaded, owner, publish, resolve, settle]);
   const action = useCallback((id: string, kind: 'expand' | 'collapse' | 'skip' | 'reopen' | 'discard' | 'retry') => {
     if (kind === 'retry') { const delivery = owner.retry(id); if (delivery) void dispatch(id, delivery); }
-    else owner[kind](id); publish();
-  }, [dispatch, owner, publish]);
+    else owner[kind](id); settle();
+  }, [dispatch, owner, settle]);
   const editing = useCallback((record: QuestionRecord, active: boolean) => setTextEditing(current => active ? record.id : current === record.id ? null : current), []);
-  const clear = useCallback(() => { discovery.reset(); interactionRef.current = null; setInteraction(null); const current = ownerRef.current; current.clear(); if (scopeRef.current) void saveValue(scopeRef.current, '[]').catch(() => {}); setTextEditing(null); setOtherFocus(null); setRevision(value => value + 1); }, [discovery]);
+  const clear = useCallback(() => { discovery.reset(); interactionRef.current = null; setInteraction(null); const current = ownerRef.current; current.clear(); if (scopeRef.current) saves.cleared(scopeRef.current); setTextEditing(null); setOtherFocus(null); setRevision(value => value + 1); }, [discovery, saves]);
   const pendingCounts = useMemo(() => owner.pendingCounts(acceptsGeneration), [owner, acceptsGeneration, revision, factRevision]);
   const deliveryCounts = useMemo(() => owner.deliveryCounts(acceptsGeneration), [owner, acceptsGeneration, revision, factRevision]);
-  return { discover: discovery.refresh, projectionContext: useCallback(() => owner.projectionContext(), [owner]), pendingCounts, deliveryCounts, view: (message: WorkspaceMessage) => owner.view(message), handleKey, clear, action, loaded: loaded === owner, storageError: errors.storage, ui: {
+  const projectionContext = useCallback(() => owner.projectionContext(), [owner]);
+  // Every transcript row sits under this value's context, and the shell renders on each keystroke. It is new only
+  // when a fact or a control changed. `factRevision` covers a fact changed while publication was held.
+  return useMemo(() => ({ discover: discovery.refresh, projectionContext, pendingCounts, deliveryCounts, view: (message: WorkspaceMessage) => owner.view(message), handleKey, clear, action, loaded: loaded === owner, storageError: errors.storage, ui: {
     drafts: {}, busy: [], errors, consumeOtherFocus, otherFocus, textEditing, interaction, interact, leave, returnRevision, targetRevision, draft: (record: QuestionRecord) => owner.draft(record), resolve,
-    editing, skip: (record: QuestionRecord) => { interact(null); owner.skip(record.id); publish(); },
+    editing, skip: (record: QuestionRecord) => { interact(null); owner.skip(record.id); settle(); },
     choose: (record: QuestionRecord, question: number, option: number) => { interact(record.id); owner.choose(record, question, option); owner.update(record, focusQuestionSubmit(record, owner.draft(record))); publish(); },
     other: (record: QuestionRecord, question: number) => { interact(record.id); owner.update(record, chooseQuestionOther(record, owner.draft(record), question)); publish(); },
     activate: (record: QuestionRecord, question: number, cursor = 0) => { owner.update(record, { ...owner.draft(record), active: question, cursor }); publish(); },
     text: (record: QuestionRecord, question: number, text: string) => { owner.text(record, question, text); publish(); },
-  } };
+  } }), [owner, revision, factRevision, loaded, errors, textEditing, otherFocus, interaction, returnRevision, targetRevision,
+    discovery, projectionContext, pendingCounts, deliveryCounts, handleKey, clear, action, consumeOtherFocus, interact, leave, resolve, editing, publish, settle]);
 }

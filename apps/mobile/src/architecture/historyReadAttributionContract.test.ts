@@ -50,7 +50,7 @@ it('names an originating owner on every client history read', () => {
   });
   // Discovery's pages count as `discovery` and its delta probes as `discoveryDelta` (OpenClawClient.discoveryHistory).
   expect(Object.fromEntries(Object.entries(calls(/\.discoveryHistory\(/g)).map(([path, list]) => [path, list.map(args => args[1])]))).toEqual({
-    'gateway/useAsyncQuestionDiscovery.ts': ['{ limit: 80, offset, ...(toolResultMaxChars ? { toolResultMaxChars } : {}) }', '{ cursor }'],
+    'gateway/useAsyncQuestionDiscovery.ts': ['{ limit, offset, ...(toolResultMaxChars ? { toolResultMaxChars } : {}) }', '{ cursor }'],
   });
 });
 

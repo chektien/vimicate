@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@shopify/flash-list@2.3.2': 71a46cb7decefc13529ec1e1d583f553fd7409cdbc69c1f1cb987b4d2946e330
+  '@shopify/flash-list@2.3.2': 5786056f240ef170c81ebe6846410b8043fc76535a9c7d5fdcb513e1c492a001
 
 importers:
 
@@ -13,7 +13,7 @@ importers:
     dependencies:
       '@shopify/flash-list':
         specifier: 2.3.2
-        version: 2.3.2(patch_hash=71a46cb7decefc13529ec1e1d583f553fd7409cdbc69c1f1cb987b4d2946e330)(@babel/runtime@7.29.7)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)
+        version: 2.3.2(patch_hash=5786056f240ef170c81ebe6846410b8043fc76535a9c7d5fdcb513e1c492a001)(@babel/runtime@7.29.7)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)
       base64-js:
         specifier: ^1.5.1
         version: 1.5.1
@@ -3721,7 +3721,7 @@ snapshots:
 
   '@rolldown/pluginutils@1.0.1': {}
 
-  '@shopify/flash-list@2.3.2(patch_hash=71a46cb7decefc13529ec1e1d583f553fd7409cdbc69c1f1cb987b4d2946e330)(@babel/runtime@7.29.7)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)':
+  '@shopify/flash-list@2.3.2(patch_hash=5786056f240ef170c81ebe6846410b8043fc76535a9c7d5fdcb513e1c492a001)(@babel/runtime@7.29.7)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)':
     dependencies:
       '@babel/runtime': 7.29.7
       react: 19.2.3

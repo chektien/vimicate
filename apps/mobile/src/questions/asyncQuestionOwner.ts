@@ -14,25 +14,29 @@ const LIMIT = 128; const BYTE_LIMIT = 512_000;
 export class AsyncQuestionOwner {
   private facts = new Map<string, Fact>();
   private history = new Map<string, AsyncQuestionHistoryEntry>();
+  /** The revision each row array was last observed under. */
+  private observed = new WeakMap<WorkspaceMessage[], number>();
   revision = 0; epoch = 0;
   /** Moves when a fact may go without its transcript changing (clear or eviction), so discovery's delta cursors are dropped. */
   factGeneration = 0;
   clear() { this.facts.clear(); this.history.clear(); this.revision++; this.epoch++; this.factGeneration++; }
+  /**
+   * Observes one thread's published rows. Every publication notifies about
+   * every open thread, so rows already observed under the current facts are
+   * skipped. Any change of facts moves `revision` and observes them again.
+   */
+  observeTail(rows: WorkspaceMessage[], chronology: (rows: WorkspaceMessage[]) => WorkspaceMessage[]) {
+    if (!rows.length || this.observed.get(rows) === this.revision) return;
+    this.observe(chronology(rows));
+    this.observed.set(rows, this.revision);
+  }
   observe(messages: WorkspaceMessage[]) {
     for (const entry of asyncQuestionHistory(messages)) {
       const record = asyncQuestionRecord(entry.question, entry.message.sessionKey!, entry.message.runId);
       let fact = this.facts.get(record.id); const signature = JSON.stringify(entry.question);
       if (fact && (fact.generation && entry.message.transcriptSessionId && fact.generation !== entry.message.transcriptSessionId || fact.signature !== signature && !fact.delivery)) { this.facts.delete(record.id); fact = undefined; }
       if (!fact) {
-        if (this.facts.size >= LIMIT) {
-          const disposable = [...this.facts.values()].find(f => !f.delivery || f.delivery.state === 'confirmed');
-          // A dropped question also moves the generation, so no delta cursor hides it from the next read.
-          if (!disposable) {
-            this.factGeneration++;
-            continue;
-          }
-          this.facts.delete(disposable.id); this.history.delete(disposable.id); this.factGeneration++;
-        }
+        if (this.facts.size >= LIMIT && !this.makeRoom()) continue;
         fact = { ...(entry.message.transcriptSessionId ? { generation: entry.message.transcriptSessionId } : {}), id: record.id, signature, draft: { ...emptyQuestionDraft(), selected: Object.fromEntries(record.questions.map(q => [q.questionId, q.options.slice(0, 1).map(o => o.label)])) } };
         this.facts.set(record.id, fact); this.revision++;
       }
@@ -64,6 +68,25 @@ export class AsyncQuestionOwner {
       const text = saved?.asyncQuestionAnswerText ?? saved?.text;
       if (text?.trim()) { fact.confirmedText = text; if (delivery) delivery.state = 'confirmed'; this.revision++; }
     }
+  }
+  /**
+   * Drops one fact from a full store. An answered or retired question goes
+   * first: its thread rebuilds it when shown, and it owes no count. One whose
+   * thread still has an open question stays while another can go, since a reply
+   * without an id is matched by title among the questions known. Losing an open
+   * or skipped one, or having no room at all, moves the generation, so no delta
+   * cursor or proof hides that question from the next read.
+   */
+  private makeRoom() {
+    const all = [...this.facts.values()]; const facts = all.filter(fact => !fact.delivery || fact.delivery.state === 'confirmed');
+    const settled = (fact: Fact) => Boolean(fact.confirmedText || fact.boundary && !fact.skipped && !fact.edited && fact.reopenedBoundary !== fact.boundary);
+    const thread = (fact: Fact): string => JSON.parse(fact.id)[0]; const open = new Set(all.filter(fact => !settled(fact)).map(thread));
+    const answered = facts.filter(settled);
+    const dropped = answered.find(fact => !open.has(thread(fact))) ?? answered[0] ?? facts.find(fact => !fact.skipped) ?? facts[0];
+    if (!answered.length) this.factGeneration++;
+    if (!dropped) return false;
+    this.facts.delete(dropped.id); this.history.delete(dropped.id);
+    return true;
   }
   view(message: WorkspaceMessage): AsyncQuestionView | undefined {
     if (!message.asyncQuestion || !message.sessionKey) return;

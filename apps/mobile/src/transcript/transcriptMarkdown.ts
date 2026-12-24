@@ -55,52 +55,51 @@ export function compileTranscriptMarkdown(source: string) {
   function compileLine(line: string, index: number): CompiledMarkdownLine {
     const trimmed = line.trim();
     if (fence) {
-      if (trimmed.startsWith(fence)) { fence = ''; return lineResult(line, 'fence', []); }
-      return lineResult(line, 'code', inlineGlyphs(line, 0, ['code']));
+      if (trimmed.startsWith(fence)) { fence = ''; return lineResult(line, 'fence'); }
+      return lineResult(line, 'code', () => inlineGlyphs(line, 0, ['code']));
     }
     const fenceMatch = line.match(/^\s*(```|~~~)\s*([^`]*)$/);
     if (fenceMatch?.[1]) {
       fence = fenceMatch[1]; const label = fenceMatch[2]?.trim() ?? '';
       const offset = label ? line.indexOf(label) : line.length;
-      return lineResult(line, 'fence', inlineGlyphs(label, offset, ['code']));
+      return lineResult(line, 'fence', () => inlineGlyphs(label, offset, ['code']));
     }
-    if (!trimmed || /^(?:\s*<br\s*\/?>)+\s*$/i.test(line)) return lineResult(line, 'blank', inlineGlyphs(line, 0));
+    if (!trimmed || /^(?:\s*<br\s*\/?>)+\s*$/i.test(line)) return lineResult(line, 'blank', () => inlineGlyphs(line, 0));
     // CommonMark treats a whole-line HTML comment as an invisible HTML block.
-    if (/^\s*(?:<!--(?:(?!-->).)*-->\s*)+$/.test(line)) return lineResult(line, 'blank', []);
-    if (/^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return lineResult(line, 'rule', []);
-    if (isTableSeparator(trimmed)) return lineResult(line, 'rule', []);
+    if (/^\s*(?:<!--(?:(?!-->).)*-->\s*)+$/.test(line)) return lineResult(line, 'blank');
+    if (/^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return lineResult(line, 'rule');
+    if (isTableSeparator(trimmed)) return lineResult(line, 'rule');
     const tableSeparatorIndex = tables.separatorByLine[index] ?? -1;
     if (tableSeparatorIndex >= 0) {
       const widths = tables.widthsBySeparator.get(tableSeparatorIndex) ?? [];
       const bounds = tables.boundsBySeparator.get(tableSeparatorIndex);
       const cells = tableCells(line);
-      return {
-        ...lineResult(line, 'table', tableGlyphsFromCells(cells, widths)),
+      return lineResult(line, 'table', () => tableGlyphsFromCells(cells, widths), {
         table: {
-          cells: cells.map((cell) => ({ source: cell.value, glyphs: inlineGlyphs(cell.value, cell.sourceIndex) })),
+          cells: cells.map((cell) => withGlyphs({ source: cell.value }, () => inlineGlyphs(cell.value, cell.sourceIndex))),
           columnWeights: tableColumnWeights(widths),
           header: index < tableSeparatorIndex,
           first: index === bounds?.first,
           last: index === bounds?.last,
         },
-      };
+      });
     }
     const image = line.match(/^\s*!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'][^)]*["'])?\s*\)\s*$/);
     if (image) {
       const alt = image[1]?.trim() || 'image'; const at = Math.max(0, line.indexOf(image[1] ?? ''));
-      return lineResult(line, 'image', inlineGlyphs(`▣ ${alt}`, at, []));
+      return lineResult(line, 'image', () => inlineGlyphs(`▣ ${alt}`, at, []));
     }
     const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+)$/);
-    if (heading?.[1] && heading[2] !== undefined) return { ...lineResult(line, 'heading', inlineGlyphs(heading[2], line.indexOf(heading[2]))), headingLevel: heading[1].length };
+    if (heading?.[1] && heading[2] !== undefined) return proseResult(line, 'heading', heading[2], line.indexOf(heading[2]), { headingLevel: heading[1].length });
     const task = line.match(/^(\s*)[-+*]\s+\[([ xX])\]\s+(.+)$/);
-    if (task?.[3] !== undefined) return { ...lineResult(line, 'task', inlineGlyphs(task[3], line.indexOf(task[3]))), marker: task[2]?.toLowerCase() === 'x' ? '[x]' : '[ ]', indent: task[1]?.length ?? 0 };
+    if (task?.[3] !== undefined) return proseResult(line, 'task', task[3], line.indexOf(task[3]), { marker: task[2]?.toLowerCase() === 'x' ? '[x]' : '[ ]', indent: task[1]?.length ?? 0 });
     const ordered = line.match(/^(\s*)(\d+)[.)]\s+(.+)$/);
-    if (ordered?.[3] !== undefined) return { ...lineResult(line, 'ordered', inlineGlyphs(ordered[3], line.indexOf(ordered[3]))), marker: `${ordered[2]}.`, indent: ordered[1]?.length ?? 0 };
+    if (ordered?.[3] !== undefined) return proseResult(line, 'ordered', ordered[3], line.indexOf(ordered[3]), { marker: `${ordered[2]}.`, indent: ordered[1]?.length ?? 0 });
     const bullet = line.match(/^(\s*)[-+*]\s+(.+)$/);
-    if (bullet?.[2] !== undefined) return { ...lineResult(line, 'bullet', inlineGlyphs(bullet[2], line.indexOf(bullet[2]))), marker: '•', indent: bullet[1]?.length ?? 0 };
+    if (bullet?.[2] !== undefined) return proseResult(line, 'bullet', bullet[2], line.indexOf(bullet[2]), { marker: '•', indent: bullet[1]?.length ?? 0 });
     const quote = line.match(/^(\s*)>\s?(.*)$/);
-    if (quote?.[2] !== undefined) return { ...lineResult(line, 'quote', inlineGlyphs(quote[2], line.lastIndexOf(quote[2]))), indent: quote[1]?.length ?? 0 };
-    return lineResult(line, 'paragraph', inlineGlyphs(line, 0));
+    if (quote?.[2] !== undefined) return proseResult(line, 'quote', quote[2], line.lastIndexOf(quote[2]), { indent: quote[1]?.length ?? 0 });
+    return proseResult(line, 'paragraph', line, 0);
   }
   const sourceBytes = approximateSourceBytes(source);
   if (earlier) {
@@ -127,16 +126,17 @@ export function transcriptMarkdownCacheSnapshot() {
 
 export function resetTranscriptMarkdownCache() {
   cache.clear(); cacheSourceBytes = 0; growing = [];
+  formattedLines.splice(0).forEach(release => release()); nextFormattedLine = 0;
 }
 
 function approximateSourceBytes(value: string) { return value.length * 2; }
 
 export function plainTranscriptMarkdownLine(source: string) {
-  return lineResult(source, source ? 'paragraph' : 'blank', inlineGlyphs(source, 0));
+  return lineResult(source, source ? 'paragraph' : 'blank', () => inlineGlyphs(source, 0));
 }
 
 export function machineDetailTranscriptLine(source: string) {
-  return source ? lineResult(source, 'code', inlineGlyphs(source, 0, ['code'])) : lineResult(source, 'blank', []);
+  return source ? lineResult(source, 'code', () => inlineGlyphs(source, 0, ['code'])) : lineResult(source, 'blank');
 }
 
 export function transcriptProseSelectionText(line: CompiledMarkdownLine, start: number, end: number) {
@@ -154,7 +154,12 @@ export function transcriptProseSelectionText(line: CompiledMarkdownLine, start: 
   return result + source.slice(cursor, end);
 }
 
+/** The URL parser ignores leading controls and spaces, and tabs and newlines anywhere. */
+const HTTP_SCHEME = /^[\u0000-\u0020]*h[\t\n\r]*t[\t\n\r]*t[\t\n\r]*p[\t\n\r]*(?:s[\t\n\r]*)?:/i;
+
 export function safeTranscriptLink(value: string) {
+  // Most candidates are file paths. Parsing one as a URL costs a thrown error.
+  if (!HTTP_SCHEME.test(value)) return '';
   try { const parsed = new URL(value); return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : ''; }
   catch { return ''; }
 }
@@ -207,7 +212,33 @@ function unsupportedFilePath(path: string) {
   return path.includes('\0') || path.includes('\\') || path.includes('?') || path.includes('#');
 }
 
-function lineResult(source: string, kind: MarkdownLineKind, glyphs: MarkdownGlyph[]): CompiledMarkdownLine { return { source, kind, glyphs }; }
+type LineDetail = Omit<CompiledMarkdownLine, 'source' | 'kind' | 'glyphs'>;
+function proseResult(line: string, kind: MarkdownLineKind, prose: string, at: number, detail?: LineDetail) { return lineResult(line, kind, () => inlineGlyphs(prose, at), detail); }
+function lineResult(source: string, kind: MarkdownLineKind, format?: () => MarkdownGlyph[], detail?: LineDetail): CompiledMarkdownLine {
+  return !format ? { source, kind, ...detail, glyphs: [] } : withGlyphs({ source, kind, ...detail }, format);
+}
+
+/** A window draws about 200 lines. Its characters outweigh the messages of the
+ * thread twenty times over, so only the most recently formatted lines keep theirs. */
+const MAX_FORMATTED_LINES = 512;
+const formattedLines: (() => void)[] = [];
+let nextFormattedLine = 0;
+
+/** One object per character is most of the cost of a line, and only a line
+ * that is drawn, searched or moved through needs them. Format on first read. */
+function withGlyphs<T extends object>(line: T, format: () => MarkdownGlyph[]) {
+  let glyphs: MarkdownGlyph[] | undefined;
+  const get = () => {
+    if (glyphs) return glyphs;
+    glyphs = format();
+    if (!glyphs.length) return glyphs;
+    formattedLines[nextFormattedLine]?.();
+    formattedLines[nextFormattedLine] = () => { glyphs = undefined; };
+    nextFormattedLine = (nextFormattedLine + 1) % MAX_FORMATTED_LINES;
+    return glyphs;
+  };
+  return Object.defineProperty(line, 'glyphs', { enumerable: true, configurable: true, get }) as T & { glyphs: MarkdownGlyph[] };
+}
 function isTableSeparator(line: string) { return /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/.test(line); }
 function tableGlyphsFromCells(cells: ReturnType<typeof tableCells>, widths: number[]) {
   const glyphs: MarkdownGlyph[] = [];

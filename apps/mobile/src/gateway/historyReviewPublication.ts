@@ -4,6 +4,7 @@ import { transcriptPublicationIdentity } from './transcriptIdentityWall';
 import { sharedNarrationWindowCache } from './sharedNarrationWindow';
 import { mergeSharedNarration } from './sharedNarration';
 import { mergeOlderHistory } from './historyPagination';
+import { withHistoryRunCompletions } from './historyRunCompletion';
 import type { SetStateAction } from 'react';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { latestHistoryWindow, latestPresentationWindow, olderHistoryWindow } from './historyWindow';
@@ -61,6 +62,7 @@ export function latestSessionPublication(current: WorkspaceMessage[], action: Se
  * completes. Re-read the synchronous per-session tail when this action is
  * actually applied; capturing an absolute array at network completion lets a
  * later queued refresh erase the live row that ran immediately before it.
+ * The loader reads the result first, so an unmoved tail reuses it.
  */
 export function latestHistoryRefreshAction(
   latest: WorkspaceMessage[],
@@ -69,9 +71,14 @@ export function latestHistoryRefreshAction(
   pendingInputs?: PendingInputSnapshotReconciliation,
   nativeHistoryFloor?: NativeHistoryFloor,
 ): (current: WorkspaceMessage[]) => WorkspaceMessage[] {
+  let last: { tail: WorkspaceMessage[]; published: WorkspaceMessage[] } | undefined;
   return (current) => {
-    const retained = retainedNativeHistoryWindow(authoritativeTail() ?? current, sessionKey, nativeHistoryFloor);
-    return latestHistoryWindow(latest, sharedNarrationWindowCache(retained, latest), sessionKey, undefined, pendingInputs);
+    const tail = authoritativeTail() ?? current;
+    if (last?.tail === tail) return last.published;
+    const retained = retainedNativeHistoryWindow(tail, sessionKey, nativeHistoryFloor);
+    const published = latestHistoryWindow(latest, sharedNarrationWindowCache(retained, latest), sessionKey, undefined, pendingInputs);
+    last = { tail, published };
+    return published;
   };
 }
 
@@ -100,7 +107,7 @@ export function parkedSessionHistoryPublication(mode: 'latest' | 'older', visibl
 
 /** Older pagination may replace the bounded review edge, never the live tail. */
 export function olderPageHistoryPublication(visible: WorkspaceMessage[], latest: WorkspaceMessage[], older: WorkspaceMessage[], sessionKey: string, narration: WorkspaceMessage[] = [], retainBoundary = false, limit?: number): HistoryReviewPublication {
-  const merged = reconcileHistoryOmissions(older, visible, mergeSharedNarration(mergeOlderHistory(older, visible, sessionKey), narration));
+  const merged = withHistoryRunCompletions(reconcileHistoryOmissions(older, visible, mergeSharedNarration(mergeOlderHistory(older, visible, sessionKey), narration)), visible);
   const boundary = retainBoundary ? visible.find(row => merged.some(next => next.id === row.id))?.id : undefined;
   return {
     visible: olderHistoryWindow([], merged, sessionKey, limit, boundary),

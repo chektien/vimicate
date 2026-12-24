@@ -98,6 +98,19 @@ export class GatewayQuestionOwner {
     return changed;
   }
 }
+/** A settled question from before the loaded rows waits for its part of the
+ * history. Every one of them used to collect above the first row. A question
+ * that still needs an answer, or whose answer is unconfirmed, always shows. */
+export function settledQuestionsInWindow(messages: WorkspaceMessage[], records: QuestionRecord[]) {
+  if (!records.some(record => record.status !== 'pending' && !record.answerDelivery)) return records;
+  // The prompt above an omitted part is not where the loaded rows begin.
+  const omission = messages.find(message => message.historyOmission)?.historyOmission;
+  const loaded = messages.filter(message => !message.question && message.id !== omission?.promptMessageId);
+  const times = loaded.flatMap(message => questionPlacementTime(message.timestamp) ?? []);
+  if (!times.length) return records;
+  const earliest = times.reduce((least, time) => Math.min(least, time));
+  return records.filter(record => record.status === 'pending' || record.answerDelivery || record.createdAtMs >= earliest);
+}
 export function questionMessages(messages: WorkspaceMessage[], records: QuestionRecord[]) {
   if (!records.length) return messages;
   const base = messages.filter(message => !message.question);

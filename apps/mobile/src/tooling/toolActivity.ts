@@ -80,25 +80,39 @@ export function contentIsOnlyToolActivity(content: unknown) {
  * message routinely interleaves prose with several tool parts; each part is a
  * separate execution and earns its own bounded row.
  */
-export function toolActivitiesFromContent(content: unknown): ToolActivity[] {
-  return toolContentParts(content).map(toolActivityFromPart);
+export function toolActivitiesFromContent(content: unknown, detail: ToolActivityDetail = 'full'): ToolActivity[] {
+  return toolContentParts(content).map(part => toolActivityFromPart(part, detail));
 }
 
 /** Resolve the first tool activity described by a content array. */
-export function toolActivityFromContent(content: unknown, fallbackText = ''): ToolActivity | null {
+export function toolActivityFromContent(content: unknown, fallbackText = '', detail: ToolActivityDetail = 'full'): ToolActivity | null {
   const part = toolContentParts(content)[0];
-  if (!part) return fallbackText ? inferredToolActivity(fallbackText) : null;
-  return toolActivityFromPart(part);
+  if (part) return toolActivityFromPart(part, detail);
+  if (!fallbackText) return null;
+  return detail === 'full' ? inferredToolActivity(fallbackText) : { kind: 'result', name: 'tool', callId: '', status: 'ok', summary: '', detail: '' };
 }
 
-function toolActivityFromPart(part: Record<string, unknown>): ToolActivity {
+/** `evidence` leaves out what only a reader sees: the headline, the payload text and skill names. */
+export type ToolActivityDetail = 'full' | 'evidence';
+
+// A page indexes its calls, then projects its rows. A received part never changes.
+const resolvedParts = new WeakMap<Record<string, unknown>, ToolActivity>();
+
+function toolActivityFromPart(part: Record<string, unknown>, detail: ToolActivityDetail): ToolActivity {
+  const activity = resolvedParts.get(part) ?? resolvedToolActivity(part, detail);
+  if (detail === 'full') resolvedParts.set(part, activity);
+  return activity;
+}
+
+function resolvedToolActivity(part: Record<string, unknown>, detail: ToolActivityDetail): ToolActivity {
   const kind = toolContentPartKind(part) ?? 'call';
   const name = safeToolName(stringValue(part.name) || stringValue(part.toolName));
   const callId = toolCallIdentity(part);
   const failed = part.is_error === true || part.isError === true;
   const argumentsValue = kind === 'call' ? part.arguments ?? part.args ?? part.input : undefined;
-  const skillName = kind === 'call' ? skillNameFromArguments(name, argumentsValue) : undefined;
   const messageSend = kind === 'call' ? messageToolSend(name, argumentsValue) : undefined;
+  if (detail === 'evidence') return { kind, name, callId, status: kind === 'call' ? 'running' : failed ? 'failed' : 'ok', ...(messageSend ? { messageSend } : {}), summary: '', detail: '' };
+  const skillName = kind === 'call' ? skillNameFromArguments(name, argumentsValue) : undefined;
   const detailValue = kind === 'call' ? argumentsValue : part.content ?? part.text ?? part.result ?? part.output;
   return {
     kind,
@@ -149,11 +163,11 @@ export function toolActivityFromLiveEvent(data: Record<string, unknown>): ToolAc
  * names the tool its call named; without that pairing a page can only report
  * an anonymous result, which reads as unattributed machine noise.
  */
-export function toolCallActivityIndex(rows: readonly unknown[]) {
+export function toolCallActivityIndex(rows: readonly unknown[], detail: ToolActivityDetail = 'full') {
   const activities = new Map<string, ToolActivity>();
   for (const raw of rows) {
     if (!isRecord(raw)) continue;
-    for (const activity of toolActivitiesFromContent(raw.content ?? raw.text ?? raw.message ?? raw.body)) {
+    for (const activity of toolActivitiesFromContent(raw.content ?? raw.text ?? raw.message ?? raw.body, detail)) {
       if (activity.kind === 'call' && activity.callId) activities.set(activity.callId, activity);
     }
   }
@@ -298,8 +312,19 @@ function actionFromString(value: string, toolName: string, visited: Set<unknown>
     try { return actionFromValue(JSON.parse(trimmed), toolName, visited); } catch { return ''; }
   }
   if (trimmed.toLowerCase() === toolName.toLowerCase()) return '';
-  const withoutDuplicateName = trimmed.replace(new RegExp(`^${escapeRegExp(toolName)}\\s*(?:[·:—-]+)\\s*`, 'i'), '');
+  const withoutDuplicateName = trimmed.replace(duplicateNamePattern(toolName), '');
   return sanitizeAction(withoutDuplicateName);
+}
+
+const namePatterns = new Map<string, RegExp>();
+/** A page names a handful of tools hundreds of times, and Hermes compiles each new pattern. */
+function duplicateNamePattern(toolName: string) {
+  const known = namePatterns.get(toolName);
+  if (known) return known;
+  if (namePatterns.size >= 64) namePatterns.clear();
+  const pattern = new RegExp(`^${escapeRegExp(toolName)}\\s*(?:[·:—-]+)\\s*`, 'i');
+  namePatterns.set(toolName, pattern);
+  return pattern;
 }
 
 function commandSummary(value: string) {

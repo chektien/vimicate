@@ -15,16 +15,7 @@ type TranscriptMarkdownLineProps = { line: CompiledMarkdownLine; row: number; na
 
 export const TranscriptMarkdownLine = memo(function TranscriptMarkdownLine({ line, row, navigation, cursorVisible = true, searchEnabled = true, machine = false, fontScale }: TranscriptMarkdownLineProps) {
   const linkOpener = useTranscriptLinkOpener();
-  const chunks = glyphChunks(line, row, navigation, cursorVisible, undefined, searchEnabled);
-  const text = <Text selectable selectionColor={colors.purple} style={[styles.text, machine && styles.machine, line.kind === 'heading' && headingStyle(line.headingLevel), line.kind === 'code' && styles.codeText, line.kind === 'fence' && styles.fenceText, line.kind === 'quote' && styles.quoteText, markdownTextMetrics(line, machine, fontScale)]}>
-    {chunks.length ? chunks.map((chunk) => renderChunk(chunk, linkOpener)) : <Text style={cursorVisible && navigation.cursor.row === row ? styles.blockCursor : undefined}> </Text>}
-  </Text>;
-
   if (line.kind === 'rule') return <View style={styles.rule} />;
-  if (line.kind === 'quote') return <View style={styles.quote}><View style={styles.quoteRail} />{text}</View>;
-  if (line.kind === 'bullet' || line.kind === 'ordered' || line.kind === 'task') return <View style={[styles.list, { paddingLeft: Math.min(16, line.indent ?? 0) * 4 }]}><Text numberOfLines={1} style={[styles.listMarker, workspaceFontMetrics(12, fontScale, 20), line.kind === 'task' && line.marker === '[x]' && styles.checked]}>{line.marker}</Text>{text}</View>;
-  if (line.kind === 'code') return <View style={styles.codeLine}>{text}</View>;
-  if (line.kind === 'fence') return <View style={styles.fenceLine}>{text}</View>;
   if (line.kind === 'table' && line.table) {
     const tableGlyphs = line.table.cells.flatMap((cell) => cell.glyphs);
     const cursorSourceIndex = cursorVisible && navigation.cursor.row === row
@@ -37,7 +28,7 @@ export const TranscriptMarkdownLine = memo(function TranscriptMarkdownLine({ lin
       line.table.last && styles.tableLastRow,
     ]}>
       {line.table.cells.map((cell, index) => {
-        const cellLine = { ...line, glyphs: cell.glyphs };
+        const cellLine: CompiledMarkdownLine = { source: line.source, kind: line.kind, glyphs: cell.glyphs };
         const cellChunks = glyphChunks(cellLine, row, navigation, cursorVisible, cursorSourceIndex, searchEnabled);
         const emptyCursor = cursorSourceIndex !== undefined && !cell.glyphs.length && navigation.cursor.column === sourceCellStart(line, index);
         return <View
@@ -64,6 +55,15 @@ export const TranscriptMarkdownLine = memo(function TranscriptMarkdownLine({ lin
       })}
     </View>;
   }
+  const chunks = glyphChunks(line, row, navigation, cursorVisible, undefined, searchEnabled);
+  const text = <Text selectable selectionColor={colors.purple} style={[styles.text, machine && styles.machine, line.kind === 'heading' && headingStyle(line.headingLevel), line.kind === 'code' && styles.codeText, line.kind === 'fence' && styles.fenceText, line.kind === 'quote' && styles.quoteText, markdownTextMetrics(line, machine, fontScale)]}>
+    {chunks.length ? chunks.map((chunk) => renderChunk(chunk, linkOpener)) : <Text style={cursorVisible && navigation.cursor.row === row ? styles.blockCursor : undefined}> </Text>}
+  </Text>;
+
+  if (line.kind === 'quote') return <View style={styles.quote}><View style={styles.quoteRail} />{text}</View>;
+  if (line.kind === 'bullet' || line.kind === 'ordered' || line.kind === 'task') return <View style={[styles.list, { paddingLeft: Math.min(16, line.indent ?? 0) * 4 }]}><Text numberOfLines={1} style={[styles.listMarker, workspaceFontMetrics(12, fontScale, 20), line.kind === 'task' && line.marker === '[x]' && styles.checked]}>{line.marker}</Text>{text}</View>;
+  if (line.kind === 'code') return <View style={styles.codeLine}>{text}</View>;
+  if (line.kind === 'fence') return <View style={styles.fenceLine}>{text}</View>;
   if (line.kind === 'table') return <View style={styles.tableLine}>{text}</View>;
   if (line.kind === 'image') return <View style={styles.imageLine}>{text}</View>;
   return text;
@@ -118,16 +118,21 @@ function glyphChunks(line: CompiledMarkdownLine, row: number, navigation: Transc
       : line.glyphs.findIndex((glyph) => glyph.sourceIndex === cursorSourceIndex)
     : -1;
   const chunks: (GlyphChunk)[] = [];
+  let prior: GlyphChunk | undefined;
+  // This runs for every character of every line drawn, so compare by identity before by value.
   line.glyphs.forEach((glyph, index) => {
     const selected = Boolean(highlight.lineSelected || (highlight.selection && glyph.sourceIndex >= highlight.selection.start && glyph.sourceIndex <= highlight.selection.end));
-    const searched = searchRanges.some((range) => glyph.sourceIndex >= range.start && glyph.sourceIndex <= range.end);
+    const searched = searchRanges.length > 0 && searchRanges.some((range) => glyph.sourceIndex >= range.start && glyph.sourceIndex <= range.end);
     const cursor = cursorIndex === index;
-    const prior = chunks.at(-1);
-    const same = prior && prior.selected === selected && prior.searched === searched && prior.cursor === cursor && linkKey(prior.glyph) === linkKey(glyph) && prior.glyph.marks.join('|') === glyph.marks.join('|');
-    if (same) prior.text += glyph.char;
-    else chunks.push({ key: `${row}-${index}`, text: glyph.char, glyph, selected, searched, cursor });
+    if (prior && prior.selected === selected && prior.searched === searched && prior.cursor === cursor && sameGlyphStyle(prior.glyph, glyph)) prior.text += glyph.char;
+    else { prior = { key: `${row}-${index}`, text: glyph.char, glyph, selected, searched, cursor }; chunks.push(prior); }
   });
   return chunks;
+}
+
+function sameGlyphStyle(left: MarkdownGlyph, right: MarkdownGlyph) {
+  return (left.link === right.link || linkKey(left) === linkKey(right))
+    && (left.marks === right.marks || left.marks.length === right.marks.length && left.marks.every((mark, index) => mark === right.marks[index]));
 }
 
 function linkKey(glyph: MarkdownGlyph) {

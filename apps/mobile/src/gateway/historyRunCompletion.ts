@@ -13,7 +13,15 @@ export function withHistoryRunCompletions(input: WorkspaceMessage[], previous: r
   let index = 0;
   while (index < messages.length) {
     const first = messages[index]!;
-    if (first.role !== 'user') { output.push(first); index += 1; continue; }
+    if (first.role !== 'user') {
+      output.push(first); index += 1;
+      // The turn's prompt gave the footer its time. Once that left the window,
+      // only the footer shown before can say it.
+      const footer = first.role === 'assistant' && turnEnds(messages, index) ? previous.find(row => row.id === `history-run-${first.id}`
+        && row.sessionKey === first.sessionKey && row.transcriptSessionId === first.transcriptSessionId) : undefined;
+      if (footer && !output.some(row => row.role === 'user')) output.push(footer);
+      continue;
+    }
     let end = index + 1;
     let sessionKey = first.sessionKey;
     let generation = first.transcriptSessionId;
@@ -77,6 +85,11 @@ export function withRunStillActive(input: WorkspaceMessage[], previous: readonly
     const { runStillActive: _active, ...settled } = row;
     return settled;
   });
+}
+
+function turnEnds(messages: WorkspaceMessage[], index: number) {
+  const next = messages[index]?.role;
+  return next === undefined || next === 'user' || next === 'boundary';
 }
 
 /** A settled assistant row with nothing to read, such as one whose only content was reasoning. */

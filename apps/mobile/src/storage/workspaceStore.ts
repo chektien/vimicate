@@ -2,6 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import { withPersistenceActivity } from '../../modules/vimicate-persistence-activity';
 import type { WorkspaceMessage } from '../workspace/workspaceTypes';
 import { parsedTranscriptCache, serializedTranscriptCache } from '../gateway/persistentTranscriptCache';
+import { flushPacedWriters } from './pacedWrites';
 import { WorkspacePersistenceQueue } from './workspacePersistenceQueue';
 import { normalizedCommandHistory } from '../keyboard/commandHistory';
 
@@ -73,7 +74,12 @@ function enqueueDatabaseWrite(key: string, task: (db: SQLite.SQLiteDatabase) => 
   return persistence.enqueue(key, async () => task(await ready));
 }
 
-export function setWorkspacePersistenceActive(active: boolean) { persistence.setActive(active); }
+export function setWorkspacePersistenceActive(active: boolean) {
+  if (!active) flushPacedWriters();
+  persistence.setActive(active);
+}
+/** Resolves once every write that may still start has finished. */
+export const workspaceWritesSettled = () => persistence.settled();
 
 export async function loadValue(key: string) {
   const db = await databaseAfterPendingWrites();

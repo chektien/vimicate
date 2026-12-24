@@ -23,14 +23,16 @@ export function boundedExpandedTranscriptLine(value: string) {
 }
 
 export function transcriptSourceLineCount(value: string) {
+  // One native search per line. Hermes runs a loop over every character about ten times slower.
   let count = 1;
-  for (let index = 0; index < value.length; index += 1) if (value.charCodeAt(index) === 10) count += 1;
+  for (let at = value.indexOf('\n'); at >= 0; at = value.indexOf('\n', at + 1)) count += 1;
   return count;
 }
 
-export function oversizedConversationMessage(message: Pick<WorkspaceMessage, 'role' | 'text'>, sourceLineCount = transcriptSourceLineCount(message.text)) {
+export function oversizedConversationMessage(message: Pick<WorkspaceMessage, 'role' | 'text'>, sourceLineCount?: number) {
   return (message.role === 'user' || message.role === 'assistant' || message.role === 'narration' || message.role === 'command')
-    && (sourceLineCount > MAX_DIRECT_CONVERSATION_ROWS || message.text.length > MAX_DIRECT_CONVERSATION_CHARACTERS);
+    && (message.text.length > MAX_DIRECT_CONVERSATION_CHARACTERS
+      || message.text.length >= MAX_DIRECT_CONVERSATION_ROWS && (sourceLineCount ?? transcriptSourceLineCount(message.text)) > MAX_DIRECT_CONVERSATION_ROWS);
 }
 
 /**

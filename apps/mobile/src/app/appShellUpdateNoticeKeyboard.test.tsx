@@ -44,7 +44,7 @@ vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-id' }));
 vi.mock('../gateway/deviceIdentity', () => ({ resetLocalDeviceIdentityIfSimulator: async () => {} }));
 vi.mock('../gateway/sharedPairing', () => ({ loadSharedGatewayProfile: async () => null, saveSharedPairedProfile: async () => {}, reattachSharedPairing: async () => {}, detachSharedPairing: async () => {} }));
 vi.mock('../gateway/OpenClawClient', () => ({ OpenClawClient: class { status = 'idle'; disconnect() {} } }));
-vi.mock('../storage/workspaceStore', () => ({
+vi.mock('../storage/workspaceStore', () => ({ workspaceWritesSettled: async () => {},
   // The running update was already announced, so only pending or requested notes appear.
   loadValue: async (key: string) => key === 'updates.announcedRunningUpdate' ? (probe.expo.currentlyRunning as { updateId?: string } | undefined)?.updateId ?? null : null, saveValue: async () => {}, loadDraft: async () => '', saveDraft: probe.saveDraft,
   loadPromptHistory: async () => [], appendPromptHistory: async () => {}, loadCommandHistory: async () => [], appendCommandHistory: async () => {},
